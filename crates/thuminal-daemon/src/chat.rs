@@ -58,6 +58,14 @@ fn clip_input(v: &Value) -> Value {
 }
 
 /// `<tag>…</tag>` 안의 글 (없으면 None)
+/// HTML 엔티티를 글자로 (`&lt;` `&gt;` `&quot;` `&#39;` `&amp;`, `&amp;` 는 마지막에)
+fn unescape_html(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
 fn tag<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
@@ -140,13 +148,14 @@ fn user_text(id: &str, at: u64, text: &str, images: Vec<String>, parent: Option<
         return;
     }
     // 셸 모드(`!`): 친 명령은 `!명령` 사용자 글로, 출력은 알림(`shell_output`)으로 낸다
+    // (claude 는 이 태그 안의 `<` `>` `&` 를 HTML 엔티티로 바꿔 남긴다: `-&gt; origin/main`)
     if let Some(cmd) = tag(text, "bash-input") {
-        out.push(ChatItem::User { id: id.to_string(), at, text: format!("!{cmd}"), images: Vec::new(), parent: parent.map(str::to_string) });
+        out.push(ChatItem::User { id: id.to_string(), at, text: format!("!{}", unescape_html(cmd)), images: Vec::new(), parent: parent.map(str::to_string) });
         return;
     }
     if text.contains("<bash-stdout>") || text.contains("<bash-stderr>") {
-        let stdout = strip_ansi(tag(text, "bash-stdout").unwrap_or(""));
-        let stderr = strip_ansi(tag(text, "bash-stderr").unwrap_or(""));
+        let stdout = strip_ansi(&unescape_html(tag(text, "bash-stdout").unwrap_or("")));
+        let stderr = strip_ansi(&unescape_html(tag(text, "bash-stderr").unwrap_or("")));
         let body = [stdout.trim_end(), stderr.trim_end()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n");
         out.push(notice(id, at, "shell_output", clip(&body, RESULT_MAX).0));
         return;
@@ -630,6 +639,11 @@ mod tests {
         assert_eq!(got, vec![ChatItem::User { id: "b".into(), at: 0, text: "!echo hi && ls".into(), images: vec![], parent: Some("p".into()) }]);
         let got = items(json!({"type":"user","uuid":"o","message":{"content":"<bash-stdout>hi\na.txt</bash-stdout><bash-stderr>\u{1b}[31mwarn\u{1b}[0m</bash-stderr>"}}));
         assert_eq!(got, vec![notice("o", 0, "shell_output", "hi\na.txt\nwarn")]);
+        // 엔티티로 남긴 글자 (실제 기록 모양)
+        let got = items(json!({"type":"user","uuid":"o","message":{"content":"<bash-stdout></bash-stdout><bash-stderr> * [new tag]  v1.3.0  -&gt; v1.3.0\na &amp;&amp; b &lt;x&gt;</bash-stderr>"}}));
+        assert_eq!(got, vec![notice("o", 0, "shell_output", " * [new tag]  v1.3.0  -> v1.3.0\na && b <x>")]);
+        let got = items(json!({"type":"user","uuid":"b","message":{"content":"<bash-input>ls &amp;&amp; echo &quot;x&quot;</bash-input>"}}));
+        assert_eq!(got, vec![ChatItem::User { id: "b".into(), at: 0, text: "!ls && echo \"x\"".into(), images: vec![], parent: None }]);
         // 그림을 붙여 보낸 글: 그림은 줄 위치와 조각 차례로 가리킨다
         let got = items(json!({"type":"attachment","uuid":"q","attachment":{"type":"queued_command","commandMode":"prompt","prompt":[
             {"type":"text","text":"[Image #3] 봐"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}));
