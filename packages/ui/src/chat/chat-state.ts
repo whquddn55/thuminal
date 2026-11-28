@@ -174,7 +174,7 @@ function mergeStatus(prev: ChatStatus, next: ChatStatus | undefined): ChatStatus
 }
 
 /** 사용자 글을 견줄 때: 앞뒤 공백과 줄 끝 공백 차이는 같은 글로 본다 */
-const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+const norm = (s: string) => s.replace(/\[Image #\d+\]/g, "").replace(/\s+/g, " ").trim();
 
 /** 세션 하나의 대화 조각을 들고 이어 읽는다 */
 export class ChatFeed {
@@ -314,7 +314,7 @@ const feeds = new Map<string, ChatFeed>();
 export interface ChatDraft {
   text: string;
   /** 붙인 그림: 데몬 쪽 임시 파일 경로와 미리 보기 주소 */
-  images: { path: string; url: string }[];
+  images: { path: string; url: string; n?: number }[];
 }
 
 const drafts = new Map<string, ChatDraft>();

@@ -136,7 +136,7 @@ export function statusOf(sessions: SessionInfo[]): Status {
 const STATUS_LABEL: Record<Status, string> = {
   attention: "에이전트가 묻고 있어요",
   working: "에이전트가 일하는 중이에요",
-  background: "에이전트가 백그라운드 작업을 기다려요",
+  background: "응답은 끝났고 백그라운드 작업이 돌고 있어요",
   error: "에이전트 턴이 오류로 끝났어요",
   interrupted: "에이전트를 멈췄어요",
   done: "에이전트가 일을 마쳤어요",
@@ -152,8 +152,6 @@ export function StatusIndicator({ status, className }: { status: Status; classNa
     <span className={cn("inline-flex size-3 shrink-0 items-center justify-center", className)} title={STATUS_LABEL[s]}>
       {s === "working" ? (
         <span className="thm-spinner block size-2 rounded-full border-2 border-agent-working border-t-transparent" />
-      ) : s === "background" ? (
-        <span className="thm-spinner block size-2 rounded-full border-2 border-muted-foreground border-t-transparent" />
       ) : s === "attention" ? (
         <ChatCircleDotsIcon weight="fill" className="size-3 text-agent-attention" />
       ) : s === "error" || s === "failed" ? (
@@ -162,7 +160,8 @@ export function StatusIndicator({ status, className }: { status: Status; classNa
         <span
           className={cn(
             "block size-2.5 rounded-full",
-            s === "done" && "border border-agent-working bg-agent-done",
+            // 백그라운드 작업(셸 · 서브에이전트)만 남았으면 응답은 끝난 것이라 같은 초록 점이다 (남은 수는 옆 글이 말한다)
+            (s === "done" || s === "background") && "border border-agent-working bg-agent-done",
             s === "interrupted" && "border border-agent-failed bg-muted-foreground/60",
             (s === "ready" || s === "active") && "bg-white",
             s === "inactive" && "bg-neutral-500/40",

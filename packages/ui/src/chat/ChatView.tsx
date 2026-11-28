@@ -116,24 +116,43 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
         // 슬래시 명령은 기록에 사용자 글로 남지 않는다
         if (!text.startsWith("/")) feed.addPending(text, images);
         else for (const i of images) URL.revokeObjectURL(i.url);
-        // 그림은 파일 경로를 붙여 넣으면 claude 가 `[Image #N]` 으로 붙인다 (터미널에 그림을 붙여 넣을 때와 같다)
-        if (images.length) {
-          await raw(`\x1b[200~${images.map((i) => i.path).join(" ")}\x1b[201~`);
+        // 그림은 파일 경로를 붙여 넣으면 claude 가 그 자리에 `[Image #N]` 을 넣는다 (터미널에 그림을 붙여 넣을 때와 같다).
+        // 입력창 글의 `[Image #N]` 자리마다 그 그림을 붙여 넣는다. 글에 자리가 없는 그림은 맨 앞에 붙인다
+        const byNo = new Map(images.flatMap((i) => (i.n ? [[i.n, i] as const] : [])));
+        const parts = text.split(/(\[Image #\d+\])/);
+        const placed = new Set(parts.flatMap((p) => /^\[Image #(\d+)\]$/.exec(p)?.[1] ?? []).map(Number).filter((n) => byNo.has(n)));
+        const lead = images.filter((i) => !i.n || !placed.has(i.n));
+        const pasteImages = async (list: ChatDraft["images"]) => {
+          await raw(`\x1b[200~${list.map((i) => i.path).join(" ")}\x1b[201~`);
           await new Promise((r) => setTimeout(r, 600));
-          if (!text) return void (await raw("\r"));
+        };
+        if (lead.length) {
+          await pasteImages(lead);
+          if (!text.trim()) return void (await raw("\r"));
           await raw(" ");
         }
         // 셸 모드: claude 는 빈 입력창에 `!` 를 쳐야 셸 모드로 바뀐다 (붙여 넣은 `!` 는 글자다). `!` 를 먼저 치고 나머지를 넣는다
-        const shell = text.startsWith("!");
+        const shell = text.startsWith("!") && !images.length;
         if (shell) {
           await raw("!");
           await new Promise((r) => setTimeout(r, 120));
+          parts[0] = parts[0].slice(1);
         }
-        const body = shell ? text.slice(1) : text;
-        const typed = !body.includes("\n") && body.length <= 400;
-        await raw(typed ? body : `\x1b[200~${body}\x1b[201~`);
-        // 붙여 넣은 글을 claude 가 받아 그릴 시간을 준다 (Orca 도 붙여넣기 뒤 0.5초 기다린다)
-        await new Promise((r) => setTimeout(r, typed ? 80 : 500));
+        let wait = 80;
+        for (const part of parts) {
+          const no = /^\[Image #(\d+)\]$/.exec(part)?.[1];
+          const img = no ? byNo.get(Number(no)) : undefined;
+          if (img) {
+            await pasteImages([img]);
+            continue;
+          }
+          if (!part) continue;
+          const typed = !part.includes("\n") && part.length <= 400;
+          await raw(typed ? part : `\x1b[200~${part}\x1b[201~`);
+          // 붙여 넣은 글을 claude 가 받아 그릴 시간을 준다 (Orca 도 붙여넣기 뒤 0.5초 기다린다)
+          wait = typed ? 80 : 500;
+          await new Promise((r) => setTimeout(r, wait));
+        }
         await raw("\r");
       },
       interrupt: () => raw("\x1b"),
@@ -474,6 +493,7 @@ export function ChatView({
           onError={model.fail}
           onSlash={() => setSlashTick((n) => n + 1)}
           history={history}
+          imageBase={(agent?.image_count ?? 0) + (agent?.draft_images ?? 0)}
           listFiles={listFiles}
           onRewind={startRewind}
           insertRef={insertRef}
@@ -1048,6 +1068,8 @@ interface Attached {
   path: string;
   /** 미리 보기 주소 */
   url: string;
+  /** 입력창 글의 `[Image #N]` 번호 (claude 가 붙일 번호와 같게 센다) */
+  n?: number;
 }
 
 function Composer({
@@ -1065,7 +1087,10 @@ function Composer({
   listFiles,
   onRewind,
   insertRef,
+  imageBase,
 }: {
+  /** 이 대화에서 claude 가 이미 받은 그림 수 (다음 그림은 `[Image #이것+1]`) */
+  imageBase: number;
   /** 쓴 글 기록, 오래된 것부터 (↑ ↓ 로 불러온다) */
   history: string[];
   /** `@` 뒤에 띄울 워크트리 파일 목록 (워크트리가 아니면 null) */
@@ -1145,6 +1170,9 @@ function Composer({
       insertRef.current = null;
     };
   }, [insertRef]);
+  // 끌어 놓기 처리기는 한 번만 거므로 늘 마지막 addImages 를 부른다
+  const addImagesRef = useRef<(list: { path: string; url: string }[]) => void>(() => undefined);
+  addImagesRef.current = (list) => addImages(list);
   // 운영체제에서 파일을 끌어 놓았다 (App.tsx `useFileDrop` 이 이 입력창에 보낸다): 그림은 붙이고, 나머지는 경로를 넣는다
   useEffect(() => {
     const el = ref.current;
@@ -1153,7 +1181,7 @@ function Composer({
       const paths = (e as CustomEvent<string[]>).detail;
       const pics = paths.filter((p) => IMAGE_FILE.test(p));
       const rest = paths.filter((p) => !IMAGE_FILE.test(p));
-      if (pics.length) setImages((list) => [...list, ...pics.map((path) => ({ path, url: "" }))]);
+      if (pics.length) addImagesRef.current(pics.map((path) => ({ path, url: "" })));
       if (rest.length) {
         const q = rest.map((p) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`)).join(" ");
         setText((cur) => (cur && !/\s$/.test(cur) ? `${cur} ${q} ` : `${cur}${q} `));
@@ -1204,11 +1232,36 @@ function Composer({
       const ext = f.type.slice("image/".length).replace("jpeg", "jpg").replace(/\+.*$/, "") || "png";
       try {
         const path = await host.savePasteImage(await toBase64(f), ext);
-        setImages((list) => [...list, { path, url: URL.createObjectURL(f) }]);
+        addImages([{ path, url: URL.createObjectURL(f) }]);
       } catch (e) {
         onError(`그림을 붙이지 못했어요: ${e}`);
       }
     }
+  };
+  // 붙인 그림마다 claude 처럼 번호를 매기고, 글의 커서 자리에 `[Image #N]` 을 넣는다 (보낼 때 그 자리에 그림이 들어간다)
+  const nextNo = useRef(0);
+  function addImages(list: { path: string; url: string }[]) {
+    const tokens: string[] = [];
+    const numbered = list.map((img) => {
+      nextNo.current = Math.max(nextNo.current, imageBase, ...images.map((i) => i.n ?? 0)) + 1;
+      tokens.push(`[Image #${nextNo.current}]`);
+      return { ...img, n: nextNo.current };
+    });
+    setImages((cur) => [...cur, ...numbered]);
+    const el = ref.current;
+    const at = el ? el.selectionStart : text.length;
+    setText((cur) => {
+      const pos = Math.min(at, cur.length);
+      const before = cur.slice(0, pos);
+      const ins = `${before && !/\s$/.test(before) ? " " : ""}${tokens.join(" ")} `;
+      requestAnimationFrame(() => ref.current?.setSelectionRange(pos + ins.length, pos + ins.length));
+      return before + ins + cur.slice(pos);
+    });
+  }
+  const removeImage = (img: Attached) => {
+    if (img.url) URL.revokeObjectURL(img.url);
+    setImages((list) => list.filter((x) => x.path !== img.path));
+    if (img.n) setText((cur) => cur.replace(new RegExp(`\\[Image #${img.n}\\] ?`), ""));
   };
   const imagesOf = (list: FileList | undefined | null) => [...(list ?? [])].filter((f) => f.type.startsWith("image/"));
 
@@ -1231,6 +1284,9 @@ function Composer({
           <div className="flex flex-wrap gap-1.5 px-1 pt-1">
             {images.map((img) => (
               <span key={img.path} className="group relative">
+                {img.n !== undefined && (
+                  <span className="absolute bottom-0.5 left-0.5 rounded bg-black/65 px-1 text-[10px] leading-4 text-white tabular-nums">#{img.n}</span>
+                )}
                 {img.url ? (
                   <img src={img.url} alt="붙인 그림" className="h-14 rounded border object-cover" />
                 ) : (
@@ -1241,7 +1297,7 @@ function Composer({
                 <button
                   className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full border bg-popover text-popover-foreground shadow-sm hover:bg-accent"
                   title="그림 빼기"
-                  onClick={() => (URL.revokeObjectURL(img.url), setImages((list) => list.filter((x) => x.path !== img.path)))}
+                  onClick={() => removeImage(img)}
                 >
                   <XIcon className="size-2.5" />
                 </button>
