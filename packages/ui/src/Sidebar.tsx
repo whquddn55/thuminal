@@ -249,7 +249,7 @@ export function Sidebar() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-1 pb-2 pl-1 thm-scroll" data-host="">
-        <UnreadGroup collapsed={collapsed.has("@unread")} onToggle={() => toggle("@unread")} />
+        <UnreadGroup localName={groups.find((g) => g.id === DEFAULT_GROUP)?.name ?? ""} collapsed={collapsed.has("@unread")} onToggle={() => toggle("@unread")} />
         {pinned.length > 0 && (
           <Group label="고정" icon={<PushPinIcon className="size-3" />} collapsed={collapsed.has("@pinned")} onToggle={() => toggle("@pinned")}>
             {pinned.map((w) => (
@@ -446,13 +446,14 @@ function useUnreadPlaces(): { m: AppModel; ws: string; at: number }[] {
 }
 
 /** 안 읽은 워크트리를 맨 위에 모은다 (설정 "안 읽은 워크트리를 맨 위에"). 제자리 카드도 그대로 둔다 */
-function UnreadGroup({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+function UnreadGroup({ localName, collapsed, onToggle }: { localName: string; collapsed: boolean; onToggle: () => void }) {
   const on = useApp((s) => s.notify.pinUnread);
   const places = useUnreadPlaces();
   const hosts = useApp((s) => s.remoteHosts);
   const cards = places.flatMap(({ m, ws }) => {
     const s = m.get();
-    const host = m.hostKey ? hosts.find((h) => h.id === m.hostKey)?.name : undefined;
+    // 원격 컴퓨터가 있으면 어느 컴퓨터 것인지 붙인다 (내 컴퓨터는 사이드바 머리와 같은 이름)
+    const host = !hosts.length ? undefined : m.hostKey ? hosts.find((h) => h.id === m.hostKey)?.name : localName;
     const w = s.worktrees.find((x) => x.path === ws);
     const where = (repo?: string) => [host, repo].filter(Boolean).join(" · ");
     const card = w ? (
