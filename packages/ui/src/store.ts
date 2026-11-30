@@ -491,11 +491,21 @@ export class AppModel {
       this.root.updateBadge();
       this.root.syncNoticesRead();
     });
+    // 플로팅 패널은 메인 면에서 고르는 곳이 아니라 select 의 읽음 처리를 타지 않는다. 패널을 열 때와 닫을(다른 호스트로 바꿀) 때
+    // 그 호스트의 플로팅 워크스페이스를 읽음으로 한다 (안 하면 한 번 끝난 턴이 사이드바 · Dock 에 계속 안 읽음으로 남는다)
+    const offFloatSeen = this.isRoot
+      ? this.store.subscribe((st, prev) => {
+          if (st.floating.open === prev.floating.open && st.floating.host === prev.floating.host) return;
+          if (prev.floating.open) this.hostModel(prev.floating.host)?.markSeen(FLOATING_WORKSPACE);
+          if (st.floating.open) this.floatingModel().markSeen(FLOATING_WORKSPACE);
+        })
+      : undefined;
     // 창이 다시 앞에 오면 보이는 칸의 알림을 읽은 것으로 한다
     const onFocus = () => this.syncNoticesRead();
     if (this.isRoot) window.addEventListener("focus", onFocus);
     const offHosts = this.isRoot ? host.hosts?.onChange((list) => this.syncHosts(list)) : undefined;
     this.unsubscribe = () => {
+      offFloatSeen?.();
       offDaemon();
       offBrowser?.();
       offClick?.();
@@ -539,6 +549,8 @@ export class AppModel {
       this.markSeen();
       if (this.get().zoom.ui !== 1) void host.setUiZoom?.(this.get().zoom.ui).catch(() => undefined);
     }
+    // 0.1.26 앞 버전은 플로팅 워크스페이스의 읽은 때를 남기지 않았다. 없으면 지금으로 한다 (지난 턴 끝이 계속 안 읽음으로 남지 않게)
+    if (!(this.placeKey(FLOATING_WORKSPACE) in this.get().seen)) this.markSeen(FLOATING_WORKSPACE);
     if (this.loaded) this.findAgents();
     if (opts.gitStatus === false) return;
     void this.refreshStatus();
@@ -970,7 +982,7 @@ export class AppModel {
 
   /** 안 읽은 일 가운데 가장 늦은 때 (ms). 읽었거나 지금 보고 있으면 0 */
   unreadAt(ws: WorkspaceId, s: AppState = this.get()): number {
-    if (ws === s.active && s.activeHost === this.hostKey) return 0;
+    if (ws === FLOATING_WORKSPACE ? s.floating.open && this.floatingModel() === this : ws === s.active && s.activeHost === this.hostKey) return 0;
     const seen = s.seen[this.placeKey(ws)] ?? 0;
     let at = 0;
     for (const id of sessionsOf(s.layouts[ws])) {
