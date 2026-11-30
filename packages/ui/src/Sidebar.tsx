@@ -469,10 +469,16 @@ function UnreadGroup({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
       : [];
   });
   if (!on || !cards.length) return null;
+  // 다른 묶음과 갈리게 알림 색 테두리 · 바탕을 깔고 머리에 개수를 단다 (알림 단추 개수와 같은 모양)
   return (
-    <Group label="안 읽음" icon={<BellIcon className="size-3" />} collapsed={collapsed} onToggle={onToggle}>
-      {cards}
-    </Group>
+    <section className="mx-1 mt-1 mb-2 rounded-lg border border-agent-attention/50 bg-agent-attention/10">
+      <div role="button" tabIndex={0} className="flex h-7 cursor-pointer items-center gap-2 pr-2 pl-2 text-agent-attention" onClick={onToggle}>
+        <BellIcon weight="fill" className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-4">안 읽음</span>
+        <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-agent-attention px-1 text-[10px] leading-none font-semibold text-white tabular-nums">{cards.length}</span>
+      </div>
+      {!collapsed && <div className="pb-1">{cards}</div>}
+    </section>
   );
 }
 
