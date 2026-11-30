@@ -289,7 +289,7 @@ pub struct ClaudeModel {
 pub struct ChatDraft {
     #[serde(default)]
     pub text: String,
-    /// 붙인 그림 (데몬 쪽 임시 파일 경로와 `[Image #N]` 번호)
+    /// 붙인 그림 (데몬 쪽 임시 파일 경로와 `[Image #N]` 번호). 다른 기기는 `AgentImage { id: "paste:<경로>" }` 로 그림을 받는다
     #[serde(default)]
     pub images: Vec<ChatDraftImage>,
     /// 마지막으로 고친 때 (ms, 고친 기기 시계). 더 옛 글이 늦게 오면 받지 않는다

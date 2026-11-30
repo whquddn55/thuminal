@@ -153,6 +153,8 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
           wait = typed ? 80 : 500;
           await new Promise((r) => setTimeout(r, wait));
         }
+        // claude 는 `\` 로 끝난 입력에서 Enter 를 줄바꿈으로 읽는다 (보내지 않는다). 빈칸 하나를 붙이면 보내고, claude 가 끝 빈칸은 뗀다
+        if (/\\$/.test(text)) await raw(" ");
         await raw("\r");
       },
       interrupt: () => raw("\x1b"),
@@ -424,7 +426,7 @@ export function ChatView({
             <RowView key={row.id} row={row} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={working || waiting} openId={timeline.open?.id ?? null} />
           ))}
           {snap.pending.map((p) => (
-            <PendingRow key={p.id} p={p} working={working} onDrop={() => feed.dropPending(p.id)} />
+            <PendingRow key={p.id} p={p} working={working} onDrop={() => feed.dropPending(p.id)} host={host} session={session} />
           ))}
           {working && <WorkingRow agent={agent!} />}
           {state === "failed" && <p className="text-agent-failed">턴이 오류로 끝났어요. 원본에서 내용을 확인해 주세요.</p>}
@@ -819,20 +821,14 @@ function ImagePopup({ host, session, id, thumb, title, onClose }: { host: HostAp
   );
 }
 
-function PendingRow({ p, working, onDrop }: { p: PendingSend; working: boolean; onDrop: () => void }) {
+function PendingRow({ p, working, onDrop, host, session }: { p: PendingSend; working: boolean; onDrop: () => void; host: HostApi; session: SessionId }) {
   return (
     <div className="flex max-w-[80%] items-start gap-2 self-end rounded-2xl rounded-br-md bg-muted/50 px-3.5 py-2 text-muted-foreground">
       <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">
         {p.images.length > 0 && (
           <span className="mb-1 flex flex-wrap gap-1.5">
             {p.images.map((i) => (
-              i.url ? (
-                <img key={i.path} src={i.url} alt="붙인 그림" className="h-14 rounded border object-cover" />
-              ) : (
-                <span key={i.path} className="flex h-14 max-w-40 items-center truncate rounded border px-2 text-xs" title={i.path}>
-                  {i.path.split(/[\\/]/).pop()}
-                </span>
-              )
+              i.url ? <img key={i.path} src={i.url} alt="붙인 그림" className="h-14 rounded border object-cover" /> : <PasteThumb key={i.path} host={host} session={session} path={i.path} />
             ))}
           </span>
         )}
@@ -1306,13 +1302,7 @@ function Composer({
                 {img.n !== undefined && (
                   <span className="absolute bottom-0.5 left-0.5 rounded bg-black/65 px-1 text-[10px] leading-4 text-white tabular-nums">#{img.n}</span>
                 )}
-                {img.url ? (
-                  <img src={img.url} alt="붙인 그림" className="h-14 rounded border object-cover" />
-                ) : (
-                  <span className="flex h-14 max-w-40 items-center truncate rounded border px-2 text-xs text-muted-foreground" title={img.path}>
-                    {img.path.split(/[\\/]/).pop()}
-                  </span>
-                )}
+                {img.url ? <img src={img.url} alt="붙인 그림" className="h-14 rounded border object-cover" /> : <PasteThumb host={host} session={sync.session} path={img.path} />}
                 <button
                   className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full border bg-popover text-popover-foreground shadow-sm hover:bg-accent"
                   title="그림 빼기"
@@ -1677,5 +1667,29 @@ function AnsiText({ text }: { text: string }) {
         ),
       )}
     </>
+  );
+}
+
+/**
+ * 미리 보기 주소가 없는 붙인 그림 (다른 기기에서 붙였거나 끌어 놓은 파일): 데몬에서 작은 판을 받아 보인다.
+ * 옛 데몬이거나 읽지 못하면 파일 이름으로 보인다
+ */
+function PasteThumb({ host, session, path }: { host: HostApi; session: SessionId; path: string }) {
+  const [src, setSrc] = useState<string | null | false>(null);
+  useEffect(() => {
+    let alive = true;
+    host.agentImage(session, `paste:${path}`, true).then(
+      (r) => alive && setSrc(`data:${r.mediaType};base64,${r.data}`),
+      () => alive && setSrc(false),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [host, session, path]);
+  if (src) return <img src={src} alt="붙인 그림" className="h-14 rounded border object-cover" />;
+  return (
+    <span className={cn("flex h-14 max-w-40 items-center truncate rounded border px-2 text-xs text-muted-foreground", src === null && "animate-pulse")} title={path}>
+      {path.split(/[\\/]/).pop()}
+    </span>
   );
 }

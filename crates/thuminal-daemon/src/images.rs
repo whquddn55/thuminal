@@ -520,6 +520,22 @@ impl Images {
         Ok((media_type_of(&path).into(), bytes, path))
     }
 
+    /// 파일 그림 하나 (대화 보기에 쓰다 만 글의 붙인 그림). 썸네일은 캐시에서 먼저 찾는다. 허락은 부르는 쪽이 본다
+    pub fn file_image(&self, path: &str, thumb: bool) -> Result<(String, Vec<u8>), String> {
+        let key = ("file:".to_string(), path.to_string());
+        if thumb && let Some(hit) = self.thumbs.lock().unwrap().get(&key) {
+            return Ok(hit);
+        }
+        let p = Path::new(path);
+        let bytes = std::fs::read(p).map_err(|e| format!("붙인 그림을 읽지 못했어요: {e}"))?;
+        if !thumb {
+            return Ok((media_type_of(p).into(), bytes));
+        }
+        let small = thumbnail(&bytes)?;
+        self.thumbs.lock().unwrap().put(key, small.clone());
+        Ok(small)
+    }
+
     /// 그림 하나 (형식, 바이트). 썸네일은 캐시에서 먼저 찾는다
     pub fn image(&self, session: SessionId, path: &str, id: &str, thumb: bool) -> Result<(String, Vec<u8>), String> {
         if id.starts_with("tr:") || id.starts_with("qc:") {

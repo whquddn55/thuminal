@@ -613,6 +613,16 @@ impl Manager {
 
     /// 그림 하나 (형식, 바이트). `thumb` 이면 줄인 그림
     pub fn agent_image(&self, id: SessionId, image: &str, thumb: bool) -> Result<(String, Vec<u8>), ErrorBody> {
+        // `paste:<경로>`: 대화 보기에 쓰다 만 글의 붙인 그림 (다른 기기에서 붙인 것도 보이게). 붙여넣기 임시 폴더 안이거나
+        // 어느 세션의 쓰다 만 글이 가리키는 파일만 준다 (원격 화면이 아무 파일이나 읽지 못하게)
+        if let Some(path) = image.strip_prefix("paste:") {
+            let in_paste_dir = Path::new(path).canonicalize().ok().zip(crate::images::paste_dir().canonicalize().ok()).is_some_and(|(p, d)| p.parent() == Some(d.as_path()));
+            let in_draft = self.drafts.lock().unwrap().values().any(|d| d.images.iter().any(|i| i.path == path));
+            if !in_paste_dir && !in_draft {
+                return Err(ErrorBody { code: ErrorCode::NotFound, message: "그림을 찾지 못했어요".into() });
+            }
+            return self.images.file_image(path, thumb).map_err(|message| ErrorBody { code: ErrorCode::NotFound, message });
+        }
         let Some(t) = self.transcript_of(id)? else { return Err(ErrorBody { code: ErrorCode::NotFound, message: "에이전트 대화 기록이 없어요".into() }) };
         self.images.image(id, &t, image, thumb).map_err(|message| ErrorBody { code: ErrorCode::NotFound, message })
     }
