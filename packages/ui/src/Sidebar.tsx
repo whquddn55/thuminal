@@ -26,7 +26,7 @@ import {
   TerminalWindowIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import {
@@ -78,7 +78,7 @@ import { IS_MAC, keyLabel, primaryMod } from "./platform";
 import { RepoMark } from "./repo-icon";
 import { SessionPorts, WorktreePorts } from "./ports-ui";
 import { ResourceButton } from "./ResourceManager";
-import { type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, useApp, useModel, worktreeTitle } from "./store";
+import { type AppModel, type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
 import { arrangeWorktrees, canGroup, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
 
@@ -249,6 +249,7 @@ export function Sidebar() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-1 pb-2 pl-1 thm-scroll" data-host="">
+        <UnreadGroup collapsed={collapsed.has("@unread")} onToggle={() => toggle("@unread")} />
         {pinned.length > 0 && (
           <Group label="고정" icon={<PushPinIcon className="size-3" />} collapsed={collapsed.has("@pinned")} onToggle={() => toggle("@pinned")}>
             {pinned.map((w) => (
@@ -409,6 +410,69 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
         )}
       </GroupSection>
     </div>
+  );
+}
+
+/** 모든 호스트의 안 읽은 워크스페이스 (늦게 온 차례). 어느 호스트 상태가 바뀌어도 목록이 달라질 때만 다시 그린다 */
+function useUnreadPlaces(): { m: AppModel; ws: string; at: number }[] {
+  const root = useModel().root;
+  const hosts = useApp((s) => s.remoteHosts);
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  const list = () =>
+    root
+      .models()
+      .flatMap((m) => {
+        const s = m.get();
+        return Object.keys(s.layouts)
+          .filter((ws) => ws !== FLOATING_WORKSPACE)
+          .flatMap((ws) => {
+            const at = m.unreadAt(ws, s);
+            return at ? [{ m, ws, at }] : [];
+          });
+      })
+      .sort((a, b) => b.at - a.at);
+  const key = (l: ReturnType<typeof list>) => l.map((p) => `${p.m.hostKey}|${p.ws}`).join("\n");
+  useEffect(() => {
+    let last = key(list());
+    const check = () => {
+      const now = key(list());
+      if (now !== last) (last = now), bump();
+    };
+    const offs = root.models().map((m) => m.store.subscribe(check));
+    return () => offs.forEach((off) => off());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [root, hosts]);
+  return list();
+}
+
+/** 안 읽은 워크트리를 맨 위에 모은다 (설정 "안 읽은 워크트리를 맨 위에"). 제자리 카드도 그대로 둔다 */
+function UnreadGroup({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+  const on = useApp((s) => s.notify.pinUnread);
+  const places = useUnreadPlaces();
+  const hosts = useApp((s) => s.remoteHosts);
+  const cards = places.flatMap(({ m, ws }) => {
+    const s = m.get();
+    const host = m.hostKey ? hosts.find((h) => h.id === m.hostKey)?.name : undefined;
+    const w = s.worktrees.find((x) => x.path === ws);
+    const where = (repo?: string) => [host, repo].filter(Boolean).join(" · ");
+    const card = w ? (
+      <WorktreeCard w={w} subtitle={where(s.repos.find((r) => r.id === w.repo)?.name) || undefined} />
+    ) : ws === OTHER_WORKSPACE ? (
+      <WorkspaceCard ws={OTHER_WORKSPACE} title="워크트리 밖 터미널" subtitle={where() || "홈 폴더 등"} />
+    ) : null;
+    return card
+      ? [
+          <ModelContext.Provider key={`${m.hostKey}|${ws}`} value={m}>
+            <div data-host={m.hostKey}>{card}</div>
+          </ModelContext.Provider>,
+        ]
+      : [];
+  });
+  if (!on || !cards.length) return null;
+  return (
+    <Group label="안 읽음" icon={<BellIcon className="size-3" />} collapsed={collapsed} onToggle={onToggle}>
+      {cards}
+    </Group>
   );
 }
 
@@ -683,7 +747,7 @@ function LineageToggle({ paths, count, open, onToggle }: { paths: string[]; coun
   );
 }
 
-function WorktreeCard({ w }: { w: WorktreeInfo }) {
+function WorktreeCard({ w, subtitle }: { w: WorktreeInfo; subtitle?: string }) {
   const model = useModel();
   const remote = !!model.services.host.isRemote;
   const [renaming, setRenaming] = useState(false);
@@ -706,7 +770,7 @@ function WorktreeCard({ w }: { w: WorktreeInfo }) {
           <WorkspaceCard
             ws={w.path}
             title={title}
-            subtitle={w.branch ?? "(detached)"}
+            subtitle={subtitle ?? w.branch ?? "(detached)"}
             // 고정 칸에 간 워크트리는 든 그룹 색 점을 단다
             extra={w.pinned && mineGroup ? <span className="size-2 shrink-0 rounded-full" style={{ background: groupColorVar(mineGroup.color) }} title={`그룹: ${mineGroup.name}`} /> : undefined}
             badge={w.is_main ? "기본" : undefined}

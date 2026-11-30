@@ -965,14 +965,21 @@ export class AppModel {
    * Orca 와 같이 에이전트가 턴을 끝냈거나, 사용자를 부르거나, 벨이 울렸을 때만 친다. 출력만 나온 것은 치지 않는다
    */
   unread(ws: WorkspaceId, s: AppState = this.get()): boolean {
-    if (ws === s.active && s.activeHost === this.hostKey) return false;
+    return this.unreadAt(ws, s) > 0;
+  }
+
+  /** 안 읽은 일 가운데 가장 늦은 때 (ms). 읽었거나 지금 보고 있으면 0 */
+  unreadAt(ws: WorkspaceId, s: AppState = this.get()): number {
+    if (ws === s.active && s.activeHost === this.hostKey) return 0;
     const seen = s.seen[this.placeKey(ws)] ?? 0;
-    return sessionsOf(s.layouts[ws]).some((id) => {
+    let at = 0;
+    for (const id of sessionsOf(s.layouts[ws])) {
       const x = s.sessions[id];
-      if (!x) return false;
+      if (!x) continue;
       const a = x.agent;
-      return (x.bell_at ?? 0) > seen || (!a?.interrupted && (a?.turn_ended_at ?? 0) > seen) || (a?.state === "needs_attention" && a.updated_at > seen);
-    });
+      for (const t of [x.bell_at ?? 0, a?.interrupted ? 0 : (a?.turn_ended_at ?? 0), a?.state === "needs_attention" ? a.updated_at : 0]) if (t > seen && t > at) at = t;
+    }
+    return at;
   }
 
   private markSeen(ws: WorkspaceId = this.get().active) {

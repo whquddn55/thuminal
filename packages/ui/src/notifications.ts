@@ -15,10 +15,12 @@ export interface NotifySettings {
   /** 터미널 벨, 터미널이 보낸 알림 */
   bell: boolean;
   sound: boolean;
+  /** 안 읽은 워크트리를 사이드바 맨 위에 모아 보인다 (모든 호스트) */
+  pinUnread: boolean;
 }
 
 const KEY = "thuminal.notify";
-const DEFAULTS: NotifySettings = { enabled: true, done: true, attention: true, bell: true, sound: true };
+const DEFAULTS: NotifySettings = { enabled: true, done: true, attention: true, bell: true, sound: true, pinUnread: true };
 
 export function loadNotifySettings(): NotifySettings {
   try {
