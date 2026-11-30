@@ -445,7 +445,7 @@ function useUnreadPlaces(): { m: AppModel; ws: string; at: number }[] {
   return list();
 }
 
-/** 안 읽은 워크트리를 맨 위에 모은다 (설정 "안 읽은 워크트리를 맨 위에"). 제자리 카드도 그대로 둔다 */
+/** 안 읽은 워크트리를 맨 위에 모은다 (설정 · 알림 "안 읽음 묶음"). 제자리 카드도 그대로 둔다 */
 function UnreadGroup({ localName, collapsed, onToggle }: { localName: string; collapsed: boolean; onToggle: () => void }) {
   const on = useApp((s) => s.notify.pinUnread);
   const places = useUnreadPlaces();

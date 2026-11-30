@@ -483,8 +483,8 @@ function NotifySection() {
         <Toggle disabled={!n.enabled} checked={n.sound} onChange={(v) => model.setNotify({ sound: v })} title="소리" />
       </Group>
       <Group title="사이드바">
-        <Toggle checked={n.pinUnread} onChange={(v) => model.setNotify({ pinUnread: v })} title="안 읽은 워크트리를 맨 위에">
-          내 컴퓨터와 원격 컴퓨터의 워크트리를 늦게 온 차례로 모아요. 열어 보면 빠져요.
+        <Toggle checked={n.pinUnread} onChange={(v) => model.setNotify({ pinUnread: v })} title="안 읽음 묶음">
+          안 읽은 워크트리를 맨 위에 늦게 온 차례로 모아요. 원격 컴퓨터 것도 모아요.
         </Toggle>
       </Group>
     </>
