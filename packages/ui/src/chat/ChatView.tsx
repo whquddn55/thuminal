@@ -421,7 +421,12 @@ export function ChatView({
         onScroll={(e) => {
           const el = e.currentTarget;
           const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-          if (!bottom && Date.now() - gesture.current > 1500) return;
+          if (!bottom && Date.now() - gesture.current > 1500) {
+            // 사용자가 굴린 것이 아니다. WebKit 은 입력창에 글자를 칠 때 커서를 보이려고 대화 목록까지 위로 굴린다 (앱 코드가 부르지 않는다.
+            // Chrome 은 하지 않는다). 따라 내려가던 중이면 맨 아래로 되돌린다
+            if (stick.current) toBottom();
+            return;
+          }
           stick.current = bottom;
           if (bottom !== atBottom) setAtBottom(bottom);
         }}
