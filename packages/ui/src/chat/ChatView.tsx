@@ -316,6 +316,8 @@ export function ChatView({
 
   const waiting = state === "needs_attention";
   const working = state === "working";
+  // `/compact` 는 끝날 때까지 기록에 아무것도 남지 않아 훅이 알린 것으로 보인다
+  const compacting = agent?.compacting_since ?? null;
   const questions = waiting && timeline.open ? questionsOf(timeline.open) : null;
   // claude 화면에 뜬 고르기 창 (권한 묻기 · 계획 승인 · 되감기). 기다리는 동안과 되감는 동안만 읽는다
   const [rewinding, setRewinding] = useState(false);
@@ -425,10 +427,12 @@ export function ChatView({
           {timeline.rows.map((row) => (
             <RowView key={row.id} row={row} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={working || waiting} openId={timeline.open?.id ?? null} />
           ))}
-          {snap.pending.map((p) => (
-            <PendingRow key={p.id} p={p} working={working} onDrop={() => feed.dropPending(p.id)} host={host} session={session} />
-          ))}
-          {working && <WorkingRow agent={agent!} />}
+          {snap.pending
+            .filter((p) => !(compacting && /^\/compact\b/.test(p.text)))
+            .map((p) => (
+              <PendingRow key={p.id} p={p} working={working || !!compacting} onDrop={() => feed.dropPending(p.id)} host={host} session={session} />
+            ))}
+          {(working || compacting) && <WorkingRow since={compacting ?? agent!.updated_at} label={compacting ? "컴팩트 중" : "작업 중"} />}
           {state === "failed" && <p className="text-agent-failed">턴이 오류로 끝났어요. 원본에서 내용을 확인해 주세요.</p>}
         </div>
       </div>
@@ -842,7 +846,7 @@ function PendingRow({ p, working, onDrop, host, session }: { p: PendingSend; wor
   );
 }
 
-function WorkingRow({ agent }: { agent: AgentInfo }) {
+function WorkingRow({ since, label }: { since: number; label: string }) {
   const [, tick] = useState(0);
   useEffect(() => {
     const t = window.setInterval(() => tick((n) => n + 1), 1000);
@@ -851,7 +855,7 @@ function WorkingRow({ agent }: { agent: AgentInfo }) {
   return (
     <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
       <span className="thm-spinner block size-2 rounded-full border-2 border-agent-working border-t-transparent" />
-      작업 중 {duration(Math.max(0, Date.now() - agent.updated_at))}
+      {label} {duration(Math.max(0, Date.now() - since))}
     </div>
   );
 }

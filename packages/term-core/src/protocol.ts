@@ -63,6 +63,8 @@ export interface AgentInfo {
   tool_failed_at?: number | null;
   /** 모델 · 생각 강도 · 컨텍스트 · 사용량 (claude 상태 줄 명령이 알린다. thuminal 실행기로 실행한 claude 만) */
   usage?: AgentUsage | null;
+  /** 대화를 요약(compact)하는 중이면 시작한 때 (ms). claude 는 요약이 끝날 때까지 기록에 아무것도 쓰지 않는다 */
+  compacting_since?: number | null;
 }
 
 /** claude 가 상태 줄 명령에 넘겨 주는 값에서 뽑은 것. 모르는 값은 null */

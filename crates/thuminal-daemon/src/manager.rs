@@ -53,6 +53,7 @@ const LATE_TOOL_HOOK_AFTER_INTERRUPT_MS: u64 = 15_000;
 /// - Notification: `permission_prompt`/`elicitation_dialog` 면 부름, `idle_prompt` 면 기다림, 그 밖은 그대로
 /// - Stop → 기다림, StopFailure → 실패. 둘 다 턴 끝난 때를 남긴다. SessionStart(compact 말고) → 기다림, 지난 턴 글을 비운다
 /// - PreToolUse 마다 도구 수를 하나 더하고, PostToolUseFailure 는 실패한 때를 남긴다 (새 세션이면 둘 다 지운다)
+/// - PreCompact → 요약 중 표시 (상태는 그대로). Notification 말고 다음 훅이 오면 지운다
 /// - SessionEnd → 에이전트 없음. 모르는 훅 → 상태는 그대로 두고 세션 id 만 받는다
 /// - 데몬이 멈춤(Esc · ⌃C)을 알아챈 뒤 15초 안에 온 도구 훅은 지난 턴의 늦은 알림으로 보고 버린다 (`interrupt.rs`)
 pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<AgentInfo> {
@@ -79,6 +80,7 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
         tool_count: 0,
         tool_failed_at: None,
         usage: None,
+        compacting_since: None,
     });
     a.kind = r.kind;
     if r.agent_session_id.is_some() {
@@ -105,6 +107,12 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
     }
     if matches!(r.event.as_str(), "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure") && r.source.as_deref() != Some("compact") {
         a.interrupted = false;
+    }
+    // 요약은 PreCompact 에서 PostCompact 까지다. 멈춰서 PostCompact 가 오지 않아도 다음 훅이 오면 끝난 것으로 본다
+    if r.event == "PreCompact" {
+        a.compacting_since = Some(now);
+    } else if r.event != "Notification" {
+        a.compacting_since = None;
     }
     let state = match r.event.as_str() {
         "SessionStart" if r.source.as_deref() == Some("compact") => None,
@@ -187,6 +195,8 @@ pub struct Manager {
     images: crate::images::Images,
     /// 대화 기록이 자랐는지 볼 때 견주는 지난 (기록 경로, 크기) (세션마다, `check_chats`)
     chat_sizes: Mutex<BTreeMap<SessionId, (String, u64)>>,
+    /// 요약(compact)을 시작한 때의 기록 크기 (세션마다). 요약이 끝나면 claude 가 그 뒤에 명령 줄을 쓴다 (`check_chats`)
+    compact_marks: Mutex<BTreeMap<SessionId, u64>>,
     /// 대화 보기 입력창에 쓰다 만 글 (세션마다, `chat-drafts.json`). 데몬이 다시 뜨면 되살린 세션 번호로 옮긴다
     drafts: Mutex<BTreeMap<SessionId, thuminal_protocol::ChatDraft>>,
     drafts_file: PathBuf,
@@ -219,6 +229,7 @@ impl Manager {
             colors_file,
             images: Default::default(),
             chat_sizes: Default::default(),
+            compact_marks: Default::default(),
             drafts: Mutex::new(drafts),
             drafts_file,
         }
@@ -447,6 +458,17 @@ impl Manager {
         if fresh && let Some(t) = info.agent.as_ref().and_then(|a| a.transcript.as_deref()) {
             self.images.forget_background(id, t);
         }
+        let mut marks = self.compact_marks.lock().unwrap();
+        match info.agent.as_ref().filter(|a| a.compacting_since.is_some()).and_then(|a| a.transcript.as_deref()) {
+            Some(t) if hook == "PreCompact" => {
+                marks.insert(id, std::fs::metadata(t).map_or(0, |m| m.len()));
+            }
+            Some(_) => {}
+            None => {
+                marks.remove(&id);
+            }
+        }
+        drop(marks);
         info!(event = "agent_report", session = id.0, hook, agent = ?info.agent.as_ref().map(|a| a.state), changed);
         if changed {
             let _ = self.events.send(Event::SessionUpdated { session: info.clone() });
@@ -569,6 +591,7 @@ impl Manager {
         let mut seen = self.chat_sizes.lock().unwrap();
         for (id, cur) in &now {
             if seen.get(id) != Some(cur) {
+                self.check_compact_end(*id, &cur.0, cur.1);
                 let _ = self.events.send(Event::AgentChatChanged { session: *id });
             }
         }
@@ -577,6 +600,38 @@ impl Manager {
             let _ = self.events.send(Event::AgentChatChanged { session: *id });
         }
         *seen = now;
+    }
+
+    /// 요약 중인 세션의 기록에 요약을 시작한 뒤로 대화 줄이 생겼으면 요약이 끝난 것이다. 요약할 것이 모자라거나 실패하면
+    /// PostCompact 훅이 오지 않지만 claude 는 `/compact` 명령 줄과 결과를 기록에 쓴다 (claude 2.1.332 에서 확인)
+    fn check_compact_end(&self, id: SessionId, transcript: &str, len: u64) {
+        use std::io::{Read, Seek, SeekFrom};
+        let Some(from) = self.compact_marks.lock().unwrap().get(&id).copied() else { return };
+        if len <= from {
+            return;
+        }
+        let mut added = String::new();
+        let Ok(mut f) = std::fs::File::open(transcript) else { return };
+        if f.seek(SeekFrom::Start(from)).is_err() || f.take(len - from).read_to_string(&mut added).is_err() {
+            return;
+        }
+        // 요약하는 동안 사용자가 줄 세운 글(queue-operation)이나 훅 결과(attachment)는 끝난 표시가 아니다
+        let ended = added.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).any(|v| {
+            matches!(v.get("type").and_then(|t| t.as_str()), Some("user" | "assistant" | "system"))
+        });
+        if !ended {
+            return;
+        }
+        self.compact_marks.lock().unwrap().remove(&id);
+        let Ok(h) = self.handle(id) else { return };
+        let info = {
+            let mut i = h.info.lock().unwrap();
+            let Some(a) = i.agent.as_mut().filter(|a| a.compacting_since.is_some()) else { return };
+            a.compacting_since = None;
+            i.clone()
+        };
+        info!(event = "agent_compact_ended", session = id.0);
+        let _ = self.events.send(Event::SessionUpdated { session: info });
     }
 
     /// 세션 에이전트의 대화 기록을 대화 보기용 조각으로 읽는다 (블로킹 스레드에서 부른다)
@@ -851,7 +906,14 @@ mod tests {
         // 모르는 훅, 턴 중간의 compact SessionStart 는 상태를 바꾸지 않는다
         assert_eq!(step(Some(working.clone()), report("SubagentStop"), 3).state, AgentState::Working);
         let a = step(Some(working.clone()), AgentReport { source: Some("compact".into()), ..report("SessionStart") }, 3);
-        assert_eq!((a.state, a.prompt), (AgentState::Working, working.prompt));
+        assert_eq!((a.state, a.prompt), (AgentState::Working, working.prompt.clone()));
+        // 요약 중 표시는 PreCompact 부터, 상태는 그대로 두고 PostCompact 나 다른 훅에서 지운다
+        let idle = step(None, report("SessionStart"), 1);
+        let c = step(Some(idle.clone()), report("PreCompact"), 4);
+        assert_eq!((c.state, c.compacting_since), (AgentState::Idle, Some(4)));
+        assert_eq!(step(Some(c.clone()), AgentReport { notification_type: Some("idle_prompt".into()), ..report("Notification") }, 5).compacting_since, Some(4));
+        assert_eq!(step(Some(c.clone()), report("PostCompact"), 6).compacting_since, None);
+        assert_eq!(step(Some(c), report("UserPromptSubmit"), 6).compacting_since, None);
         // 긴 글은 자른다
         let long = "가".repeat(500);
         let a = step(None, AgentReport { prompt: Some(long), ..report("UserPromptSubmit") }, 1);

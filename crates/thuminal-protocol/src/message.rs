@@ -167,6 +167,10 @@ pub struct AgentInfo {
     /// 모델 · 생각 강도 · 컨텍스트 · 사용량 (claude 상태 줄 명령이 알린다. thuminal 실행기로 띄운 claude 만)
     #[serde(default)]
     pub usage: Option<AgentUsage>,
+    /// 대화를 요약(compact)하는 중이면 시작한 때 (PreCompact, 유닉스 시간 ms). claude 는 요약이 끝날 때까지 기록에 아무것도 쓰지 않는다.
+    /// PostCompact 나 다른 훅이 오면 비운다
+    #[serde(default)]
+    pub compacting_since: Option<u64>,
 }
 
 /// claude 가 상태 줄 명령(statusLine)에 넘겨 주는 값에서 뽑은 것 (`ReportAgentUsage`). 대화 보기 아래 상태 줄이 쓴다.
