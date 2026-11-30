@@ -242,6 +242,19 @@ export const AGENT_CHAT_PROTOCOL_MINOR = 12;
  * 이보다 옛 데몬은 모르는 요청을 받으면 연결을 끊으므로 보내지 않는다
  */
 export const CHAT_LISTS_PROTOCOL_MINOR = 13;
+/** 이 부 버전부터 데몬이 대화 보기 입력창에 쓰다 만 글을 들고 기기들에 알린다 (`get_chat_draft` · `set_chat_draft` · `chat_draft_changed`) */
+export const CHAT_DRAFT_PROTOCOL_MINOR = 14;
+
+/** 대화 보기 입력창에 쓰다 만 글 (세션마다 하나, 데몬이 든다). 원본 터미널(claude 입력창)과는 따로다 */
+export interface ChatDraftWire {
+  text: string;
+  /** 붙인 그림: 데몬 쪽 임시 파일 경로와 `[Image #N]` 번호 */
+  images: { path: string; n?: number | null }[];
+  /** 마지막으로 고친 때 (ms). 더 옛 글은 데몬이 받지 않는다 */
+  updated_at: number;
+  /** 고친 화면 (제 고침을 알림으로 다시 받았을 때 거른다) */
+  origin: string;
+}
 
 /** 데몬 프로토콜 부 판이 이 값 이상이어야 `stop_process` 의 강제 종료(`force`, SIGKILL)가 된다 */
 export const FORCE_STOP_PROTOCOL_MINOR = 10;
@@ -405,6 +418,8 @@ export type DaemonEvent =
   | { type: "session_notification"; session: SessionId; title: string; body: string }
   /** 세션 에이전트의 대화 기록이 자랐거나 바뀌었다. 대화 보기가 `agent_chat` 으로 이어 읽는다 */
   | { type: "agent_chat_changed"; session: SessionId }
+  /** 세션의 쓰다 만 글이 바뀌었다 */
+  | { type: "chat_draft_changed"; session: SessionId; draft: ChatDraftWire }
   /** 앱 껍데기가 데몬에 다시 붙었다 (데몬이 다시 떴다). 세션 목록을 다시 읽고 다시 붙는다 */
   | { type: "daemon_reconnected" };
 

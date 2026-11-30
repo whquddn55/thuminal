@@ -283,6 +283,30 @@ pub struct ClaudeModel {
     pub efforts: Vec<String>,
 }
 
+/// 대화 보기 입력창에 쓰다 만 글 (세션마다 하나, `ChatDraft`). 데몬이 들고 있어 다른 기기 · 앱에서 같은 세션을 열면 이어 쓴다.
+/// 원본 터미널(claude 입력창)과는 따로다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ChatDraft {
+    #[serde(default)]
+    pub text: String,
+    /// 붙인 그림 (데몬 쪽 임시 파일 경로와 `[Image #N]` 번호)
+    #[serde(default)]
+    pub images: Vec<ChatDraftImage>,
+    /// 마지막으로 고친 때 (ms, 고친 기기 시계). 더 옛 글이 늦게 오면 받지 않는다
+    #[serde(default)]
+    pub updated_at: u64,
+    /// 고친 화면 (화면이 제 고침을 알림으로 다시 받았을 때 거른다)
+    #[serde(default)]
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatDraftImage {
+    pub path: String,
+    #[serde(default)]
+    pub n: Option<u32>,
+}
+
 /// claude 의 `/` 목록에 뜨는 스킬 · 사용자 명령 하나 (`ClaudeCommands`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaudeCommand {
@@ -827,6 +851,11 @@ pub enum Request {
     /// 세션 에이전트의 폴더에서 claude 의 `/` 목록에 뜨는 스킬 · 사용자 명령 (minor 13. claude 내장 명령은 뺀다).
     /// claude 를 한 번 실행해 묻고 폴더마다 2분 기억한다. 못 얻으면 빈 목록
     ClaudeCommands { session: SessionId },
+    /// 대화 보기 입력창에 쓰다 만 글 (minor 14). 없으면 빈 글
+    GetChatDraft { session: SessionId },
+    /// 쓰다 만 글을 바꾼다 (minor 14). 들고 있는 것보다 `updated_at` 이 옛것이면 받지 않고 들고 있는 것을 돌려준다.
+    /// 바뀌면 `chat_draft_changed` 로 알린다. 빈 글이면 지운다
+    SetChatDraft { session: SessionId, draft: ChatDraft },
     /// claude 에이전트 팀이 부르는 tmux 명령 하나 (`thuminal tmux …`). 데몬이 팀원 세션으로 흉내 낸다
     /// 세션마다 셸 밑 프로세스(pid · CPU · 메모리)와 이 컴퓨터에서 LISTEN 중인 TCP 포트, 포트를 붙인 곳 (minor 6)
     ListProcesses,
@@ -911,6 +940,7 @@ pub enum Response {
     ClaudeModels { models: Vec<ClaudeModel> },
     AgentSessions { sessions: Vec<AgentSession> },
     ClaudeCommands { commands: Vec<ClaudeCommand> },
+    ChatDraft { draft: ChatDraft },
     /// 그림 내용 (`data` 는 base64)
     AgentImageData { media_type: String, data: String },
     OrcaScan { scan: OrcaScan },
@@ -939,6 +969,8 @@ pub enum Event {
     TerminalColorsChanged { colors: TerminalColors },
     /// 세션 에이전트의 대화 기록이 자랐거나 다른 기록으로 바뀌었다 (minor 12). 대화 보기가 `AgentChat` 으로 이어 읽는다
     AgentChatChanged { session: SessionId },
+    /// 세션의 쓰다 만 글이 바뀌었다 (minor 14)
+    ChatDraftChanged { session: SessionId, draft: ChatDraft },
     /// 세션 프로그램이 OSC 9 / OSC 777 로 데스크톱 알림을 청했다 (세션마다 1초에 한 번까지)
     SessionNotification { session: SessionId, title: String, body: String },
 }
@@ -1237,5 +1269,19 @@ mod tests {
         assert_eq!(clip_text("   ", 5), None);
         assert_eq!(clip_text("가나다라마바", 3).as_deref(), Some("가나다…"));
         assert_eq!(clip_text("abc", 3).as_deref(), Some("abc"));
+    }
+}
+
+#[cfg(test)]
+mod chat_draft_tests {
+    use super::*;
+
+    /// 데몬은 세션 번호를 키로 `chat-drafts.json` 에 쓴다. 다시 읽을 수 있어야 한다
+    #[test]
+    fn drafts_file_roundtrips() {
+        let mut all = BTreeMap::new();
+        all.insert(SessionId(7), ChatDraft { text: "쓰다 만 글 [Image #1]".into(), images: vec![ChatDraftImage { path: "/tmp/a.png".into(), n: Some(1) }], updated_at: 5, origin: "x".into() });
+        let back: BTreeMap<SessionId, ChatDraft> = serde_json::from_slice(&serde_json::to_vec(&all).unwrap()).unwrap();
+        assert_eq!(back, all);
     }
 }

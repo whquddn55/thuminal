@@ -5,6 +5,7 @@
 import type {
   AgentChat,
   AgentSession,
+  ChatDraftWire,
   ClaudeCommand,
   ClaudeModel,
   AgentImage,
@@ -311,6 +312,10 @@ export interface HostApi {
    * 대화 보기가 쓴다 (터미널에 붙지 않고 그리므로 `input` 으로는 앱을 다시 켠 뒤의 칸에 닿지 않는다)
    */
   sendText(session: SessionId, text: string): Promise<void>;
+  /** 대화 보기 입력창에 쓰다 만 글 (데몬이 든다). 옛 데몬은 오류를 낸다 */
+  getChatDraft(session: SessionId): Promise<ChatDraftWire>;
+  /** 쓰다 만 글을 바꾼다. 데몬이 든 것이 더 새것이면 그것을 돌려준다 */
+  setChatDraft(session: SessionId, draft: ChatDraftWire): Promise<ChatDraftWire>;
   /** 세션 에이전트의 폴더에서 claude 가 `/` 목록에 올리는 스킬 · 사용자 명령 (내장 명령은 뺀다). 처음에는 몇 초 걸린다. 옛 데몬은 오류를 낸다 */
   claudeCommands(session: SessionId): Promise<ClaudeCommand[]>;
   /** 세션 에이전트와 같은 프로젝트에서 이어 갈 수 있는 지난 대화, 최근 것부터 (지금 대화는 뺀다). 옛 데몬은 오류를 낸다 */

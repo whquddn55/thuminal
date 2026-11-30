@@ -48,7 +48,7 @@ import { activeTab, focusedPane, paneOfSession, panesOf, sameDoc, sessionsOf } f
 import type { Services } from "./services";
 import type { LinkTarget } from "./links";
 import { logNotice, markNoticesRead } from "./notice-log";
-import { chatCapable, chatChanged, chatKey, chatReconnected, chatRemoved, chatViewStore, setAgentView } from "./chat/chat-state";
+import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatReconnected, chatRemoved, chatViewStore, setAgentView } from "./chat/chat-state";
 import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySettings, saveNotifySettings } from "./notifications";
 import { TerminalController } from "./terminal-controller";
 import type { ResolvedLink } from "./terminal-link-hover";
@@ -712,6 +712,9 @@ export class AppModel {
         chatRemoved(this.hostKey, e.session);
         return;
       }
+      case "chat_draft_changed":
+        chatDraftChanged(this.hostKey, e.session, e.draft);
+        return;
       case "agent_chat_changed":
         chatChanged(this.hostKey, e.session);
         return;

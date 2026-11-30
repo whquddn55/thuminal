@@ -187,6 +187,9 @@ pub struct Manager {
     images: crate::images::Images,
     /// 대화 기록이 자랐는지 볼 때 견주는 지난 (기록 경로, 크기) (세션마다, `check_chats`)
     chat_sizes: Mutex<BTreeMap<SessionId, (String, u64)>>,
+    /// 대화 보기 입력창에 쓰다 만 글 (세션마다, `chat-drafts.json`). 데몬이 다시 뜨면 되살린 세션 번호로 옮긴다
+    drafts: Mutex<BTreeMap<SessionId, thuminal_protocol::ChatDraft>>,
+    drafts_file: PathBuf,
 }
 
 fn not_found(id: SessionId) -> ErrorBody {
@@ -201,6 +204,9 @@ impl Manager {
     pub fn new(engine: Arc<dyn EngineFactory>, pty: Arc<dyn PtySystem>, socket: PathBuf, shell: ShellIntegration, home: &Path) -> Self {
         let colors_file = home.join("terminal-colors.json");
         let colors = std::fs::read(&colors_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let drafts_file = home.join("chat-drafts.json");
+        // 지난번 데몬의 세션 번호로 들고 있다. `restore` 가 새 번호로 옮기고, 되살리지 않은 세션 것은 버린다
+        let drafts = std::fs::read(&drafts_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Self {
             sessions: Mutex::new(BTreeMap::new()),
             next_id: AtomicU64::new(1),
@@ -213,6 +219,46 @@ impl Manager {
             colors_file,
             images: Default::default(),
             chat_sizes: Default::default(),
+            drafts: Mutex::new(drafts),
+            drafts_file,
+        }
+    }
+
+    // ---- 대화 보기의 쓰다 만 글 ----
+
+    pub fn chat_draft(&self, id: SessionId) -> Result<thuminal_protocol::ChatDraft, ErrorBody> {
+        self.handle(id)?;
+        Ok(self.drafts.lock().unwrap().get(&id).cloned().unwrap_or_default())
+    }
+
+    /// 쓰다 만 글을 바꾼다. 들고 있는 것보다 옛것이면 들고 있는 것을 돌려준다 (두 기기에서 쓰면 나중에 고친 쪽이 이긴다)
+    pub fn set_chat_draft(&self, id: SessionId, draft: thuminal_protocol::ChatDraft) -> Result<thuminal_protocol::ChatDraft, ErrorBody> {
+        self.handle(id)?;
+        let mut all = self.drafts.lock().unwrap();
+        if let Some(cur) = all.get(&id)
+            && cur.updated_at > draft.updated_at
+        {
+            return Ok(cur.clone());
+        }
+        let same = all.get(&id).is_some_and(|c| c.text == draft.text && c.images == draft.images);
+        if draft.text.is_empty() && draft.images.is_empty() {
+            all.remove(&id);
+        } else {
+            all.insert(id, draft.clone());
+        }
+        self.save_drafts(&all);
+        drop(all);
+        if !same {
+            let _ = self.events.send(Event::ChatDraftChanged { session: id, draft: draft.clone() });
+        }
+        Ok(draft)
+    }
+
+    fn save_drafts(&self, all: &BTreeMap<SessionId, thuminal_protocol::ChatDraft>) {
+        let tmp = self.drafts_file.with_extension("json.tmp");
+        let r = std::fs::write(&tmp, serde_json::to_vec(all).unwrap()).and_then(|_| std::fs::rename(&tmp, &self.drafts_file));
+        if let Err(e) = r {
+            tracing::warn!(event = "chat_drafts_save_failed", error = %e);
         }
     }
 
@@ -578,6 +624,12 @@ impl Manager {
 
     pub fn remove(&self, id: SessionId) -> Result<(), ErrorBody> {
         let h = self.sessions.lock().unwrap().remove(&id).ok_or_else(|| not_found(id))?;
+        {
+            let mut drafts = self.drafts.lock().unwrap();
+            if drafts.remove(&id).is_some() {
+                self.save_drafts(&drafts);
+            }
+        }
         let _ = h.cmd.send(Cmd::Kill);
         let _ = h.cmd.send(Cmd::Stop);
         info!(event = "session_removed", session = id.0);
@@ -594,6 +646,9 @@ impl Manager {
     /// 지난번 데몬이 남긴 세션을 되살린다. 로그인 셸을 같은 폴더에서 띄우고,
     /// 이전 화면을 먼저 그리고, claude 세션이 있었으면 `claude --resume` 을 입력한다.
     pub fn restore(&self, previous: Vec<(SessionInfo, Option<Vec<u8>>)>) {
+        // 쓰다 만 글은 지난번 세션 번호로 들고 있다. 되살린 세션의 새 번호로 옮긴다
+        let old_drafts = std::mem::take(&mut *self.drafts.lock().unwrap());
+        let mut moved = BTreeMap::new();
         for (old, replay) in previous {
             // 에이전트 팀원은 리더 claude 가 띄운 것이라 되살리지 않는다
             if old.labels.contains_key(TEAM_LEADER_LABEL) {
@@ -626,10 +681,18 @@ impl Manager {
             };
             let resumes = input.is_some();
             match self.create_with(req, Restore { replay, input }, Some(old.id)) {
-                Ok(new) => info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes),
+                Ok(new) => {
+                    info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes);
+                    if let Some(d) = old_drafts.get(&old.id) {
+                        moved.insert(new.id, d.clone());
+                    }
+                }
                 Err(e) => tracing::warn!(event = "session_restore_failed", from = old.id.0, error = %e.message),
             }
         }
+        let mut drafts = self.drafts.lock().unwrap();
+        *drafts = moved;
+        self.save_drafts(&drafts);
     }
 
     pub fn colors(&self) -> Option<TerminalColors> {

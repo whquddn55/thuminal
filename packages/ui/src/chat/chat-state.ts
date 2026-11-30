@@ -5,11 +5,11 @@
 //   지난 자리 뒤만 이어 읽는다. 보고 있는 화면이 없으면 읽지 않고, 다시 보일 때 한 번에 따라잡는다.
 // - 옛 데몬(프로토콜 부 버전이 낮아 `agent_chat` 을 모른다)이면 그 호스트는 원본으로만 본다.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
-import { AGENT_CHAT_PROTOCOL_MINOR, type AgentSession, CHAT_LISTS_PROTOCOL_MINOR, type ChatItem, type ClaudeCommand, type ChatStatus, type ClaudeModel, type HostApi, type SessionId, type SessionInfo } from "@thuminal/term-core";
+import { AGENT_CHAT_PROTOCOL_MINOR, type AgentSession, CHAT_DRAFT_PROTOCOL_MINOR, type ChatDraftWire, CHAT_LISTS_PROTOCOL_MINOR, type ChatItem, type ClaudeCommand, type ChatStatus, type ClaudeModel, type HostApi, type SessionId, type SessionInfo } from "@thuminal/term-core";
 
 export type AgentView = "chat" | "terminal";
 
@@ -315,6 +315,74 @@ export interface ChatDraft {
   text: string;
   /** 붙인 그림: 데몬 쪽 임시 파일 경로와 미리 보기 주소 */
   images: { path: string; url: string; n?: number }[];
+  /** 마지막으로 고친 때 (ms). 데몬 것과 견줘 새것을 쓴다 */
+  updatedAt?: number;
+}
+
+/** 이 화면을 가르는 이름 (데몬이 알려 준 쓰다 만 글이 제 것인지 본다) */
+export const DRAFT_ORIGIN = Math.random().toString(36).slice(2);
+
+const draftListeners = new Map<string, Set<(d: ChatDraftWire) => void>>();
+
+/** 데몬 이벤트 `chat_draft_changed` (화면 모델이 부른다) */
+export function chatDraftChanged(hostKey: string, session: SessionId, draft: ChatDraftWire) {
+  if (draft.origin === DRAFT_ORIGIN) return;
+  for (const cb of draftListeners.get(chatKey(hostKey, session)) ?? []) cb(draft);
+}
+
+/**
+ * 쓰다 만 글을 데몬과 맞춘다 (데몬 부 버전 14 부터). 처음에 데몬 것을 받아 더 새것이면 쓰고, 고칠 때마다 조금 뒤 데몬에 보내고,
+ * 다른 기기가 고치면 알림을 받아 쓴다. 다른 기기의 그림은 미리 보기 주소가 없어 이름으로 보인다
+ */
+export function useDraftSync(host: HostApi, hostKey: string, session: SessionId, draft: ChatDraft, apply: (d: ChatDraft) => void) {
+  const known = useStore(chatViewStore, (v) => (v.minor[hostKey] ?? 0) >= CHAT_DRAFT_PROTOCOL_MINOR);
+  const applyRef = useRef(apply);
+  applyRef.current = apply;
+  const local = useRef(draft);
+  local.current = draft;
+  // 데몬에서 받은 것을 쓴 직후에는 그것을 다시 보내지 않는다
+  const fromDaemon = useRef<string | null>(null);
+  const toLocal = useCallback((w: ChatDraftWire): ChatDraft => {
+    const urls = new Map(local.current.images.map((i) => [i.path, i.url]));
+    return { text: w.text, images: w.images.map((i) => ({ path: i.path, url: urls.get(i.path) ?? "", n: i.n ?? undefined })), updatedAt: w.updated_at };
+  }, []);
+  const take = useCallback(
+    (w: ChatDraftWire) => {
+      if ((local.current.updatedAt ?? 0) >= w.updated_at) return;
+      const d = toLocal(w);
+      fromDaemon.current = JSON.stringify([d.text, d.images.map((i) => i.path)]);
+      applyRef.current(d);
+    },
+    [toLocal],
+  );
+  useEffect(() => {
+    if (!known) return;
+    let alive = true;
+    host.getChatDraft(session).then(
+      (w) => alive && take(w),
+      () => undefined,
+    );
+    const key = chatKey(hostKey, session);
+    let set = draftListeners.get(key);
+    if (!set) draftListeners.set(key, (set = new Set()));
+    set.add(take);
+    return () => {
+      alive = false;
+      set.delete(take);
+    };
+  }, [host, hostKey, session, known, take]);
+  const sig = JSON.stringify([draft.text, draft.images.map((i) => i.path)]);
+  useEffect(() => {
+    if (!known || !draft.updatedAt) return;
+    if (fromDaemon.current === sig) return;
+    const t = window.setTimeout(() => {
+      const d = local.current;
+      void host
+        .setChatDraft(session, { text: d.text, images: d.images.map((i) => ({ path: i.path, n: i.n ?? null })), updated_at: d.updatedAt ?? Date.now(), origin: DRAFT_ORIGIN })
+        .then(take, () => undefined);
+    }, 400);
+    return () => window.clearTimeout(t);
+  }, [sig, known, draft.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 const drafts = new Map<string, ChatDraft>();

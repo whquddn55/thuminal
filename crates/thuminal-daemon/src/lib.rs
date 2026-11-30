@@ -132,7 +132,7 @@ async fn save_loop(manager: Arc<manager::Manager>, layouts: Arc<layout::Layouts>
         tokio::select! {
             e = events.recv() => match e {
                 // 대화 기록이 자란 것은 남길 세션 정보가 아니다
-                Ok(thuminal_protocol::Event::AgentChatChanged { .. }) => {}
+                Ok(thuminal_protocol::Event::AgentChatChanged { .. } | thuminal_protocol::Event::ChatDraftChanged { .. }) => {}
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => dirty = true,
                 Err(_) => return,
             },

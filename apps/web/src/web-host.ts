@@ -16,6 +16,7 @@ import { FileConflictError, agentSettingsState } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
+  ChatDraftWire,
   ClaudeCommand,
   ClaudeModel,
   AgentImage,
@@ -503,6 +504,14 @@ export class WebHostApi implements HostApi {
 
   sendText(session: SessionId, text: string): Promise<void> {
     return this.req({ type: "send_text", session, text });
+  }
+
+  getChatDraft(session: SessionId): Promise<ChatDraftWire> {
+    return this.req({ type: "get_chat_draft", session }, (r) => r.draft);
+  }
+
+  setChatDraft(session: SessionId, draft: ChatDraftWire): Promise<ChatDraftWire> {
+    return this.req({ type: "set_chat_draft", session, draft }, (r) => r.draft);
   }
 
   claudeCommands(session: SessionId): Promise<ClaudeCommand[]> {

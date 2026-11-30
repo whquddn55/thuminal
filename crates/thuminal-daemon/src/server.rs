@@ -391,6 +391,8 @@ impl Server {
                     .and_then(|r| r)
                     .map(|sessions| Response::AgentSessions { sessions })
             }
+            Request::GetChatDraft { session } => m.chat_draft(session).map(|draft| Response::ChatDraft { draft }),
+            Request::SetChatDraft { session, draft } => m.set_chat_draft(session, draft).map(|draft| Response::ChatDraft { draft }),
             Request::ClaudeCommands { session } => {
                 let m = m.clone();
                 tokio::task::spawn_blocking(move || m.claude_commands(session))
@@ -665,6 +667,8 @@ fn request_kind(r: &Request) -> &'static str {
         Request::ClaudeModels => "claude_models",
         Request::AgentSessions { .. } => "agent_sessions",
         Request::ClaudeCommands { .. } => "claude_commands",
+        Request::GetChatDraft { .. } => "get_chat_draft",
+        Request::SetChatDraft { .. } => "set_chat_draft",
         Request::ScanOrca => "scan_orca",
         Request::GetRemote => "get_remote",
         Request::SetRemote { .. } => "set_remote",

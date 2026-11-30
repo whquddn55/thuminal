@@ -23,7 +23,7 @@ import { cn } from "../lib/utils";
 import { primaryMod } from "../platform";
 import { useApp, useModel } from "../store";
 import { toBase64 } from "../terminal-controller";
-import { type ChatDraft, chatFeed, type ChatFeed, draftKey, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
+import { type ChatDraft, chatFeed, type ChatFeed, draftKey, useDraftSync, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
 import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashItems, tokenLabel, unknownCommand } from "./slash";
 import { ansiPieces, parseTuiMenu, rewindKeys, type TuiMenu } from "./tui-menu";
 import { type Answer, answerKeys, buildTimeline, duration, type Question, questionsOf, type Row, type ToolCall, toolSummary, tuiInputBox } from "./timeline";
@@ -494,6 +494,7 @@ export function ChatView({
           onSlash={() => setSlashTick((n) => n + 1)}
           history={history}
           imageBase={(agent?.image_count ?? 0) + (agent?.draft_images ?? 0)}
+          sync={{ hostKey: model.hostKey, session }}
           listFiles={listFiles}
           onRewind={startRewind}
           insertRef={insertRef}
@@ -1088,7 +1089,10 @@ function Composer({
   onRewind,
   insertRef,
   imageBase,
+  sync,
 }: {
+  /** 쓰다 만 글을 데몬과 맞출 세션 */
+  sync: { hostKey: string; session: SessionId };
   /** 이 대화에서 claude 가 이미 받은 그림 수 (다음 그림은 `[Image #이것+1]`) */
   imageBase: number;
   /** 쓴 글 기록, 오래된 것부터 (↑ ↓ 로 불러온다) */
@@ -1117,7 +1121,22 @@ function Composer({
   // 다른 탭 · 워크트리에 다녀오면 이 입력창은 없어졌다 다시 생긴다. 쓰던 것은 밖(chat-state)에 두고 이어 쓴다
   const [text, setText] = useState(() => loadDraft(draft).text);
   const [images, setImages] = useState<Attached[]>(() => loadDraft(draft).images);
-  useEffect(() => saveDraft(draft, { text, images }), [draft, text, images]);
+  // 고친 때: 손으로 고칠 때만 바뀐다 (데몬에서 받은 글을 쓸 때는 받은 때를 쓴다)
+  const [updatedAt, setUpdatedAt] = useState(() => loadDraft(draft).updatedAt ?? 0);
+  const edited = useRef(false);
+  useEffect(() => {
+    if (edited.current) setUpdatedAt(Date.now());
+    edited.current = true;
+  }, [text, images]);
+  useEffect(() => saveDraft(draft, { text, images, updatedAt }), [draft, text, images, updatedAt]);
+  // A 기기에서 쓰던 글을 B 기기에서 이어 쓴다 (데몬이 든다)
+  useDraftSync(host, sync.hostKey, sync.session, { text, images, updatedAt }, (d) => {
+    // 바뀌는 것이 있을 때만 고친 때를 건너뛴다 (같은 글이면 효과가 돌지 않아 다음 손 고침을 놓친다)
+    if (d.text !== text || d.images.length !== images.length || d.images.some((x, i) => x.path !== images[i]?.path)) edited.current = false;
+    setText(d.text);
+    setImages(d.images);
+    setUpdatedAt(d.updatedAt ?? Date.now());
+  });
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     // 폰은 화면 키보드가 저절로 올라오지 않게 누를 때만 포커스를 준다
