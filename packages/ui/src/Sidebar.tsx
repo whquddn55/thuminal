@@ -10,6 +10,7 @@
 import {
   ArrowCircleUpIcon,
   BellIcon,
+  DesktopIcon,
   BellSimpleRingingIcon,
   CaretDownIcon,
   ChatCircleDotsIcon,
@@ -452,14 +453,13 @@ function UnreadGroup({ localName, collapsed, onToggle }: { localName: string; co
   const hosts = useApp((s) => s.remoteHosts);
   const cards = places.flatMap(({ m, ws }) => {
     const s = m.get();
-    // 원격 컴퓨터가 있으면 어느 컴퓨터 것인지 붙인다 (내 컴퓨터는 사이드바 머리와 같은 이름)
+    // 원격 컴퓨터가 있으면 어느 컴퓨터 것인지 뱃지로 붙인다 (내 컴퓨터는 사이드바 머리와 같은 이름). 둘째 줄은 프로젝트 이름
     const host = !hosts.length ? undefined : m.hostKey ? hosts.find((h) => h.id === m.hostKey)?.name : localName;
     const w = s.worktrees.find((x) => x.path === ws);
-    const where = (repo?: string) => [host, repo].filter(Boolean).join(" · ");
     const card = w ? (
-      <WorktreeCard w={w} subtitle={where(s.repos.find((r) => r.id === w.repo)?.name) || undefined} />
+      <WorktreeCard w={w} host={host} subtitle={s.repos.find((r) => r.id === w.repo)?.name} />
     ) : ws === OTHER_WORKSPACE ? (
-      <WorkspaceCard ws={OTHER_WORKSPACE} title="워크트리 밖 터미널" subtitle={where() || "홈 폴더 등"} />
+      <WorkspaceCard ws={OTHER_WORKSPACE} host={host} title="워크트리 밖 터미널" subtitle="홈 폴더 등" />
     ) : null;
     return card
       ? [
@@ -754,7 +754,7 @@ function LineageToggle({ paths, count, open, onToggle }: { paths: string[]; coun
   );
 }
 
-function WorktreeCard({ w, subtitle }: { w: WorktreeInfo; subtitle?: string }) {
+function WorktreeCard({ w, subtitle, host }: { w: WorktreeInfo; subtitle?: string; host?: string }) {
   const model = useModel();
   const remote = !!model.services.host.isRemote;
   const [renaming, setRenaming] = useState(false);
@@ -778,6 +778,7 @@ function WorktreeCard({ w, subtitle }: { w: WorktreeInfo; subtitle?: string }) {
             ws={w.path}
             title={title}
             subtitle={subtitle ?? w.branch ?? "(detached)"}
+            host={host}
             // 고정 칸에 간 워크트리는 든 그룹 색 점을 단다
             extra={w.pinned && mineGroup ? <span className="size-2 shrink-0 rounded-full" style={{ background: groupColorVar(mineGroup.color) }} title={`그룹: ${mineGroup.name}`} /> : undefined}
             badge={w.is_main ? "기본" : undefined}
@@ -877,10 +878,13 @@ function WorkspaceCard({
   renameValue,
   onKeyDown,
   extra,
+  host,
 }: {
   ws: WorkspaceId;
   /** 제목 줄 끝에 붙일 것 (고정 칸 카드의 그룹 색 점) */
   extra?: React.ReactNode;
+  /** 둘째 줄 앞에 붙일 컴퓨터 이름 ("안 읽음" 묶음에서 어느 컴퓨터 것인지) */
+  host?: string;
   title: string;
   subtitle: string;
   badge?: string;
@@ -984,6 +988,12 @@ function WorkspaceCard({
             {extra}
           </div>
           <div className="flex min-w-0 items-center gap-1.5">
+            {host && (
+              <span className="inline-flex h-4 max-w-[60%] shrink-0 items-center gap-1 rounded border border-foreground/20 bg-foreground/[0.06] px-1.5 text-[10px] leading-none font-medium text-foreground/70" title={host}>
+                <DesktopIcon className="size-2.5 shrink-0" />
+                <span className="truncate">{host}</span>
+              </span>
+            )}
             <span className="min-w-0 truncate text-[11px] leading-none text-muted-foreground">{subtitle}</span>
             {isWorktreeWorkspace(ws) && <WorktreePorts worktree={ws} />}
           </div>
