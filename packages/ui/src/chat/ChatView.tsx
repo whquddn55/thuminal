@@ -100,6 +100,8 @@ function showLinkHover(range: Range | null) {
 function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
   return useMemo(() => {
     let reclaims = 0;
+    // 마지막으로 보낸 슬래시 명령. 요약(`/compact`) 중에 멈추면 claude 가 이 명령을 자기 입력창에 되돌려 놓는다
+    let lastCommand: string | null = null;
     // 대화 보기는 터미널에 붙지 않는다. 붙은 세션에만 닿는 `input` 대신 요청(`send_text`)으로 넣는다
     const raw = (text: string) => host.sendText(session, text);
     const keys = async (list: string[]) => {
@@ -114,6 +116,7 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
       /** 입력창에 글을 넣고 Enter. 여러 줄이나 긴 글은 붙여넣기로 감싸 한 번에 넣는다 */
       prompt: async (text: string, images: ChatDraft["images"] = []) => {
         // 슬래시 명령은 기록에 사용자 글로 남지 않는다
+        lastCommand = text.startsWith("/") ? text.trim() : null;
         if (!text.startsWith("/")) feed.addPending(text, images);
         else for (const i of images) URL.revokeObjectURL(i.url);
         // 그림은 파일 경로를 붙여 넣으면 claude 가 그 자리에 `[Image #N]` 을 넣는다 (터미널에 그림을 붙여 넣을 때와 같다).
@@ -193,6 +196,14 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
           const want = flat(box);
           const withImage = /\[Image #\d+\]/.test(box);
           if (!want && !withImage) continue;
+          // 멈춘 요약 명령: 인자 없이 보냈으면 claude 가 흐린 인자 안내(`<optional custom summarization instructions>`)를 뒤에 붙여 보인다
+          const cmd = lastCommand && flat(lastCommand);
+          if (cmd && (want === cmd || want.startsWith(`${cmd}<`))) {
+            const back = lastCommand!;
+            lastCommand = null;
+            await raw("\x03");
+            return { text: back, images: [] };
+          }
           const snap = feed.get();
           // 줄 서 있던 글 여럿은 한 덩어리로 돌아온다. 끝에서부터 이어 붙여 같은 것을 찾는다
           const tail = <T,>(list: T[], text: (x: T) => string): T[] | null => {
@@ -427,11 +438,9 @@ export function ChatView({
           {timeline.rows.map((row) => (
             <RowView key={row.id} row={row} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={working || waiting} openId={timeline.open?.id ?? null} />
           ))}
-          {snap.pending
-            .filter((p) => !(compacting && /^\/compact\b/.test(p.text)))
-            .map((p) => (
-              <PendingRow key={p.id} p={p} working={working || !!compacting} onDrop={() => feed.dropPending(p.id)} host={host} session={session} />
-            ))}
+          {snap.pending.map((p) => (
+            <PendingRow key={p.id} p={p} working={working || !!compacting} onDrop={() => feed.dropPending(p.id)} host={host} session={session} />
+          ))}
           {(working || compacting) && <WorkingRow since={compacting ?? agent!.updated_at} label={compacting ? "컴팩트 중" : "작업 중"} />}
           {state === "failed" && <p className="text-agent-failed">턴이 오류로 끝났어요. 원본에서 내용을 확인해 주세요.</p>}
         </div>
@@ -486,7 +495,7 @@ export function ChatView({
           draft={draft}
           host={host}
           keyboard={keyboard && !questions}
-          working={working}
+          working={working || !!compacting}
           compact={compact}
           onSend={(t, images) => {
             toBottom();
