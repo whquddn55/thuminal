@@ -1156,12 +1156,17 @@ function Composer({
     // 폰은 화면 키보드가 저절로 올라오지 않게 누를 때만 포커스를 준다
     if (keyboard && !compact) ref.current?.focus({ preventScroll: true });
   }, [keyboard, compact]);
-  // 글에 맞춰 높이를 키운다 (칸 높이의 40% 까지)
+  // 글에 맞춰 높이를 키운다 (칸 높이의 40% 까지). 다 들어가면 안에서 굴리지 않는다.
+  // WebKit 은 대화 글자 크기(zoom)를 키우면 빈 입력창의 자리표시자를 실제보다 크게 재(가로 80px 넘게, 세로 10px 쯤) 스크롤바를 띄우고
+  // scrollHeight 도 부풀린다. 빈 입력창은 한 줄 높이(rows=1)로 둔다
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const max = Math.max(120, window.innerHeight * 0.4);
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, Math.max(120, window.innerHeight * 0.4))}px`;
+    const want = text ? el.scrollHeight : 0;
+    if (want) el.style.height = `${Math.min(want, max)}px`;
+    el.style.overflowY = want > max ? "auto" : "hidden";
   }, [text]);
 
   // `/` 명령 목록: `/낱말` 만 쳤을 때 입력창 위에 띄운다. 닫은 글(Esc)에는 다시 띄우지 않는다
@@ -1336,7 +1341,7 @@ function Composer({
           <textarea
             ref={ref}
             rows={1}
-            className={cn("min-h-7 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1 outline-none placeholder:text-muted-foreground/70 thm-scroll", compact && "text-[16px]", text.startsWith("!") && "font-mono")}
+            className={cn("min-h-7 min-w-0 flex-1 resize-none overflow-x-hidden bg-transparent px-1.5 py-1 outline-none placeholder:text-muted-foreground/70 thm-scroll", compact && "text-[16px]", text.startsWith("!") && "font-mono")}
             placeholder="메시지 입력"
             value={text}
             enterKeyHint="send"
