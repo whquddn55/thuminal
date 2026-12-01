@@ -7,6 +7,7 @@ pub mod background;
 pub mod browser_proxy;
 pub mod chat;
 pub mod claude_models;
+pub mod exec;
 pub mod images;
 pub mod interrupt;
 pub mod layout;

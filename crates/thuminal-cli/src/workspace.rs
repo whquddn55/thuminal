@@ -102,6 +102,7 @@ pub enum WtCmd {
 
 /// 지금 폴더의 저장소를 찾는다. 등록하지 않았으면 등록한다
 async fn repo_here(c: &Client) -> Res<RepoInfo> {
+    crate::remote::local_only("지금 폴더의 저장소를 모른다. 저장소 이름이나 경로를 적는다 (`thuminal --host <컴퓨터> repo ls`)")?;
     let cwd = std::env::current_dir()?;
     Ok(c.add_repo(cwd.to_string_lossy()).await?)
 }
@@ -109,7 +110,8 @@ async fn repo_here(c: &Client) -> Res<RepoInfo> {
 /// 워크트리 경로나 브랜치 이름으로 워크트리를 찾는다. `nested` 면 워크트리 안 폴더도 받아 그것을 품는 가장 깊은 워크트리를 고른다
 pub async fn find_worktree(c: &Client, target: &str, nested: bool) -> Res<WorktreeInfo> {
     let all = c.worktrees(None).await?;
-    let abs = dunce::canonicalize(target).ok();
+    // 원격이면 그 컴퓨터 경로라 이 컴퓨터에서 풀지 않는다
+    let abs = if crate::remote::host().is_some() { Some(std::path::PathBuf::from(target)) } else { dunce::canonicalize(target).ok() };
     let abs_str = abs.as_ref().map(|p| p.to_string_lossy().into_owned());
     if let Some(w) = all.iter().find(|w| Some(&w.path) == abs_str.as_ref() || w.path == target || w.branch.as_deref() == Some(target)) {
         return Ok(w.clone());
@@ -135,10 +137,13 @@ pub async fn repo(c: &Client, cmd: RepoCmd) -> Res<()> {
     match cmd {
         RepoCmd::Add { path } => {
             let path = match path {
-                Some(p) => dunce::canonicalize(p)?,
-                None => std::env::current_dir()?,
+                Some(p) => crate::remote::path_arg(&p)?,
+                None => {
+                    crate::remote::local_only("등록할 저장소 경로를 적는다")?;
+                    std::env::current_dir()?.to_string_lossy().into_owned()
+                }
             };
-            let r = c.add_repo(path.to_string_lossy()).await?;
+            let r = c.add_repo(path).await?;
             println!("{}  {}  {}", r.id, r.name, r.path);
         }
         RepoCmd::Ls { json } => {
@@ -247,7 +252,10 @@ pub async fn wt(c: &Client, cmd: WtCmd) -> Res<()> {
             }
         }
         WtCmd::Status { path, json } => {
-            let here = dunce::canonicalize(path.unwrap_or_else(|| ".".into()))?;
+            if path.is_none() {
+                crate::remote::local_only("워크트리 경로를 적는다")?;
+            }
+            let here = std::path::PathBuf::from(crate::remote::path_arg(&path.unwrap_or_else(|| ".".into()))?);
             let all = c.worktrees(None).await?;
             // 가장 깊은(긴) 워크트리 경로가 지금 폴더를 품는 것을 고른다
             let w = all

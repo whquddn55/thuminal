@@ -299,22 +299,15 @@ impl Manager {
         self.create_with(req, Restore { replay: None, input }, None)
     }
 
-    fn create_with(&self, req: CreateSession, restore: Restore, restored_from: Option<SessionId>) -> Result<SessionInfo, ErrorBody> {
-        let id = SessionId(self.next_id.fetch_add(1, Ordering::Relaxed));
+    /// 데몬이 띄우는 프로세스(세션 · `exec`)의 환경: 바깥에서 물려받은 `THUMINAL_*` 등은 지우고 ([`SCRUBBED_ENV_PREFIXES`]),
+    /// 안의 CLI 가 이 데몬에 붙게 소켓 · 데이터 폴더 · CLI 경로를 넣는다. (넣을 것, 지울 이름)
+    pub(crate) fn child_env(&self) -> (BTreeMap<String, String>, Vec<String>) {
         let env_remove = std::env::vars_os()
             .map(|(k, _)| k.to_string_lossy().into_owned())
             .filter(|k| SCRUBBED_ENV_PREFIXES.iter().any(|p| k.starts_with(p)))
             .collect();
         let mut env = BTreeMap::new();
-        env.insert("TERM".into(), "xterm-256color".into());
-        env.insert("COLORTERM".into(), "truecolor".into());
-        env.insert("TERM_PROGRAM".into(), "thuminal".into());
-        // 링크에 주소를 붙여 내게 한다 (OSC 8). claude 는 TERM_PROGRAM 이 아는 터미널이 아니면 이것이 있어야 붙인다.
-        // 줄이 잘려도 주소가 칸마다 붙어 있어 화면 글자에서 찾는 것보다 확실하다
-        env.insert("FORCE_HYPERLINK".into(), "1".into());
-        env.insert("THUMINAL_SESSION_ID".into(), id.to_string());
         env.insert("THUMINAL_SOCKET".into(), self.socket.to_string_lossy().into_owned());
-        // 세션 안의 CLI(에이전트 훅 포함)가 이 데몬에 붙게 데이터 폴더를 넘긴다.
         // 위에서 바깥의 THUMINAL_* 를 지우므로 넘기지 않으면 기본 폴더의 다른 데몬을 찾는다
         if let Some(home) = self.socket.parent() {
             env.insert("THUMINAL_HOME".into(), home.to_string_lossy().into_owned());
@@ -323,6 +316,19 @@ impl Manager {
         if let Some(cli) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(format!("thuminal{}", std::env::consts::EXE_SUFFIX)))).filter(|p| p.exists()) {
             env.insert("THUMINAL_CLI".into(), cli.to_string_lossy().into_owned());
         }
+        (env, env_remove)
+    }
+
+    fn create_with(&self, req: CreateSession, restore: Restore, restored_from: Option<SessionId>) -> Result<SessionInfo, ErrorBody> {
+        let id = SessionId(self.next_id.fetch_add(1, Ordering::Relaxed));
+        let (mut env, env_remove) = self.child_env();
+        env.insert("TERM".into(), "xterm-256color".into());
+        env.insert("COLORTERM".into(), "truecolor".into());
+        env.insert("TERM_PROGRAM".into(), "thuminal".into());
+        // 링크에 주소를 붙여 내게 한다 (OSC 8). claude 는 TERM_PROGRAM 이 아는 터미널이 아니면 이것이 있어야 붙인다.
+        // 줄이 잘려도 주소가 칸마다 붙어 있어 화면 글자에서 찾는 것보다 확실하다
+        env.insert("FORCE_HYPERLINK".into(), "1".into());
+        env.insert("THUMINAL_SESSION_ID".into(), id.to_string());
         let mut command = req.command.clone();
         self.shell.apply(&mut command, &mut env);
         env.extend(req.env.clone());

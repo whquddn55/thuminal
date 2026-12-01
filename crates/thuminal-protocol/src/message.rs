@@ -860,6 +860,20 @@ pub enum Request {
     /// 쓰다 만 글을 바꾼다 (minor 14). 들고 있는 것보다 `updated_at` 이 옛것이면 받지 않고 들고 있는 것을 돌려준다.
     /// 바뀌면 `chat_draft_changed` 로 알린다. 빈 글이면 지운다
     SetChatDraft { session: SessionId, draft: ChatDraft },
+    /// 명령 한 줄을 PTY 없이 실행해 출력과 종료 코드를 돌려받는다 (minor 15, `thuminal run`). 다른 컴퓨터에 ssh 로 명령 하나를
+    /// 돌리는 것과 같다. 유닉스는 사용자 셸 `-lc`, Windows 는 PowerShell `-Command` 로 돌린다
+    Exec {
+        command: String,
+        /// 없으면 홈 폴더. `~` 로 시작하면 홈 폴더로 푼다
+        #[serde(default)]
+        cwd: Option<String>,
+        /// 이만큼(ms) 지나면 멈춘다. 없으면 10분
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        /// 표준 입력으로 줄 글. 없으면 표준 입력은 비어 있다
+        #[serde(default)]
+        stdin: Option<String>,
+    },
     /// claude 에이전트 팀이 부르는 tmux 명령 하나 (`thuminal tmux …`). 데몬이 팀원 세션으로 흉내 낸다
     /// 세션마다 셸 밑 프로세스(pid · CPU · 메모리)와 이 컴퓨터에서 LISTEN 중인 TCP 포트, 포트를 붙인 곳 (minor 6)
     ListProcesses,
@@ -945,6 +959,7 @@ pub enum Response {
     AgentSessions { sessions: Vec<AgentSession> },
     ClaudeCommands { commands: Vec<ClaudeCommand> },
     ChatDraft { draft: ChatDraft },
+    Exec { result: ExecResult },
     /// 그림 내용 (`data` 는 base64)
     AgentImageData { media_type: String, data: String },
     OrcaScan { scan: OrcaScan },
@@ -1136,6 +1151,23 @@ pub struct ProcessReport {
 pub const MAX_PORTS: usize = 200;
 /// 세션 하나에 보이는 프로세스 최대 개수 (합계는 모두 센다)
 pub const MAX_SESSION_PROCESSES: usize = 200;
+
+/// `Exec` 결과. 출력은 UTF-8 로 읽고(못 읽는 바이트는 바꾼다) 하나마다 [`EXEC_OUTPUT_MAX`] 바이트까지 담는다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ExecResult {
+    /// 종료 코드. 신호로 끝났거나 시간이 넘어 멈췄으면 None
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    #[serde(default)]
+    pub timed_out: bool,
+    /// 출력이 한도를 넘어 뒤를 버렸다
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// `Exec` 출력 하나(stdout, stderr)에 담는 최대 바이트
+pub const EXEC_OUTPUT_MAX: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionProcesses {

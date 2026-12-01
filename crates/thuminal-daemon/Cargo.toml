@@ -16,7 +16,8 @@ thuminal-engine.workspace = true
 thuminal-layout.workspace = true
 thuminal-pty.workspace = true
 thuminal-workspace.workspace = true
-tokio.workspace = true
+# exec.rs 가 명령을 PTY 없이 돌린다
+tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

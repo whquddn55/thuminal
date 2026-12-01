@@ -393,6 +393,14 @@ impl Server {
             }
             Request::GetChatDraft { session } => m.chat_draft(session).map(|draft| Response::ChatDraft { draft }),
             Request::SetChatDraft { session, draft } => m.set_chat_draft(session, draft).map(|draft| Response::ChatDraft { draft }),
+            Request::Exec { command, cwd, timeout_ms, stdin } => {
+                let (env, env_remove) = m.child_env();
+                info!(event = "exec", client = %client, cwd = ?cwd, len = command.len());
+                crate::exec::run(crate::exec::ExecSpec { command, cwd, timeout_ms, stdin, env, env_remove })
+                    .await
+                    .map(|result| Response::Exec { result })
+                    .map_err(|e| ErrorBody { code: ErrorCode::SpawnFailed, message: format!("명령을 실행하지 못했어요: {e}") })
+            }
             Request::ClaudeCommands { session } => {
                 let m = m.clone();
                 tokio::task::spawn_blocking(move || m.claude_commands(session))
@@ -669,6 +677,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::ClaudeCommands { .. } => "claude_commands",
         Request::GetChatDraft { .. } => "get_chat_draft",
         Request::SetChatDraft { .. } => "set_chat_draft",
+        Request::Exec { .. } => "exec",
         Request::ScanOrca => "scan_orca",
         Request::GetRemote => "get_remote",
         Request::SetRemote { .. } => "set_remote",
@@ -704,6 +713,7 @@ fn is_slow(r: &Request) -> bool {
             | Request::SavePasteImage { .. }
             | Request::RunningAgents { .. }
             | Request::ListProcesses
+            | Request::Exec { .. }
             | Request::StopProcess { .. }
             | Request::ScanOrca
             | Request::AgentImages { .. }

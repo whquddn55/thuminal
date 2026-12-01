@@ -302,6 +302,7 @@ enum LayoutCmd {
 // ---- 대상 풀기 ----
 
 fn this_session() -> Res<SessionId> {
+    crate::remote::local_only("대상을 생략하거나 `.` 을 쓸 수 없다. 칸 p7 · 탭 t3 처럼 적는다 (`thuminal --host <컴퓨터> layout show --in <워크스페이스>` 로 본다)")?;
     let raw = std::env::var("THUMINAL_SESSION_ID").map_err(|_| "대상을 생략하거나 `.` 을 쓰려면 thuminal 셸 안이어야 한다")?;
     Ok(SessionId(raw.parse().map_err(|_| format!("THUMINAL_SESSION_ID 가 숫자가 아니다: {raw}"))?))
 }
@@ -331,7 +332,7 @@ fn size(s: &str) -> Res<f32> {
 }
 
 /// `-- 명령…` 을 셸에 입력할 한 줄로. 낱말이 하나면 그대로, 여럿이면 필요한 것만 따옴표로 싼다
-fn shell_line(args: &[String]) -> Option<String> {
+pub(crate) fn shell_line(args: &[String]) -> Option<String> {
     match args {
         [] => None,
         [one] => Some(one.clone()),
@@ -351,7 +352,7 @@ fn shell_line(args: &[String]) -> Option<String> {
 }
 
 fn spawn(cwd: Option<String>, command: &[String]) -> Res<Spawn> {
-    let cwd = cwd.map(|d| dunce::canonicalize(&d).map(|p| p.to_string_lossy().into_owned()).map_err(|e| format!("{d}: {e}"))).transpose()?;
+    let cwd = cwd.map(|d| crate::remote::path_arg(&d)).transpose()?;
     Ok(Spawn { input: shell_line(command), cwd, ..Default::default() })
 }
 
@@ -366,6 +367,7 @@ async fn workspace(c: &Client, w: Option<&str>) -> Res<String> {
 
 /// 이 셸이 든 workspace. 셸 밖이면 지금 폴더의 워크트리, 그것도 아니면 `other`
 async fn here(c: &Client) -> Res<String> {
+    crate::remote::local_only("이 셸의 워크스페이스를 모른다. --in 으로 워크트리 경로나 브랜치, other, floating 을 적는다")?;
     if let Ok(me) = this_session()
         && let Some(l) = c.layouts(None).await?.into_iter().find(|l| layout_has_session(l, me))
     {

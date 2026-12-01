@@ -2,9 +2,12 @@
 //!
 //! 데몬이 없으면 같은 폴더의 `thuminald` 를 떼어 띄운다. 세션 자리에는 `12`, `s12`, 칸 `p7`(그 칸의 세션),
 //! `.`(지금 셸이 들어 있는 세션, `THUMINAL_SESSION_ID`)을 쓸 수 있다. 칸·탭 명령에서 `.` 은 이 셸이 든 칸과 탭이다.
+//! `--host <컴퓨터>` 를 주면 앱이 등록한 다른 컴퓨터의 데몬에서 같은 명령을 한다 (`remote.rs`).
 
 mod attach;
+mod guard;
 mod layout;
+mod remote;
 mod workspace;
 
 use std::collections::BTreeMap;
@@ -20,6 +23,9 @@ use thuminal_protocol::{AgentState, CreateSession, Event, ScreenFormat, SessionI
 #[derive(Parser)]
 #[command(name = "thuminal", version, about = "thuminal 터미널 관리 명령")]
 struct Cli {
+    /// 앱에 등록한 다른 컴퓨터(이름이나 id, `thuminal host ls`)의 데몬에서 한다. ssh 대신 쓴다. 없으면 THUMINAL_HOST
+    #[arg(long, global = true, value_name = "컴퓨터")]
+    host: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -49,6 +55,28 @@ enum Command {
     /// 원격 접속 (폰·다른 컴퓨터 브라우저가 Tailscale 로 붙는다)
     #[command(subcommand)]
     Remote(RemoteCmd),
+    /// 앱에 등록한 다른 컴퓨터 (`--host` 로 고른다)
+    #[command(subcommand)]
+    Host(HostCmd),
+    /// 명령 한 줄을 실행하고 출력과 종료 코드를 그대로 돌려받는다. `--host` 와 쓰면 ssh 로 명령 하나 돌리기와 같다.
+    /// 시간이 넘으면 종료 코드 124
+    Run {
+        /// 이 폴더에서 (그 컴퓨터 경로. 없으면 홈 폴더, `~/` 로 시작해도 된다)
+        #[arg(long)]
+        cwd: Option<String>,
+        /// 최대 기다림(초)
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+        /// 이 명령의 표준 입력을 넘긴다
+        #[arg(long)]
+        stdin: bool,
+        /// {"code":0,"stdout":"…","stderr":"…",…} 로
+        #[arg(long)]
+        json: bool,
+        /// 명령. 낱말 하나면 셸 한 줄 그대로 (`'git status && ls'`), 여럿이면 따옴표로 묶어 잇는다
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
     /// 세션마다 셸 pid · CPU · 메모리와 연 포트, 그리고 LISTEN 중인 포트를 붙인 곳 (세션 · 워크트리 · 밖)
     Ps {
         /// 세션 밑 프로세스도 찍는다
@@ -82,6 +110,13 @@ enum AgentCmd {
     /// claude 상태 줄 명령. claude 가 표준 입력으로 주는 JSON(모델 · 컨텍스트 · 사용량)을 데몬에 알리고,
     /// 사용자가 설정한 원래 상태 줄 명령을 같은 입력으로 돌려 그 출력을 그대로 낸다 (터미널 화면의 상태 줄은 그대로다)
     Statusline,
+    /// claude Bash 훅 (PreToolUse). ssh · scp 처럼 다른 컴퓨터에 붙는 명령을 막고 `thuminal --host` 를 쓰라고 알린다.
+    /// 훅 JSON 을 표준 입력으로 받는다
+    #[command(hide = true)]
+    Guard,
+    /// claude SessionStart 훅. 앱에 등록한 다른 컴퓨터가 있으면 `--host` 쓰는 법을 찍는다 (claude 문맥에 들어간다)
+    #[command(hide = true)]
+    Context,
     /// 세션 에이전트의 대화를 글로 찍는다 (대화 보기와 같은 내용)
     Chat {
         /// 세션 (12, s12, 칸 p7, `.`)
@@ -119,6 +154,16 @@ enum RemoteCmd {
     Rotate,
     /// 예전에 기기마다 만든 토큰을 지운다
     Rm { id: String },
+}
+
+#[derive(Subcommand)]
+enum HostCmd {
+    /// 등록한 컴퓨터마다 연결 상태 · thuminal 버전 · 세션 수
+    #[command(alias = "list")]
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -234,29 +279,22 @@ async fn main() -> ExitCode {
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
+/// 데몬에 붙는다. `--host` 면 그 컴퓨터 데몬에 원격 접속으로 붙고, 아니면 이 컴퓨터 데몬(없으면 띄운다)
 async fn connect() -> Res<Client> {
-    if let Some(host) = std::env::var("THUMINAL_HOST").ok().filter(|h| !h.is_empty()) {
-        return connect_host(&host).await;
+    if let Some(host) = remote::host() {
+        return remote::connect(host).await;
     }
     let paths = Paths::default_home();
     Ok(Client::connect_or_spawn(&paths, "cli", &prepare_daemon(&paths)).await?)
-}
-
-/// `THUMINAL_HOST`: 이 컴퓨터 앱이 등록한 원격 컴퓨터(`hosts.json` 의 이름이나 id)의 데몬에 원격 접속으로 붙는다.
-/// 토큰은 앱이 저장한 것을 쓴다
-async fn connect_host(host: &str) -> Res<Client> {
-    let file = Paths::default_home().home.join("hosts.json");
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).map_err(|e| format!("{} 을 읽지 못했다: {e}", file.display()))?)?;
-    let found = v["hosts"].as_array().into_iter().flatten().find(|h| h["name"] == host || h["id"] == host);
-    let Some(h) = found else { return Err(format!("등록한 원격 컴퓨터가 아니다: {host} ({})", file.display()).into()) };
-    let (Some(base), Some(token)) = (h["base"].as_str(), h["token"].as_str()) else { return Err(format!("hosts.json 의 {host} 에 주소나 토큰이 없다").into()) };
-    Ok(Client::connect_ws(base, token, "cli").await?)
 }
 
 /// 세션 자리의 글: `12`, `s12`, `.`(이 셸), `p7`(그 칸의 세션. 배치를 한 번 읽는다)
 async fn session_id(c: &Client, s: &str) -> Res<SessionId> {
     if let Some(n) = s.strip_prefix('p').and_then(|n| n.parse().ok()) {
         return layout::session_of_pane(c, thuminal_protocol::PaneId(n)).await;
+    }
+    if s == "." {
+        remote::local_only("`.`(이 셸)을 쓸 수 없다. 세션 번호나 칸 p7 로 적는다")?;
     }
     let raw = if s == "." { std::env::var("THUMINAL_SESSION_ID").map_err(|_| "`.` 은 thuminal 세션 안에서만 쓸 수 있다")? } else { s.to_string() };
     let num = raw.strip_prefix('s').unwrap_or(&raw);
@@ -571,13 +609,31 @@ async fn tmux(argv: Vec<String>) -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Res<ExitCode> {
+    remote::set(cli.host);
+    // 훅 · 상태 줄 · 가짜 tmux 는 늘 이 셸이 든 데몬에 알린다
+    if remote::host().is_some() && matches!(cli.command, Command::Tmux { .. } | Command::Agent(AgentCmd::Report { .. } | AgentCmd::Statusline | AgentCmd::Guard | AgentCmd::Context)) {
+        return Err("이 명령은 --host 와 쓰지 않는다".into());
+    }
     match cli.command {
         Command::Tmux { argv } => return Ok(tmux(argv).await),
         Command::Agent(AgentCmd::Report { kind, event }) => return Ok(agent_report(kind, event).await),
         Command::Agent(AgentCmd::Statusline) => return Ok(agent_statusline().await),
+        Command::Agent(AgentCmd::Guard) => return Ok(agent_guard()),
+        Command::Agent(AgentCmd::Context) => {
+            if let Some(text) = guard::context(&host_names()) {
+                println!("{text}");
+            }
+        }
         Command::Agent(AgentCmd::Chat { session, tail, json }) => agent_chat(&connect().await?, &session, tail, json).await?,
+        Command::Daemon(DaemonCmd::Stop | DaemonCmd::Restart) if remote::host().is_some() => {
+            return Err("다른 컴퓨터의 데몬은 내리지 않는다 (그 컴퓨터 세션이 모두 끝난다)".into());
+        }
         Command::Daemon(DaemonCmd::Status { json }) => {
-            match Client::connect(&Paths::default_home(), "cli").await {
+            let c = match remote::host() {
+                Some(_) => Ok(connect().await?),
+                None => Client::connect(&Paths::default_home(), "cli").await,
+            };
+            match c {
                 Ok(c) => {
                     let status = c.request(thuminal_protocol::Request::Status).await?;
                     if json {
@@ -603,7 +659,9 @@ async fn run(cli: Cli) -> Res<ExitCode> {
             connect().await?.restart_daemon().await?;
             println!("세션을 남기고 데몬을 내렸다");
         }
-        Command::Remote(cmd) => remote(&connect().await?, cmd).await?,
+        Command::Remote(cmd) => remote_cmd(&connect().await?, cmd).await?,
+        Command::Host(HostCmd::Ls { json }) => host_ls(json).await?,
+        Command::Run { cwd, timeout, stdin, json, command } => return run_command(cwd, timeout, stdin, json, command).await,
         Command::Ps { all, json } => ps(&connect().await?, all, json).await?,
         Command::Term(cmd) => return term(cmd).await,
         Command::Repo(cmd) => workspace::repo(&connect().await?, cmd).await?,
@@ -616,7 +674,105 @@ async fn run(cli: Cli) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn remote(c: &Client, cmd: RemoteCmd) -> Res<()> {
+/// 앱에 등록한 다른 컴퓨터 이름 (못 읽으면 빈 목록)
+fn host_names() -> Vec<String> {
+    remote::hosts().unwrap_or_default().into_iter().map(|h| if h.name.is_empty() { h.id } else { h.name }).collect()
+}
+
+/// `agent guard`: Bash 명령이 ssh 등으로 다른 컴퓨터에 붙으면 막는다 (PreToolUse 거절 JSON). 어떤 경우에도 0 으로 끝난다
+fn agent_guard() -> ExitCode {
+    use std::io::Read;
+    let mut raw = String::new();
+    let _ = std::io::stdin().read_to_string(&mut raw);
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return ExitCode::SUCCESS };
+    if v["tool_name"] != "Bash" {
+        return ExitCode::SUCCESS;
+    }
+    let Some(hit) = v["tool_input"]["command"].as_str().and_then(guard::blocked) else { return ExitCode::SUCCESS };
+    let out = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": guard::deny_reason(&hit, &host_names()),
+        }
+    });
+    println!("{out}");
+    ExitCode::SUCCESS
+}
+
+/// `host ls`: 등록한 컴퓨터마다 붙어 보고 버전 · 세션 수를 찍는다 (한 곳에 3초까지)
+async fn host_ls(json: bool) -> Res<()> {
+    let list = remote::hosts()?;
+    let mut rows = Vec::new();
+    for h in &list {
+        let row = match remote::connect_entry(h, Duration::from_secs(3)).await {
+            Ok(c) => {
+                let (version, _, minor) = c.hello().map(|(v, a, b)| (v.to_string(), a, b)).unwrap_or_default();
+                let sessions = c.list().await.map(|l| l.len()).unwrap_or(0);
+                serde_json::json!({ "id": h.id, "name": h.name, "address": h.base, "connected": true, "version": version, "protocol_minor": minor, "sessions": sessions })
+            }
+            Err(e) => serde_json::json!({ "id": h.id, "name": h.name, "address": h.base, "connected": false, "error": e.to_string() }),
+        };
+        rows.push(row);
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if rows.is_empty() {
+        println!("등록한 컴퓨터가 없다 (앱 설정 · 원격 컴퓨터에서 등록한다)");
+        return Ok(());
+    }
+    for r in &rows {
+        let state = if r["connected"] == true {
+            format!("thuminal {} · 세션 {}개", r["version"].as_str().unwrap_or("?"), r["sessions"])
+        } else {
+            format!("연결 안 됨: {}", r["error"].as_str().unwrap_or(""))
+        };
+        println!("{}  {}  {}  {}", r["id"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""), r["address"].as_str().unwrap_or(""), state);
+    }
+    Ok(())
+}
+
+/// `run`: 데몬이 명령 한 줄을 PTY 없이 돌린다 (`Exec`). 출력은 그대로 내보내고 그 종료 코드로 끝난다
+async fn run_command(cwd: Option<String>, timeout: u64, stdin: bool, json: bool, command: Vec<String>) -> Res<ExitCode> {
+    use std::io::{Read, Write};
+    use thuminal_protocol::{Request, Response};
+    let c = connect().await?;
+    remote::need_minor(&c, 15, "run")?;
+    let line = layout::shell_line(&command).ok_or("실행할 명령을 `--` 뒤에 적는다")?;
+    let input = if stdin {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        Some(s)
+    } else {
+        None
+    };
+    let request = Request::Exec { command: line, cwd, timeout_ms: Some(timeout.saturating_mul(1000)), stdin: input };
+    // 데몬이 시간을 재고, 응답이 오기까지 조금 더 기다린다
+    let reply = tokio::time::timeout(Duration::from_secs(timeout + 30), c.request(request)).await.map_err(|_| "데몬이 답하지 않는다")??;
+    let Response::Exec { result } = reply else { return Err(format!("예상하지 못한 응답: {reply:?}").into()) };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else {
+        std::io::stdout().write_all(result.stdout.as_bytes())?;
+        std::io::stderr().write_all(result.stderr.as_bytes())?;
+        if result.truncated {
+            eprintln!("thuminal: 출력이 4MB 를 넘어 뒤를 버렸다");
+        }
+        if result.timed_out {
+            eprintln!("thuminal: {timeout}초가 넘어 멈췄다");
+        }
+    }
+    Ok(ExitCode::from(match (result.timed_out, result.code) {
+        (true, _) => 124,
+        (false, Some(code)) => code.clamp(0, 255) as u8,
+        // 신호로 끝났다
+        (false, None) => 255,
+    }))
+}
+
+async fn remote_cmd(c: &Client, cmd: RemoteCmd) -> Res<()> {
     use thuminal_protocol::{Request, Response};
     let req = match cmd {
         RemoteCmd::Status => Request::GetRemote,
@@ -673,7 +829,8 @@ async fn term(cmd: TermCmd) -> Res<ExitCode> {
                 .iter()
                 .map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).ok_or(format!("꼬리표는 key=value: {l}")))
                 .collect::<Result<_, _>>()?;
-            let cwd = cwd.or_else(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()));
+            // 원격이면 이 셸의 폴더는 그 컴퓨터에 없다. 주지 않으면 그 컴퓨터 홈 폴더다
+            let cwd = cwd.or_else(|| remote::host().is_none().then(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned())).flatten());
             let s = c.create(CreateSession { command, cwd, cols: cols.parse()?, rows: rows.parse()?, labels, ..Default::default() }).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);

@@ -258,6 +258,19 @@ export interface ChatDraftWire {
   origin: string;
 }
 
+/** 이 부 버전부터 데몬이 명령 한 줄을 PTY 없이 실행해 출력과 종료 코드를 돌려준다 (`exec`, `thuminal run`) */
+export const EXEC_PROTOCOL_MINOR = 15;
+
+/** `exec` 결과 (Rust `ExecResult`). 출력은 하나마다 4MB 까지 */
+export interface ExecResult {
+  /** 신호로 끝났거나 시간이 넘어 멈췄으면 null */
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  timed_out: boolean;
+  truncated: boolean;
+}
+
 /** 데몬 프로토콜 부 판이 이 값 이상이어야 `stop_process` 의 강제 종료(`force`, SIGKILL)가 된다 */
 export const FORCE_STOP_PROTOCOL_MINOR = 10;
 

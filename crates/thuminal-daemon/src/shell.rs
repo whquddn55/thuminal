@@ -129,7 +129,7 @@ fn is_claude(program: &str) -> bool {
 
 /// Windows 에서 띄울 PowerShell. `pwsh.exe`(PowerShell 7)가 PATH 에 있으면 그것, 없으면 Windows 에 들어 있는 `powershell.exe`
 #[cfg(windows)]
-fn powershell() -> String {
+pub(crate) fn powershell() -> String {
     std::env::var_os("PATH")
         .and_then(|path| std::env::split_paths(&path).map(|d| d.join("pwsh.exe")).find(|p| p.is_file()))
         .map(|p| p.to_string_lossy().into_owned())
