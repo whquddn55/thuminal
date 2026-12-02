@@ -5,3 +5,7 @@ packages:
 # 설치 스크립트를 돌려도 되는 의존성 (vite 가 쓰는 esbuild 바이너리)
 allowBuilds:
   esbuild: true
+
+# 하드링크로 깔지 않는다. Windows 에서 typescript 7(Go) 의 tsc 가 실행 파일 경로를 풀 때 하드링크의 다른 이름
+# (pnpm 저장소 쪽 files/xx/…)을 받으면 옆의 lib.d.ts 를 찾지 못해 멈춘다. macOS 는 clone 이라 그대로다
+packageImportMethod: clone-or-copy
