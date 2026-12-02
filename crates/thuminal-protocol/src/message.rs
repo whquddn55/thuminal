@@ -204,6 +204,19 @@ pub struct AgentUsage {
     pub seven_day_pct: Option<u32>,
     #[serde(default)]
     pub seven_day_resets: Option<u64>,
+    /// 사용 금액 한도 (Enterprise 등 게이트웨이가 정한 한도, `rate_limits.spend_limit`). 쓴 비율 (%, 넘기면 100 초과)과 다시 차는 때
+    #[serde(default)]
+    pub spend_pct: Option<u32>,
+    #[serde(default)]
+    pub spend_resets: Option<u64>,
+    /// 이번 기간에 쓴 금액과 한도 (USD 센트)
+    #[serde(default)]
+    pub spend_used_cents: Option<u64>,
+    #[serde(default)]
+    pub spend_limit_cents: Option<u64>,
+    /// 한도 기간 (`daily` · `weekly` · `monthly`)
+    #[serde(default)]
+    pub spend_period: Option<String>,
     /// 로그인한 계정 (이메일)
     #[serde(default)]
     pub account: Option<String>,

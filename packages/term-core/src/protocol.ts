@@ -83,6 +83,14 @@ export interface AgentUsage {
   five_hour_resets?: number | null;
   seven_day_pct?: number | null;
   seven_day_resets?: number | null;
+  /** 사용 금액 한도 (Enterprise 등). 쓴 비율 (%, 넘기면 100 초과)과 다시 차는 때 */
+  spend_pct?: number | null;
+  spend_resets?: number | null;
+  /** 이번 기간에 쓴 금액과 한도 (USD 센트) */
+  spend_used_cents?: number | null;
+  spend_limit_cents?: number | null;
+  /** daily · weekly · monthly */
+  spend_period?: string | null;
   /** 로그인한 계정 (이메일) */
   account?: string | null;
 }

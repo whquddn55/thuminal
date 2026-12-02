@@ -459,6 +459,7 @@ fn usage_from_statusline(v: &serde_json::Value, account: Option<String>) -> thum
     let text = |p: &str| v.pointer(p).and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
     let int = |p: &str| v.pointer(p).and_then(|x| x.as_u64().or_else(|| x.as_f64().map(|f| f.max(0.0) as u64)));
     let pct = |p: &str| v.pointer(p).and_then(|x| x.as_f64()).map(|f| f.clamp(0.0, 100.0).round() as u32);
+    let cents = |p: &str| v.pointer(p).and_then(|x| x.as_f64()).map(|f| (f.max(0.0) * 100.0).round() as u64);
     let used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| int(&format!("/context_window/current_usage/{k}"))).sum::<u64>();
     thuminal_protocol::AgentUsage {
         model_id: text("/model/id"),
@@ -471,6 +472,11 @@ fn usage_from_statusline(v: &serde_json::Value, account: Option<String>) -> thum
         five_hour_resets: int("/rate_limits/five_hour/resets_at"),
         seven_day_pct: pct("/rate_limits/seven_day/used_percentage"),
         seven_day_resets: int("/rate_limits/seven_day/resets_at"),
+        spend_pct: v.pointer("/rate_limits/spend_limit/used_percentage").and_then(|x| x.as_f64()).map(|f| f.max(0.0).round() as u32),
+        spend_resets: int("/rate_limits/spend_limit/resets_at"),
+        spend_used_cents: cents("/rate_limits/spend_limit/used_usd"),
+        spend_limit_cents: cents("/rate_limits/spend_limit/limit_usd"),
+        spend_period: text("/rate_limits/spend_limit/period"),
         account,
     }
 }
@@ -990,6 +996,14 @@ mod tests {
         let u = usage_from_statusline(&v, Some("a@b.c".into()));
         assert_eq!((u.model_name.as_deref(), u.effort.as_deref(), u.context_tokens, u.context_size, u.context_pct), (Some("Haiku 5.5"), Some("medium"), Some(42_437), Some(1_000_000), Some(4)));
         assert_eq!((u.five_hour_pct, u.seven_day_pct, u.seven_day_resets, u.account.as_deref()), (None, Some(11), Some(1_795_766_400), Some("a@b.c")));
+        assert_eq!(u.spend_pct, None);
+        // Enterprise 처럼 금액 한도만 오는 경우
+        let v = serde_json::json!({"rate_limits": {"spend_limit": {"used_percentage": 104.4, "resets_at": 1_795_766_400u64, "used_usd": 2192.5, "limit_usd": 2100, "period": "monthly"}}});
+        let u = usage_from_statusline(&v, None);
+        assert_eq!(
+            (u.five_hour_pct, u.spend_pct, u.spend_resets, u.spend_used_cents, u.spend_limit_cents, u.spend_period.as_deref()),
+            (None, Some(104), Some(1_795_766_400), Some(219_250), Some(210_000), Some("monthly"))
+        );
         // 첫 답 전에는 쓴 토큰이 없다
         assert_eq!(usage_from_statusline(&serde_json::json!({"context_window": {"current_usage": null}}), None).context_tokens, None);
     }

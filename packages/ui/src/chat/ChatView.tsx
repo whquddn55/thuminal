@@ -1486,6 +1486,11 @@ function SlashMenu({ items, at, onHover, onPick }: { items: SlashItem[]; at: num
 }
 
 /** 남은 시간을 `1일 23시간` · `3시간 5분` · `12분` 으로 */
+/** USD 센트를 `$12` · `$2,100` 처럼 */
+function dollars(cents: number): string {
+  return `$${Math.round(cents / 100).toLocaleString("en-US")}`;
+}
+
 function untilLabel(resetsAt: number): string {
   const m = Math.max(0, Math.round((resetsAt * 1000 - Date.now()) / 60000));
   if (m >= 1440) return `${Math.floor(m / 1440)}일 ${Math.floor((m % 1440) / 60)}시간`;
@@ -1552,6 +1557,19 @@ function StatusLine({
         {label} {p}%{resets ? <span className="opacity-70"> ↻{untilLabel(resets)}</span> : null}
       </span>
     );
+  // Enterprise 처럼 5시간 · 7일 대신 금액 한도가 오는 계정 ($쓴 금액 / $한도)
+  const spendPct = u?.spend_pct;
+  const period = u?.spend_period === "daily" ? "오늘" : u?.spend_period === "weekly" ? "이번 주" : u?.spend_period === "monthly" ? "이번 달" : "이번 기간";
+  const spend =
+    spendPct == null && u?.spend_used_cents == null ? null : (
+      <span
+        className={cn("tabular-nums", spendPct != null && tone(spendPct))}
+        title={`${period} 사용 금액${spendPct != null ? `, 한도의 ${spendPct}%를 썼어요` : ""}${u?.spend_resets ? `. ${untilLabel(u.spend_resets)} 뒤에 다시 차요` : ""}`}
+      >
+        {u?.spend_used_cents != null ? `${dollars(u.spend_used_cents)}${u.spend_limit_cents != null ? ` / ${dollars(u.spend_limit_cents)}` : ""}` : `금액 ${spendPct}%`}
+        {u?.spend_resets ? <span className="opacity-70"> ↻{untilLabel(u.spend_resets)}</span> : null}
+      </span>
+    );
   const now = MODES.find((m) => m.id === mode);
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 px-0.5 text-[11px] text-muted-foreground">
@@ -1579,6 +1597,7 @@ function StatusLine({
       <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5">
         {limit("5시간", u?.five_hour_pct, u?.five_hour_resets)}
         {limit("7일", u?.seven_day_pct, u?.seven_day_resets)}
+        {spend}
         <span className={cn("tabular-nums", pct !== null && tone(pct))} title="컨텍스트 사용량">
           {used === null ? (
             "컨텍스트 –"
