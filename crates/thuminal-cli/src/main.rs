@@ -110,6 +110,9 @@ enum AgentCmd {
     /// claude 상태 줄 명령. claude 가 표준 입력으로 주는 JSON(모델 · 컨텍스트 · 사용량)을 데몬에 알리고,
     /// 사용자가 설정한 원래 상태 줄 명령을 같은 입력으로 돌려 그 출력을 그대로 낸다 (터미널 화면의 상태 줄은 그대로다)
     Statusline,
+    /// claude.ai 사용량(`/api/oauth/usage`)을 받아 계정별 캐시에 적는다. 상태 줄이 캐시가 오래됐을 때 뒤에서 띄운다
+    #[command(hide = true)]
+    UsageFetch,
     /// claude Bash 훅 (PreToolUse). ssh · scp 처럼 다른 컴퓨터에 붙는 명령을 막고 `thuminal --host` 를 쓰라고 알린다.
     /// 훅 JSON 을 표준 입력으로 받는다
     #[command(hide = true)]
@@ -481,6 +484,135 @@ fn usage_from_statusline(v: &serde_json::Value, account: Option<String>) -> thum
     }
 }
 
+/// 사용량 캐시를 다시 받는 간격 (초)
+const USAGE_TTL: u64 = 300;
+
+/// 계정별 사용량 캐시 파일 (`<데이터 폴더>/usage-cache/<이메일>.json`)
+fn usage_cache_path(account: &str) -> std::path::PathBuf {
+    let name: String = account.chars().map(|c| if c.is_ascii_alphanumeric() || "@.-_".contains(c) { c } else { '_' }).collect();
+    Paths::default_home().home.join("usage-cache").join(format!("{name}.json"))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// 캐시의 금액 한도를 상태 줄 값에 넣는다. 캐시가 없거나 오래됐으면 뒤에서 새로 받게 한다 (이번 상태 줄은 기다리지 않는다)
+fn fill_spend_from_cache(usage: &mut thuminal_protocol::AgentUsage, account: &str) {
+    let path = usage_cache_path(account);
+    let cache = read_json(&path);
+    let fetched = cache.get("fetched").and_then(|v| v.as_u64()).unwrap_or(0);
+    // 받는 중에 상태 줄이 또 와도 다시 띄우지 않게 시도한 때를 따로 둔다
+    let tried = cache.get("tried").and_then(|v| v.as_u64()).unwrap_or(0);
+    let now = now_secs();
+    if now.saturating_sub(fetched.max(tried)) >= USAGE_TTL {
+        let mut c = cache.clone();
+        if !c.is_object() {
+            c = serde_json::json!({});
+        }
+        c["tried"] = now.into();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, c.to_string());
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe)
+                .args(["agent", "usage-fetch"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
+    spend_from_usage_api(&cache, usage);
+}
+
+/// 사용량 API 응답(또는 그것을 담은 캐시)에서 금액 한도를 뽑는다. `spend` 가 먼저, 없으면 `extra_usage`
+fn spend_from_usage_api(v: &serde_json::Value, usage: &mut thuminal_protocol::AgentUsage) {
+    let v = v.get("usage").unwrap_or(v);
+    // 금액은 최소 단위 정수(amount_minor)와 자릿수(exponent)로 온다. 센트로 맞춘다
+    let cents = |m: &serde_json::Value| -> Option<u64> {
+        if m.get("currency").and_then(|c| c.as_str()).is_some_and(|c| c != "USD") {
+            return None;
+        }
+        let minor = m.get("amount_minor")?.as_f64()?;
+        let exp = m.get("exponent").and_then(|e| e.as_i64()).unwrap_or(2) as i32;
+        Some((minor * 10f64.powi(2 - exp)).max(0.0).round() as u64)
+    };
+    let spend = v.get("spend").filter(|s| s.get("enabled").and_then(|e| e.as_bool()) != Some(false));
+    let (used, limit) = match spend {
+        Some(s) => (s.get("used").and_then(cents), s.get("limit").and_then(cents)),
+        None => {
+            let e = v.get("extra_usage").filter(|e| e.get("is_enabled").and_then(|x| x.as_bool()) == Some(true) && e.get("currency").and_then(|c| c.as_str()).is_none_or(|c| c == "USD"));
+            let n = |k: &str| e.and_then(|e| e.get(k)).and_then(|x| x.as_f64()).map(|f| f.max(0.0).round() as u64);
+            (n("used_credits"), n("monthly_limit"))
+        }
+    };
+    let (Some(used), Some(limit)) = (used, limit) else { return };
+    usage.spend_used_cents = Some(used);
+    usage.spend_limit_cents = Some(limit);
+    usage.spend_pct = (limit > 0).then(|| ((used as f64 / limit as f64) * 100.0).round() as u32);
+    usage.spend_period = Some("monthly".into());
+}
+
+/// claude 로그인 토큰. 설정 폴더의 `.credentials.json`(Linux · Windows), 없으면 macOS 키체인
+fn claude_access_token() -> Option<String> {
+    let pick = |v: &serde_json::Value| v.pointer("/claudeAiOauth/accessToken").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_string);
+    if let Some(t) = claude_config_dir().and_then(|d| pick(&read_json(&d.join(".credentials.json")))) {
+        return Some(t);
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    // 설정 폴더를 바꾼 claude 는 키체인 항목 이름 뒤에 폴더 경로 sha256 앞 8글자를 붙인다
+    let mut services = vec!["Claude Code-credentials".to_string()];
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+        let out = std::process::Command::new("shasum").args(["-a", "256"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().ok().and_then(|mut c| {
+            std::io::Write::write_all(c.stdin.as_mut()?, dir.to_string_lossy().as_bytes()).ok()?;
+            drop(c.stdin.take());
+            c.wait_with_output().ok()
+        });
+        if let Some(hash) = out.and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|s| s.get(..8).map(str::to_string)) {
+            services.insert(0, format!("Claude Code-credentials-{hash}"));
+        }
+    }
+    services.iter().find_map(|s| {
+        let out = std::process::Command::new("security").args(["find-generic-password", "-s", s, "-w"]).stderr(std::process::Stdio::null()).output().ok()?;
+        pick(&serde_json::from_slice(&out.stdout).ok()?)
+    })
+}
+
+/// 사용량 API 를 불러 캐시에 적는다. 토큰이 명령줄에 드러나지 않게 curl 설정을 표준 입력으로 넘긴다
+fn usage_fetch() {
+    let Some(account) = read_json(&claude_config_dir().map(|d| d.join(".claude.json")).filter(|p| p.exists()).or_else(|| thuminal_protocol::paths::user_home().map(|h| h.join(".claude.json"))).unwrap_or_default())
+        .pointer("/oauthAccount/emailAddress")
+        .and_then(|e| e.as_str())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let Some(token) = claude_access_token() else { return };
+    let config = format!("url = \"https://api.anthropic.com/api/oauth/usage\"\nheader = \"Authorization: Bearer {token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\nsilent\nfail\nmax-time = 10\n");
+    let Ok(mut child) = std::process::Command::new("curl").args(["--config", "-"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() else { return };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut stdin, config.as_bytes());
+    }
+    let Ok(out) = child.wait_with_output() else { return };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return };
+    if !out.status.success() || !body.is_object() {
+        return;
+    }
+    let path = usage_cache_path(&account);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let keep = serde_json::json!({ "fetched": now_secs(), "usage": { "spend": body.get("spend"), "extra_usage": body.get("extra_usage") } });
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, keep.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 /// 사용자가 정한 원래 상태 줄 명령 (`settings.json` 의 `statusLine.command`). thuminal 실행기는 `--settings` 로 이 명령을
 /// 가리지만 사용자 설정 파일에는 원래 것이 그대로 있다
 fn user_statusline_command() -> Option<String> {
@@ -500,7 +632,16 @@ async fn agent_statusline() -> ExitCode {
         let account = thuminal_protocol::paths::user_home()
             .map(|h| std::env::var_os("CLAUDE_CONFIG_DIR").map(|d| std::path::PathBuf::from(d).join(".claude.json")).unwrap_or_else(|| h.join(".claude.json")))
             .and_then(|p| read_json(&p).pointer("/oauthAccount/emailAddress").and_then(|e| e.as_str()).map(str::to_string));
-        let request = thuminal_protocol::Request::ReportAgentUsage { session: SessionId(session), usage: usage_from_statusline(&payload, account) };
+        let mut usage = usage_from_statusline(&payload, account);
+        // Enterprise 처럼 금액 한도로 쓰는 계정은 claude 가 상태 줄에 한도를 주지 않는다. 사용량 API 캐시에서 채운다
+        if usage.five_hour_pct.is_none()
+            && usage.seven_day_pct.is_none()
+            && usage.spend_pct.is_none()
+            && let Some(account) = usage.account.clone()
+        {
+            fill_spend_from_cache(&mut usage, &account);
+        }
+        let request = thuminal_protocol::Request::ReportAgentUsage { session: SessionId(session), usage };
         let _ = tokio::time::timeout(Duration::from_millis(300), async {
             if let Ok(c) = Client::connect(&Paths::default_home(), "agent-statusline").await {
                 let _ = c.request(request).await;
@@ -617,13 +758,17 @@ async fn tmux(argv: Vec<String>) -> ExitCode {
 async fn run(cli: Cli) -> Res<ExitCode> {
     remote::set(cli.host);
     // 훅 · 상태 줄 · 가짜 tmux 는 늘 이 셸이 든 데몬에 알린다
-    if remote::host().is_some() && matches!(cli.command, Command::Tmux { .. } | Command::Agent(AgentCmd::Report { .. } | AgentCmd::Statusline | AgentCmd::Guard | AgentCmd::Context)) {
+    if remote::host().is_some() && matches!(cli.command, Command::Tmux { .. } | Command::Agent(AgentCmd::Report { .. } | AgentCmd::Statusline | AgentCmd::UsageFetch | AgentCmd::Guard | AgentCmd::Context)) {
         return Err("이 명령은 --host 와 쓰지 않는다".into());
     }
     match cli.command {
         Command::Tmux { argv } => return Ok(tmux(argv).await),
         Command::Agent(AgentCmd::Report { kind, event }) => return Ok(agent_report(kind, event).await),
         Command::Agent(AgentCmd::Statusline) => return Ok(agent_statusline().await),
+        Command::Agent(AgentCmd::UsageFetch) => {
+            usage_fetch();
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Agent(AgentCmd::Guard) => return Ok(agent_guard()),
         Command::Agent(AgentCmd::Context) => {
             if let Some(text) = guard::context(&host_names()) {
@@ -997,6 +1142,14 @@ mod tests {
         assert_eq!((u.model_name.as_deref(), u.effort.as_deref(), u.context_tokens, u.context_size, u.context_pct), (Some("Haiku 5.5"), Some("medium"), Some(42_437), Some(1_000_000), Some(4)));
         assert_eq!((u.five_hour_pct, u.seven_day_pct, u.seven_day_resets, u.account.as_deref()), (None, Some(11), Some(1_795_766_400), Some("a@b.c")));
         assert_eq!(u.spend_pct, None);
+        // 사용량 API 캐시 (Enterprise)
+        let mut u = thuminal_protocol::AgentUsage::default();
+        let cache = serde_json::json!({"fetched": 1, "usage": {"spend": {"enabled": true, "used": {"amount_minor": 26634, "currency": "USD", "exponent": 2}, "limit": {"amount_minor": 210000, "currency": "USD", "exponent": 2}}, "extra_usage": null}});
+        spend_from_usage_api(&cache, &mut u);
+        assert_eq!((u.spend_used_cents, u.spend_limit_cents, u.spend_pct), (Some(26634), Some(210000), Some(13)));
+        let mut u = thuminal_protocol::AgentUsage::default();
+        spend_from_usage_api(&serde_json::json!({"extra_usage": {"is_enabled": true, "monthly_limit": 210000, "used_credits": 26634.0, "currency": "USD"}}), &mut u);
+        assert_eq!((u.spend_used_cents, u.spend_limit_cents), (Some(26634), Some(210000)));
         // Enterprise 처럼 금액 한도만 오는 경우
         let v = serde_json::json!({"rate_limits": {"spend_limit": {"used_percentage": 104.4, "resets_at": 1_795_766_400u64, "used_usd": 2192.5, "limit_usd": 2100, "period": "monthly"}}});
         let u = usage_from_statusline(&v, None);
