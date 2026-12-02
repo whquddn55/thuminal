@@ -470,6 +470,7 @@ pub fn report(snap: &Snapshot, roots: &[SessionRoot], worktrees: &[String], me: 
     let mut ports: Vec<ListenPort> = snap
         .ports
         .iter()
+        .filter(|raw| !agent_internal(raw, by_pid.get(&raw.pid).map(|p| p.args.as_str()).unwrap_or_default()))
         .map(|raw| {
             let command = by_pid.get(&raw.pid).map(|p| clip(&p.args)).unwrap_or_default();
             let cwd = snap.cwds.get(&raw.pid).cloned();
@@ -506,6 +507,14 @@ pub fn report(snap: &Snapshot, roots: &[SessionRoot], worktrees: &[String], me: 
 
     let daemon = by_pid.get(&me).map(|p| info(p, 0)).unwrap_or(ProcessInfo { pid: me, ..Default::default() });
     ProcessReport { daemon, sessions, ports, ports_truncated, ports_error: snap.ports_error.clone() }
+}
+
+/// claude 자신이 localhost 에 연 포트는 사용자가 열 것이 아니라 뺀다. claude Code 샌드박스는 claude 마다 명령의 인터넷 연결을 걸러 줄
+/// HTTP 프록시(sandbox-runtime, `407 Proxy Authentication Required`)를 127.0.0.1 · ::1 에 연다. claude 가 띄운 개발 서버는 다른
+/// 프로세스라 그대로 보인다. claude 는 프로세스 이름을 버전(`2.1.334`)으로 바꾸므로 명령 줄로 가린다
+fn agent_internal(raw: &RawPort, args: &str) -> bool {
+    let loopback = matches!(raw.address.as_str(), "127.0.0.1" | "::1" | "[::1]" | "localhost");
+    loopback && (raw.process == "claude" || program_names(args).first().is_some_and(|n| n == "claude"))
 }
 
 /// 포트를 연 프로세스를 멈춘다 (SIGTERM, `force` 면 SIGKILL). 다시 읽어 그 pid 가 아직 그 포트에서 LISTEN 이고 세션 · 워크트리 것일 때만.
@@ -606,8 +615,9 @@ mod tests {
   400     1   2.0  5000 node /w/app-feature/server.js --port 4000
   500     1   0.0  1000 /usr/bin/ruby -run -e httpd /w/app-feature -p 5000
   600     1   0.0  1000 ControlCenter
+  700     1   1.0  9000 claude --settings {} --plugin-dir /p
 ";
-        let lsof = "p50\ncthuminald\nn*:6780\np101\ncPython\nn*:8765\np103\ncnode\nn[::1]:5173\nn127.0.0.1:5173\np301\ncPython\nn*:9000\np400\ncnode\nn*:4000\np500\ncruby\nn*:5000\np600\ncControlCenter\nn*:7000\n";
+        let lsof = "p50\ncthuminald\nn*:6780\np101\ncPython\nn*:8765\np103\ncnode\nn[::1]:5173\nn127.0.0.1:5173\np301\ncPython\nn*:9000\np400\ncnode\nn*:4000\np500\ncruby\nn*:5000\np600\ncControlCenter\nn*:7000\np700\nc2.1.334\nn127.0.0.1:63722\nn[::1]:63722\n";
         let cwds = "p101\nn/w/app\np103\nn/w/app\np400\nn/w/app-feature/sub\np500\nn/\np600\nn/\n";
         Snapshot { procs: parse_ps(ps), ports: parse_lsof_listen(lsof), cwds: parse_lsof_cwd(cwds), ports_error: None }
     }
@@ -618,6 +628,13 @@ mod tests {
             SessionRoot { session: SessionId(2), pid: 200, worktree: None },
             SessionRoot { session: SessionId(3), pid: 300, worktree: Some("/w/app".into()) },
         ]
+    }
+
+    #[test]
+    fn hides_claude_sandbox_proxy() {
+        let r = report(&snap(), &roots(), &["/w/app".into()], 50);
+        assert!(!r.ports.iter().any(|p| p.port == 63722), "{:?}", r.ports);
+        assert!(r.ports.iter().any(|p| p.port == 5173));
     }
 
     #[test]
