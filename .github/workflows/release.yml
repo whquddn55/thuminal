@@ -87,16 +87,33 @@ jobs:
         env:
           THUMINAL_FCM_KEY: ${{ secrets.FCM_SERVICE_ACCOUNT }}
       - run: pnpm -C apps/web build
+      # macOS 앱 서명 (scripts/make-codesign-cert.sh 의 자체 서명 인증서). 같은 인증서여야 업데이트해도 권한이 이어진다.
+      # APPLE_CERTIFICATE 로 tauri 에 맡기면 `find-identity -v`(신뢰된 것만)로 찾아 자체 서명 인증서를 못 찾으므로
+      # 직접 키체인에 넣고 이름만 넘긴다 (codesign 은 신뢰되지 않은 인증서로도 서명한다)
+      - name: macOS 서명 인증서
+        if: runner.os == 'macOS'
+        env:
+          CERT: ${{ secrets.APPLE_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/codesign.keychain-db"
+          kcpass="$(openssl rand -hex 16)"
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          security find-identity -p codesigning "$kc"
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # 업데이트 파일 서명 (공개 키는 tauri.conf.json plugins.updater.pubkey)
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS 앱 서명 (scripts/make-codesign-cert.sh 의 자체 서명 인증서). 같은 인증서여야 업데이트해도 권한이 이어진다.
-          # 신뢰되지 않은 인증서라 tauri 가 스스로 찾지 못하므로 이름을 적어 준다
-          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          # macOS 앱 서명은 앞 단계가 키체인에 넣은 인증서를 이름으로 쓴다
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && 'thuminal codesign' || '' }}
         with:
           projectPath: apps/desktop
