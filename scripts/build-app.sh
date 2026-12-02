@@ -26,6 +26,12 @@ else
 fi
 case "$(uname -s)" in
   Darwin)
+    # 업데이트해도 macOS 권한(TCC)이 이어지도록 자체 서명 인증서로 서명한다 (scripts/make-codesign-cert.sh).
+    # 없으면 tauri.conf.json 의 ad-hoc(-) 서명으로 만든다. 그 설치본은 업데이트마다 권한을 다시 묻는다
+    if [ -z "${APPLE_SIGNING_IDENTITY-}" ] && security find-certificate -c "thuminal codesign" >/dev/null 2>&1; then
+      export APPLE_SIGNING_IDENTITY="thuminal codesign"
+    fi
+    [ -n "${APPLE_SIGNING_IDENTITY-}" ] || echo "서명 인증서가 없어 ad-hoc 으로 서명한다 (scripts/make-codesign-cert.sh)"
     (cd apps/desktop && $RUN pnpm tauri build --bundles app "$@")
     echo "만듦: target/release/bundle/macos/thuminal.app" ;;
   Linux)

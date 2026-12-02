@@ -93,6 +93,11 @@ jobs:
           # 업데이트 파일 서명 (공개 키는 tauri.conf.json plugins.updater.pubkey)
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS 앱 서명 (scripts/make-codesign-cert.sh 의 자체 서명 인증서). 같은 인증서여야 업데이트해도 권한이 이어진다.
+          # 신뢰되지 않은 인증서라 tauri 가 스스로 찾지 못하므로 이름을 적어 준다
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && 'thuminal codesign' || '' }}
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
