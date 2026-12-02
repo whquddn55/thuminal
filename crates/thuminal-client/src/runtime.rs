@@ -55,6 +55,7 @@ fn stage(paths: &Paths, src: &Path) -> std::io::Result<PathBuf> {
     let root = paths.runtime();
     let dir = root.join(thuminal_protocol::DAEMON_BUILD);
     if dir.join(READY).is_file() {
+        refresh_cli(&dir, src);
         return Ok(dir);
     }
     std::fs::create_dir_all(&root)?;
@@ -89,6 +90,50 @@ fn stage(paths: &Paths, src: &Path) -> std::io::Result<PathBuf> {
     }
     tracing::info!(event = "daemon_staged", dir = %dir.display());
     Ok(dir)
+}
+
+/// 빌드 폴더의 CLI 를 이 앱의 것으로 바꿔 끼운다. 세션 안 CLI(상태 줄 · 훅 · `THUMINAL_CLI`)는 데몬 옆 이 복사본이라,
+/// CLI 만 바뀐 업데이트는 데몬 빌드 id 가 그대로여서 여기서 바꾸지 않으면 데몬을 다시 시작할 때까지 닿지 않는다.
+/// 빌드 id 가 같으니 데몬과 맞는다. 도는 CLI 가 있어도 되게 새 파일을 옆에 다 쓴 뒤 이름을 바꿔 끼운다
+/// (Windows 는 도는 실행 파일을 덮어쓰지 못해 옛것을 먼저 다른 이름으로 비킨다)
+fn refresh_cli(dir: &Path, src: &Path) {
+    let version = env!("CARGO_PKG_VERSION");
+    if std::fs::read_to_string(dir.join(READY)).is_ok_and(|v| v == version) {
+        return;
+    }
+    let name = exe("thuminal");
+    let from = src.join(&name);
+    if !from.is_file() {
+        return;
+    }
+    let dest = dir.join(&name);
+    let tmp = dir.join(format!(".{name}-new-{}", std::process::id()));
+    let old = dir.join(format!(".{name}-old-{}", std::process::id()));
+    if let Err(e) = std::fs::copy(&from, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        tracing::warn!(event = "cli_refresh_failed", error = %e);
+        return;
+    }
+    unquarantine(&tmp);
+    let moved = cfg!(windows) && dest.exists() && std::fs::rename(&dest, &old).is_ok();
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        if moved {
+            let _ = std::fs::rename(&old, &dest);
+        }
+        let _ = std::fs::remove_file(&tmp);
+        tracing::warn!(event = "cli_refresh_failed", error = %e);
+        return;
+    }
+    // Windows 에서 아직 도는 옛것은 지우지 못한다. 다음에 지운다
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&format!(".{name}-old-")) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let _ = std::fs::write(dir.join(READY), version);
+    tracing::info!(event = "cli_refreshed", dir = %dir.display(), version);
 }
 
 /// 설치본 웹 화면을 `runtime/web` 으로 맞춘다. 앱 버전이 같으면 그대로 둔다.
@@ -145,5 +190,28 @@ fn unquarantine(_path: &Path) {
             // SAFETY: 살아 있는 C 문자열 두 개를 넘긴다
             unsafe { libc::removexattr(p.as_ptr(), c"com.apple.quarantine".as_ptr(), 0) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refreshes_cli_when_app_version_changed() {
+        let t = tempfile::tempdir().unwrap();
+        let (dir, src) = (t.path().join("build"), t.path().join("app"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(dir.join(READY), "0.0.1").unwrap();
+        std::fs::write(dir.join(exe("thuminal")), "old").unwrap();
+        std::fs::write(src.join(exe("thuminal")), "new").unwrap();
+        refresh_cli(&dir, &src);
+        assert_eq!(std::fs::read_to_string(dir.join(exe("thuminal"))).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(dir.join(READY)).unwrap(), env!("CARGO_PKG_VERSION"));
+        // 같은 버전이면 건드리지 않는다
+        std::fs::write(src.join(exe("thuminal")), "newer").unwrap();
+        refresh_cli(&dir, &src);
+        assert_eq!(std::fs::read_to_string(dir.join(exe("thuminal"))).unwrap(), "new");
     }
 }
