@@ -4,6 +4,7 @@
 //! `.`(지금 셸이 들어 있는 세션, `THUMINAL_SESSION_ID`)을 쓸 수 있다. 칸·탭 명령에서 `.` 은 이 셸이 든 칸과 탭이다.
 //! `--host <컴퓨터>` 를 주면 앱이 등록한 다른 컴퓨터의 데몬에서 같은 명령을 한다 (`remote.rs`).
 
+mod agy;
 mod attach;
 mod guard;
 mod layout;
@@ -120,6 +121,13 @@ enum AgentCmd {
     /// claude SessionStart 훅. 앱에 등록한 다른 컴퓨터가 있으면 `--host` 쓰는 법을 찍는다 (claude 문맥에 들어간다)
     #[command(hide = true)]
     Context,
+    /// agy 실행기(`shell/agy-launch`)가 agy 를 띄우기 직전에 부른다. agy 훅 플러그인을 두고 세션에 agy 가 떴다고 알린다
+    #[command(hide = true)]
+    AgyStart {
+        /// agy 에 넘길 인자 (이어 갈 대화를 찾는다)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// 세션 에이전트의 대화를 글로 찍는다 (대화 보기와 같은 내용)
     Chat {
         /// 세션 (12, s12, 칸 p7, `.`)
@@ -431,20 +439,38 @@ async fn agent_chat(c: &Client, session: &str, tail: u32, json: bool) -> Result<
 }
 
 async fn agent_report(kind: String, event: Option<String>) -> ExitCode {
-    let Ok(sid) = std::env::var("THUMINAL_SESSION_ID") else { return ExitCode::SUCCESS };
+    // agy 훅은 thuminal 실행기가 띄운 agy 에서만 알린다 (그 세션 번호를 실행기가 `THUMINAL_AGY_SESSION` 으로 넣는다, `agy.rs`)
+    let var = if kind == agy::KIND { "THUMINAL_AGY_SESSION" } else { "THUMINAL_SESSION_ID" };
+    let Ok(sid) = std::env::var(var) else { return ExitCode::SUCCESS };
     let Ok(session) = sid.parse::<u64>() else { return ExitCode::SUCCESS };
     let mut input = String::new();
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
     }
     let payload: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
-    let Some(request) = agent_request(SessionId(session), kind, event, &payload) else { return ExitCode::SUCCESS };
+    let request = if kind == agy::KIND { agy::request(SessionId(session), event, &payload) } else { agent_request(SessionId(session), kind, event, &payload) };
+    if let Some(request) = request {
+        send_hook_request(request).await;
+    }
+    ExitCode::SUCCESS
+}
+
+/// 훅 알림 하나를 이 셸의 데몬에 보낸다. 에이전트를 막지 않게 1초 안에 끝내고 오류는 버린다
+async fn send_hook_request(request: thuminal_protocol::Request) {
     let _ = tokio::time::timeout(Duration::from_secs(1), async {
         if let Ok(c) = Client::connect(&Paths::default_home(), "agent-hook").await {
             let _ = c.request(request).await;
         }
     })
     .await;
+}
+
+/// agy 실행기가 agy 를 띄우기 직전 (`agy.rs` `start`). 실패해도 agy 는 띄워야 하므로 늘 0 으로 끝난다
+async fn agy_start(args: Vec<String>) -> ExitCode {
+    let Some(session) = std::env::var("THUMINAL_AGY_SESSION").ok().and_then(|s| s.parse::<u64>().ok()) else { return ExitCode::SUCCESS };
+    if let Some(request) = agy::start(SessionId(session), &args) {
+        send_hook_request(request).await;
+    }
     ExitCode::SUCCESS
 }
 
@@ -758,13 +784,14 @@ async fn tmux(argv: Vec<String>) -> ExitCode {
 async fn run(cli: Cli) -> Res<ExitCode> {
     remote::set(cli.host);
     // 훅 · 상태 줄 · 가짜 tmux 는 늘 이 셸이 든 데몬에 알린다
-    if remote::host().is_some() && matches!(cli.command, Command::Tmux { .. } | Command::Agent(AgentCmd::Report { .. } | AgentCmd::Statusline | AgentCmd::UsageFetch | AgentCmd::Guard | AgentCmd::Context)) {
+    if remote::host().is_some() && matches!(cli.command, Command::Tmux { .. } | Command::Agent(AgentCmd::Report { .. } | AgentCmd::Statusline | AgentCmd::UsageFetch | AgentCmd::Guard | AgentCmd::Context | AgentCmd::AgyStart { .. })) {
         return Err("이 명령은 --host 와 쓰지 않는다".into());
     }
     match cli.command {
         Command::Tmux { argv } => return Ok(tmux(argv).await),
         Command::Agent(AgentCmd::Report { kind, event }) => return Ok(agent_report(kind, event).await),
         Command::Agent(AgentCmd::Statusline) => return Ok(agent_statusline().await),
+        Command::Agent(AgentCmd::AgyStart { args }) => return Ok(agy_start(args).await),
         Command::Agent(AgentCmd::UsageFetch) => {
             usage_fetch();
             return Ok(ExitCode::SUCCESS);

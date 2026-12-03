@@ -269,6 +269,12 @@ export interface ChatDraftWire {
 /** 이 부 버전부터 데몬이 명령 한 줄을 PTY 없이 실행해 출력과 종료 코드를 돌려준다 (`exec`, `thuminal run`) */
 export const EXEC_PROTOCOL_MINOR = 15;
 
+/**
+ * 이 부 버전부터 데몬이 agy(Antigravity CLI, `AgentInfo.kind` 가 `"agy"`) 대화 기록도 `agent_chat` 으로 읽어 준다.
+ * 옛 데몬은 agy 기록을 claude 기록으로 읽어 빈 대화를 주므로 agy 칸은 원본으로만 본다
+ */
+export const AGY_CHAT_PROTOCOL_MINOR = 16;
+
 /** `exec` 결과 (Rust `ExecResult`). 출력은 하나마다 4MB 까지 */
 export interface ExecResult {
   /** 신호로 끝났거나 시간이 넘어 멈췄으면 null */

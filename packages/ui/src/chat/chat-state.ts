@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
-import { AGENT_CHAT_PROTOCOL_MINOR, type AgentSession, CHAT_DRAFT_PROTOCOL_MINOR, type ChatDraftWire, CHAT_LISTS_PROTOCOL_MINOR, type ChatItem, type ClaudeCommand, type ChatStatus, type ClaudeModel, type HostApi, type SessionId, type SessionInfo } from "@thuminal/term-core";
+import { AGENT_CHAT_PROTOCOL_MINOR, type AgentSession, AGY_CHAT_PROTOCOL_MINOR, CHAT_DRAFT_PROTOCOL_MINOR, type ChatDraftWire, CHAT_LISTS_PROTOCOL_MINOR, type ChatItem, type ClaudeCommand, type ChatStatus, type ClaudeModel, type HostApi, type SessionId, type SessionInfo } from "@thuminal/term-core";
 
 export type AgentView = "chat" | "terminal";
 
@@ -48,9 +48,18 @@ export function setAgentView(host: string, session: SessionId, v: AgentView) {
   chatViewStore.setState((s) => ({ overrides: { ...s.overrides, [chatKey(host, session)]: v } }));
 }
 
-/** 대화로 그릴 수 있는 세션인지: claude 가 떠 있고, 에이전트 팀원이 아니다 (팀원은 리더 칸 팝업의 터미널로 본다) */
+/** 대화로 그릴 수 있는 에이전트: claude, agy(Antigravity CLI) */
+const CHAT_AGENTS = new Set(["claude", "agy"]);
+
+/** 대화로 그릴 수 있는 세션인지: claude · agy 가 떠 있고, 에이전트 팀원이 아니다 (팀원은 리더 칸 팝업의 터미널로 본다) */
 export function chatCapable(s: SessionInfo | undefined): boolean {
-  return !!s?.agent && s.agent.kind === "claude" && s.state.state === "running";
+  return !!s?.agent && CHAT_AGENTS.has(s.agent.kind) && s.state.state === "running";
+}
+
+/** 호스트의 데몬이 이 세션 에이전트의 대화를 읽어 주는지. agy 는 데몬 부 버전 `AGY_CHAT_PROTOCOL_MINOR` 부터 */
+export function chatSupported(hostKey: string, s: SessionInfo | undefined, v: ViewState = chatViewStore.getState()): boolean {
+  if (!v.supported[hostKey]) return false;
+  return s?.agent?.kind !== "agy" || (v.minor[hostKey] ?? 0) >= AGY_CHAT_PROTOCOL_MINOR;
 }
 
 const probing = new Set<string>();
@@ -75,7 +84,7 @@ function probe(host: HostApi, hostKey: string) {
 /** 이 세션을 지금 어떻게 볼지. 대화로 그릴 수 없으면(에이전트가 없다, 옛 데몬) null 이고 보기 단추도 숨긴다 */
 export function useAgentView(host: HostApi, hostKey: string, s: SessionInfo | undefined): AgentView | null {
   const capable = chatCapable(s);
-  const view = useStore(chatViewStore, (v) => (v.supported[hostKey] ? (v.overrides[chatKey(hostKey, s?.id ?? -1)] ?? v.base) : null));
+  const view = useStore(chatViewStore, (v) => (chatSupported(hostKey, s, v) ? (v.overrides[chatKey(hostKey, s?.id ?? -1)] ?? v.base) : null));
   const asked = useStore(chatViewStore, (v) => hostKey in v.supported);
   useEffect(() => {
     if (capable && !asked) probe(host, hostKey);

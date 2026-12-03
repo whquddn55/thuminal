@@ -21,6 +21,12 @@
 //!   막으므로 thuminal 이 띄우는 PowerShell 에만 `-ExecutionPolicy Bypass` 를 준다. 실행기는 `claude-launch.ps1` 이다.
 //!   에이전트 팀(가짜 tmux)은 Windows 에서 아직 켜지 않는다.
 //! - 그 밖의 셸: 아무것도 더하지 않는다.
+//!
+//! `agy`(Antigravity CLI) 함수도 넣는다 (유닉스만). 실행기 `shell/agy-launch` 는 agy 를 띄우기 전에 thuminal 훅 플러그인을
+//! agy 전역 플러그인 폴더(`~/.gemini/config/plugins/thuminal`)에 두고(`thuminal agent agy-start`) 시작을 알리며, 끝나면 끝을 알린다.
+//! agy 에는 claude `--plugin-dir` 처럼 한 실행에만 훅을 얹는 길이 없어(`--settings` 는 `hooks` 를 받지 않고, `--add-dir` 로 얹으면
+//! 그 폴더가 작업 폴더가 된다) 전역에 두되, 훅은 실행기가 넣는 `THUMINAL_AGY_SESSION` 이 있을 때만 알린다.
+//! claude 가 도구로 부른 agy(`CLAUDECODE`)는 알리지 않는다 (claude 칸이 agy 칸으로 바뀌지 않게).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +62,9 @@ if [[ -o interactive ]]; then
     if [[ -n "${THUMINAL_CLAUDE_LAUNCH-}" && -x "$THUMINAL_CLAUDE_LAUNCH" ]]; then
       function claude { "$THUMINAL_CLAUDE_LAUNCH" "$@" }
     fi
+    if [[ -n "${THUMINAL_AGY_LAUNCH-}" && -x "$THUMINAL_AGY_LAUNCH" ]]; then
+      function agy { "$THUMINAL_AGY_LAUNCH" "$@" }
+    fi
   }
   typeset -ga precmd_functions
   precmd_functions+=(_thuminal_init)
@@ -81,6 +90,9 @@ fi
 if [ -n "${THUMINAL_CLAUDE_LAUNCH-}" ] && [ -x "$THUMINAL_CLAUDE_LAUNCH" ]; then
   function claude { "$THUMINAL_CLAUDE_LAUNCH" "$@"; }
 fi
+if [ -n "${THUMINAL_AGY_LAUNCH-}" ] && [ -x "$THUMINAL_AGY_LAUNCH" ]; then
+  function agy { "$THUMINAL_AGY_LAUNCH" "$@"; }
+fi
 "#;
 
 const PWSH_PROFILE: &str = r#"# thuminal 셸 통합 (데몬이 만든 파일이다. 고치지 않는다)
@@ -103,6 +115,23 @@ if (-not $global:__thuminal_prompt) {
 }
 "#;
 
+/// agy 실행기. 셸의 agy 함수가 부른다 (안에서 부르는 `agy` 는 실행 파일이다. sh 는 함수를 물려받지 않는다)
+#[cfg_attr(windows, allow(dead_code))]
+const AGY_LAUNCH: &str = r#"#!/bin/sh
+# thuminal agy 실행기 (데몬이 만든 파일이다. 고치지 않는다)
+# thuminal 세션 안이면 훅 플러그인을 두고 시작 · 끝을 알린다. claude 가 도구로 부른 agy 는 그대로 띄운다
+if [ -n "${THUMINAL_SESSION_ID-}" ] && [ -n "${THUMINAL_CLI-}" ] && [ -x "$THUMINAL_CLI" ] && [ -z "${CLAUDECODE-}" ]; then
+  THUMINAL_AGY_SESSION=$THUMINAL_SESSION_ID
+  export THUMINAL_AGY_SESSION
+  "$THUMINAL_CLI" agent agy-start -- "$@" </dev/null >/dev/null 2>&1
+  agy "$@"
+  code=$?
+  "$THUMINAL_CLI" agent report --kind agy --event SessionEnd </dev/null >/dev/null 2>&1
+  exit $code
+fi
+exec agy "$@"
+"#;
+
 const TMUX_SHIM: &str = r#"#!/bin/sh
 # thuminal 에이전트 팀: claude 가 부르는 tmux 명령을 thuminal 데몬으로 넘긴다 (데몬이 만든 파일이다. 고치지 않는다)
 exec "${THUMINAL_CLI:-thuminal}" tmux "$@"
@@ -122,9 +151,13 @@ fn ps_quote(s: &str) -> String {
 
 /// 명령 첫 낱말이 claude 인지 (`/…/claude`, `C:\…\claude.exe`, `claude.cmd` 도)
 fn is_claude(program: &str) -> bool {
+    program_name(program) == "claude"
+}
+
+/// 명령 첫 낱말의 이름 (경로와 `.exe` · `.cmd` 를 뗀다)
+fn program_name(program: &str) -> &str {
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let base = base.strip_suffix(".exe").or_else(|| base.strip_suffix(".cmd")).unwrap_or(base);
-    base == "claude"
+    base.strip_suffix(".exe").or_else(|| base.strip_suffix(".cmd")).unwrap_or(base)
 }
 
 /// Windows 에서 띄울 PowerShell. `pwsh.exe`(PowerShell 7)가 PATH 에 있으면 그것, 없으면 Windows 에 들어 있는 `powershell.exe`
@@ -343,6 +376,10 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
         self.dir.join(if cfg!(windows) { "claude-launch.ps1" } else { "claude-launch" })
     }
 
+    fn agy_launcher_file(&self) -> PathBuf {
+        self.dir.join("agy-launch")
+    }
+
     fn teams_bin(&self) -> PathBuf {
         self.dir.join("teams-bin")
     }
@@ -377,6 +414,11 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
         write("pwsh/profile.ps1", PWSH_PROFILE);
         write("teams-bin/tmux", TMUX_SHIM);
         let _ = set_exec(&self.teams_bin().join("tmux"));
+        #[cfg(unix)]
+        {
+            write("agy-launch", AGY_LAUNCH);
+            let _ = set_exec(&self.agy_launcher_file());
+        }
         #[cfg(windows)]
         self.install_tmux_exe();
         self.write_launcher();
@@ -406,6 +448,14 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
             env.insert("THUMINAL_CLAUDE_PLUGIN".into(), p.to_string_lossy().into_owned());
         }
         env.insert("THUMINAL_CLAUDE_LAUNCH".into(), self.launcher_file().to_string_lossy().into_owned());
+        #[cfg(unix)]
+        {
+            env.insert("THUMINAL_AGY_LAUNCH".into(), self.agy_launcher_file().to_string_lossy().into_owned());
+            // `term new -- agy …` 도 실행기로 띄운다
+            if command.first().is_some_and(|c| program_name(c) == "agy") {
+                command[0] = self.agy_launcher_file().to_string_lossy().into_owned();
+            }
+        }
         // `term new -- claude …` 처럼 claude 를 바로 띄우면 실행기로 띄운다
         if command.first().is_some_and(|c| is_claude(c)) {
             let launcher = self.launcher_file().to_string_lossy().into_owned();
@@ -601,6 +651,46 @@ mod launcher_tests {
         assert_eq!(run(&shell, home.path(), &in_session), format!("--settings {st} --plugin-dir {p} --resume x | TMUX_PANE= TEAMS="));
         // 데몬이 다시 떠도 남는다
         assert_eq!(ShellIntegration::new(home.path(), None).settings(), off);
+    }
+
+    #[test]
+    fn agy_launcher_reports_start_and_end() {
+        let home = tempfile::tempdir().unwrap();
+        let shell = ShellIntegration::new(home.path(), None);
+        shell.install();
+        let bin = home.path().join("fakebin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = home.path().join("log");
+        // 가짜 agy 는 인자와 받은 세션 표시를, 가짜 CLI 는 불린 인자를 적는다
+        std::fs::write(bin.join("agy"), format!("#!/bin/sh\necho \"agy $* AGY_SESSION=${{THUMINAL_AGY_SESSION-}}\" >> {}\nexit 3\n", log.display())).unwrap();
+        std::fs::write(bin.join("cli"), format!("#!/bin/sh\necho \"cli $*\" >> {}\n", log.display())).unwrap();
+        set_exec(&bin.join("agy")).unwrap();
+        set_exec(&bin.join("cli")).unwrap();
+        let mut command = vec!["agy".to_string(), "-c".into()];
+        let mut env = BTreeMap::new();
+        shell.apply(&mut command, &mut env);
+        assert_eq!(command[0], env["THUMINAL_AGY_LAUNCH"]);
+        let run = |extra: &[(&str, &str)]| {
+            let _ = std::fs::remove_file(&log);
+            let out = std::process::Command::new(&command[0])
+                .args(&command[1..])
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env_remove("THUMINAL_SESSION_ID")
+                .env_remove("THUMINAL_CLI")
+                .env_remove("THUMINAL_AGY_SESSION")
+                .env_remove("CLAUDECODE")
+                .envs(extra.iter().copied())
+                .output()
+                .unwrap();
+            (out.status.code(), std::fs::read_to_string(&log).unwrap_or_default())
+        };
+        let cli = bin.join("cli").to_string_lossy().into_owned();
+        let (code, got) = run(&[("THUMINAL_SESSION_ID", "7"), ("THUMINAL_CLI", &cli)]);
+        assert_eq!(code, Some(3), "agy 의 종료 코드를 그대로 낸다");
+        assert_eq!(got, "cli agent agy-start -- -c\nagy -c AGY_SESSION=7\ncli agent report --kind agy --event SessionEnd\n");
+        // 세션 밖, claude 가 부른 agy 는 그대로 띄운다
+        assert_eq!(run(&[]).1, "agy -c AGY_SESSION=\n");
+        assert_eq!(run(&[("THUMINAL_SESSION_ID", "7"), ("THUMINAL_CLI", &cli), ("CLAUDECODE", "1")]).1, "agy -c AGY_SESSION=\n");
     }
 
     #[test]

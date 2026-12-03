@@ -316,6 +316,8 @@ export function ChatView({
   const [slashTick, setSlashTick] = useState(0);
   const past = useAgentSessions(host, model.hostKey, session, slashTick);
   const skills = useClaudeCommands(host, model.hostKey, session);
+  // agy(Antigravity CLI)는 claude 의 슬래시 명령 · 모델 · 강도 · 권한 모드 · 되감기를 쓰지 않는다. 대화와 입력만 보인다
+  const agy = agent?.kind === "agy";
   const { models, efforts, commands } = useMemo(() => {
     const models: SlashChoice[] = listed.length ? listed.map((m) => ({ value: m.value, desc: m.value === "default" && m.description ? m.description.split(" · ")[0] : m.label })) : SEED_MODELS;
     // 지금 모델이 받는 강도만 보인다
@@ -324,8 +326,8 @@ export function ChatView({
     const efforts = cur?.efforts?.length ? effortChoices(cur.efforts) : SEED_EFFORTS;
     const sessions: SlashChoice[] = past.map((s) => ({ value: s.id, label: s.title, desc: agoLabel(s.modified) }));
     const extra: SlashCommand[] = skills.map((c) => ({ name: c.name, desc: c.description ?? "", ...commandTags(c), where: c.path || undefined }));
-    return { models, efforts, commands: claudeCommands(models, efforts, sessions, extra) };
-  }, [listed, past, skills, snap.status.model, agent?.model]);
+    return { models, efforts, commands: agy ? [] : claudeCommands(models, efforts, sessions, extra) };
+  }, [listed, past, skills, snap.status.model, agent?.model, agy]);
 
   const waiting = state === "needs_attention";
   const working = state === "working";
@@ -495,7 +497,7 @@ export function ChatView({
         {slash && (
           <div className="mb-1.5 flex items-center gap-2 px-1 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">
-              <span className="font-mono">{slash}</span> 명령을 보냈어요. claude 화면에 창이 떴을 수 있어요.
+              <span className="font-mono">{slash}</span> 명령을 보냈어요. {agy ? "agy" : "claude"} 화면에 창이 떴을 수 있어요.
             </span>
             <button className="shrink-0 rounded px-1.5 py-0.5 text-foreground hover:bg-accent" onClick={onTerminal}>
               원본
@@ -526,10 +528,11 @@ export function ChatView({
           imageBase={(agent?.image_count ?? 0) + (agent?.draft_images ?? 0)}
           sync={{ hostKey: model.hostKey, session }}
           listFiles={listFiles}
-          onRewind={startRewind}
+          onRewind={agy ? () => undefined : startRewind}
           insertRef={insertRef}
           commands={commands}
         />
+        {!agy && (
         <StatusLine
           status={snap.status}
           agent={agent}
@@ -544,6 +547,7 @@ export function ChatView({
               .catch(model.fail)
           }
         />
+        )}
       </div>
     </div>
   );

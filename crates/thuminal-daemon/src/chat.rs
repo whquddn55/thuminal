@@ -26,14 +26,14 @@ use serde_json::Value;
 use thuminal_protocol::{AgentChat, AgentSession, ChatItem, ChatStatus};
 
 /// 도구 결과 글을 이 바이트까지 남긴다
-const RESULT_MAX: usize = 6 * 1024;
+pub(crate) const RESULT_MAX: usize = 6 * 1024;
 /// 도구 입력의 글 하나를 이 바이트까지 남긴다 (Write 의 내용, Edit 의 앞뒤 글)
 const INPUT_STR_MAX: usize = 4 * 1024;
 /// 한 줄이 이보다 길면 건너뛴다
 const MAX_LINE: usize = 64 * 1024 * 1024;
 
 /// 글자 경계에 맞춰 `max` 바이트까지 자른다. 잘랐으면 true
-fn clip(s: &str, max: usize) -> (String, bool) {
+pub(crate) fn clip(s: &str, max: usize) -> (String, bool) {
     if s.len() <= max {
         return (s.to_string(), false);
     }
@@ -45,7 +45,7 @@ fn clip(s: &str, max: usize) -> (String, bool) {
 }
 
 /// 도구 입력의 긴 글을 자른다 (자른 글 끝에 `…`)
-fn clip_input(v: &Value) -> Value {
+pub(crate) fn clip_input(v: &Value) -> Value {
     match v {
         Value::String(s) => {
             let (t, cut) = clip(s, INPUT_STR_MAX);
@@ -109,7 +109,7 @@ fn strip_paste_tags(s: &str) -> String {
 }
 
 /// 터미널 색 코드(CSI)를 뺀다 (슬래시 명령 출력에 들어 있다)
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -127,7 +127,7 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-fn notice(id: &str, at: u64, kind: &str, text: impl Into<String>) -> ChatItem {
+pub(crate) fn notice(id: &str, at: u64, kind: &str, text: impl Into<String>) -> ChatItem {
     ChatItem::Notice { id: id.to_string(), at, kind: kind.into(), text: text.into() }
 }
 
@@ -445,6 +445,17 @@ pub fn read_subagent(path: &str, known: Option<(&str, u64)>, tail: u32) -> std::
 }
 
 fn read_file(path: &str, known: Option<(&str, u64)>, tail: u32, sidechain: bool) -> std::io::Result<AgentChat> {
+    read_lines(path, known, tail, |buf, pos, status| line_items(buf, pos, sidechain, status))
+}
+
+/// 줄마다 `parse(줄, 줄 위치, 상태)` 로 조각을 만들며 기록을 읽는다 (claude 기록과 agy 기록이 같이 쓴다, `agy.rs`).
+/// 자리 · 끝쪽만 남기기 규칙은 [`read`] 와 같다
+pub(crate) fn read_lines(
+    path: &str,
+    known: Option<(&str, u64)>,
+    tail: u32,
+    mut parse: impl FnMut(&[u8], u64, &mut ChatStatus) -> Vec<ChatItem>,
+) -> std::io::Result<AgentChat> {
     let len = match std::fs::metadata(path) {
         Ok(m) => m.len(),
         // 메시지를 보내기 전에는 기록 파일이 없다
@@ -473,7 +484,7 @@ fn read_file(path: &str, known: Option<(&str, u64)>, tail: u32, sidechain: bool)
                 break;
             }
             if buf.len() <= MAX_LINE {
-                items.extend(line_items(&buf, pos, sidechain, &mut status));
+                items.extend(parse(&buf, pos, &mut status));
             }
             pos += n as u64;
             // 처음부터 읽을 때는 끝쪽만 남긴다. 가끔 앞을 잘라 메모리를 묶어 둔다
