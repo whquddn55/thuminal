@@ -681,7 +681,7 @@ function ChatScreen({ ws, session, go, back }: { ws: WorkspaceId; session: Sessi
         }
       />
       <div className="relative min-h-0 flex-1 pb-[env(safe-area-inset-bottom)]">
-        <ChatView ws={ws} session={session} keyboard={false} onTerminal={toTerminal} compact />
+        <ChatView key={session} ws={ws} session={session} keyboard={false} onTerminal={toTerminal} compact />
       </div>
     </>
   );

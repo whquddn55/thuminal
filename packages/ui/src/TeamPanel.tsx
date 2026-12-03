@@ -67,8 +67,10 @@ function ChatPane({ ws, paneId, session, focused, leader, onActivate }: { ws: Wo
   const model = useModel();
   const { surface } = useContext(RendererContext);
   const keyboard = useApp((s) => focused && s.focusArea === surface && s.dialog === null);
+  // 세션마다 새로 만든다. 탭을 바꿔도 칸 모양이 같으면 React 가 이 칸을 재사용해, 앞 세션의 스크롤 자리 · 따라가기 상태가 넘어온다
   return (
     <ChatView
+      key={session}
       ws={ws}
       session={session}
       keyboard={keyboard}
