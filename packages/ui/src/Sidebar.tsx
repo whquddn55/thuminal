@@ -250,7 +250,7 @@ export function Sidebar() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-1 pb-2 pl-1 thm-scroll" data-host="">
-        <UnreadGroup localName={groups.find((g) => g.id === DEFAULT_GROUP)?.name ?? ""} collapsed={collapsed.has("@unread")} onToggle={() => toggle("@unread")} />
+        <UnreadGroup localName={groups.find((g) => g.id === DEFAULT_GROUP)?.name ?? ""} />
         {pinned.length > 0 && (
           <Group label="고정" icon={<PushPinIcon className="size-3" />} collapsed={collapsed.has("@pinned")} onToggle={() => toggle("@pinned")}>
             {pinned.map((w) => (
@@ -445,8 +445,8 @@ function useUnreadPlaces(): { m: AppModel; ws: string; at: number }[] {
   return list();
 }
 
-/** 안 읽은 워크트리를 맨 위에 모은다 (설정 · 알림 "안 읽음 묶음"). 제자리 카드도 그대로 둔다 */
-function UnreadGroup({ localName, collapsed, onToggle }: { localName: string; collapsed: boolean; onToggle: () => void }) {
+/** 안 읽은 워크트리를 맨 위에 모은다 (설정 · 알림 "안 읽음 묶음"). 제자리 카드도 그대로 둔다. 놓치지 않게 접을 수 없다 */
+function UnreadGroup({ localName }: { localName: string }) {
   const on = useApp((s) => s.notify.pinUnread);
   const places = useUnreadPlaces();
   const hosts = useApp((s) => s.remoteHosts);
@@ -475,12 +475,12 @@ function UnreadGroup({ localName, collapsed, onToggle }: { localName: string; co
   // 다른 묶음과 갈리게 알림 색 테두리 · 바탕을 깔고 머리에 개수를 단다 (알림 단추 개수와 같은 모양)
   return (
     <section className="mx-1 mt-1 mb-2 rounded-lg border border-agent-attention/50 bg-agent-attention/10">
-      <div role="button" tabIndex={0} className="flex h-7 cursor-pointer items-center gap-2 pr-2 pl-2 text-agent-attention" onClick={onToggle}>
+      <div className="flex h-7 items-center gap-2 pr-2 pl-2 text-agent-attention">
         <BellIcon weight="fill" className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-4">안 읽음</span>
         <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-agent-attention px-1 text-[10px] leading-none font-semibold text-white tabular-nums">{cards.length}</span>
       </div>
-      {!collapsed && <div className="pb-1">{cards}</div>}
+      <div className="pb-1">{cards}</div>
     </section>
   );
 }
