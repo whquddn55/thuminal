@@ -48,7 +48,7 @@ import { activeTab, focusedPane, paneOfSession, panesOf, sameDoc, sessionsOf } f
 import type { Services } from "./services";
 import type { LinkTarget } from "./links";
 import { logNotice, markNoticesRead } from "./notice-log";
-import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatReconnected, chatRemoved, chatViewStore, setAgentView } from "./chat/chat-state";
+import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatReconnected, chatRemoved, chatSupported, chatViewStore, setAgentView } from "./chat/chat-state";
 import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySettings, saveNotifySettings } from "./notifications";
 import { TerminalController } from "./terminal-controller";
 import type { ResolvedLink } from "./terminal-link-hover";
@@ -1272,7 +1272,8 @@ export class AppModel {
     const tab = activeTab(this.get().layouts[this.currentWorkspace()]);
     const pane = tab && panesOf(tab.root).find((p) => p.id === tab.focused);
     const view = chatViewStore.getState();
-    if (pane?.type !== "terminal" || !chatCapable(this.get().sessions[pane.session]) || !view.supported[this.hostKey]) return false;
+    const info = pane?.type === "terminal" ? this.get().sessions[pane.session] : undefined;
+    if (pane?.type !== "terminal" || !chatCapable(info) || !chatSupported(this.hostKey, info, view)) return false;
     const now = view.overrides[chatKey(this.hostKey, pane.session)] ?? view.base;
     setAgentView(this.hostKey, pane.session, now === "chat" ? "terminal" : "chat");
     return true;

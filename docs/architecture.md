@@ -73,6 +73,11 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
   - 요약(`/compact`, 자동 요약) 중: PreCompact 에서 `compacting_since` 를 남기고 상태는 그대로 둔다. claude 는 요약이 끝날 때까지 기록에 아무것도 쓰지 않아서 대화 보기는 이것으로 "컴팩트 중" 을 보인다. PostCompact 나 Notification 말고 다른 훅이 오면 지운다. 요약할 것이 모자라거나 실패하면 PostCompact 가 오지 않으므로, 요약을 시작한 뒤 기록에 대화 줄(user · assistant · system)이 생겨도 지운다 (`Manager::check_compact_end`). 요약 중에도 대화 보기의 Esc · 중단 단추가 Esc 를 넣는다. claude 는 멈춘 `/compact` 를 자기 입력창에 되돌려 놓으므로, 대화 보기가 ⌃C 로 비우고 자기 입력창에 돌려받는다.
   - `agent` 에는 상태와 함께 마지막 프롬프트(`prompt`), 마지막 답(`last_assistant_message`, Stop 훅에 없으면 CLI 가 transcript 끝 256KB 에서 찾는다), 지금 도구(`tool_name`), 모델(`model`), 턴이 끝난 때(`turn_ended_at`)를 담는다. 글은 200자까지 자른다. `updated_at` 은 상태가 바뀐 때다. `turn_ended_at` 이 있고 idle 이면 끝남, 없이 idle 이면 막 떠서 기다리는 중이다. 바뀐 것이 있을 때만 `session_updated` 를 낸다.
   - `agent report` 는 thuminal 세션 밖이거나 데몬이 없으면 아무것도 하지 않고, 데몬에 붙기와 요청을 1초 안에 끝낸다. 에이전트를 막지 않는다.
+- **agy (Antigravity CLI)**: claude 처럼 칸에 아이콘 · 상태 · 대화 보기를 낸다 (agy 1.5.21 에서 확인).
+  - 장치: agy 는 훅(`hooks.json`: SessionStart · PreInvocation · PostInvocation · PreToolUse · PostToolUse · Stop)을 플러그인 폴더에서 읽고, 훅 입력(camelCase JSON)에 대화 id(`conversationId`) · 기록 경로(`transcriptPath`) · 모델 · `cwd` 를 준다. 한 실행에만 훅을 얹는 인자는 없다 (`--settings` 는 `hooks` 를 받지 않고, `--add-dir` 로 얹은 폴더는 작업 폴더가 된다). 그래서 셸 통합이 `agy` 함수 → 실행기 `shell/agy-launch` 를 두고, 실행기가 `thuminal agent agy-start` 로 agy 전역 플러그인 폴더(`~/.gemini/config/plugins/thuminal`)에 훅 플러그인을 둔다 (내용이 같으면 쓰지 않는다). 훅은 실행기가 넣는 `THUMINAL_AGY_SESSION` 이 있을 때만 알린다. claude 가 도구로 부른 agy(`CLAUDECODE`)는 그대로 띄운다.
+  - 상태: CLI(`crates/thuminal-cli/src/agy.rs`)가 훅을 claude 훅 이름으로 바꿔 `report_agent { kind: "agy" }` 로 보낸다. SessionStart → SessionStart, 턴 첫 PreInvocation(`invocationNum` 0) → UserPromptSubmit, PostToolUse → PostToolUse(`error` 가 있으면 Failure, 도구 수도 여기서 센다), Stop → Stop(`terminationReason` 이 ERROR 면 StopFailure). 실행기는 agy 를 띄우기 전에 SessionStart(이어 가는 대화면 그 기록 경로), 끝난 뒤 SessionEnd 를 보낸다. PreToolUse 는 답이 권한을 정해 걸지 않는다. 권한 묻기를 알리는 훅이 없어 "부름" 상태는 없다 (묻는 동안도 작업 중으로 보인다). 도구를 도는 중에 Esc 로 멈추면 Stop 훅이 오지 않아, 데몬이 기록 끝 단계의 `status:"CANCELED"` 를 보고 기다림으로 바꾼다.
+  - 기록: `~/.gemini/antigravity-cli/brain/<대화 id>/.system_generated/logs/transcript_full.jsonl`, 단계 하나가 한 줄 (`USER_INPUT` · `PLANNER_RESPONSE` · `GENERIC`(도구 결과) · `SYSTEM_MESSAGE` · `ERROR_MESSAGE`). `daemon/src/agy.rs` 가 `ChatItem` 으로 바꾼다. 도구 호출에 id 가 없고 결과가 바로 뒤 단계에 차례로 오므로, 호출 id 를 그 결과가 올 단계 번호로 정한다. 아는 도구는 claude 모양으로 바꾼다 (`run_command` → Bash, `view_file` · `read_file` → Read, `write_to_file` → Write, `replace_file_content` → Edit, `search_web` → WebSearch). 대화 목록(`agent_sessions`) · 스킬 목록 · 서브에이전트 · 그림은 주지 않는다. 데몬이 다시 뜨면 `agy --conversation <id>` 로 이어 붙인다.
+  - 화면: 부 버전 16 부터 agy 칸도 대화로 본다 (`AGY_CHAT_PROTOCOL_MINOR`). claude 전용인 슬래시 명령 목록 · 상태 줄(모델 · 강도 · 권한 모드) · 되감기는 숨긴다. 입력 · 중단(Esc)은 claude 와 같다.
 - **대화 보기** (minor 12, `daemon/src/chat.rs`, `ui/src/chat/`): claude 칸을 터미널 화면 대신 메시지 · 도구 줄로 그린다 (처음부터 켜져 있고, 설정 창 · 에이전트 "대화로 보기"로 끈다). Orca 의 터미널 탭 채팅 보기(⌘⇧J)와 같은 방식이다: claude 는 그대로 PTY 의 TUI 로 돌고, 데몬이 대화 기록(jsonl)을 조각(`ChatItem`: `user` · `assistant` · `thinking` · `tool_use` · `tool_result` · `notice`)으로 정규화해 준다. 기록 줄 모양은 `chat.rs` 한 곳만 안다.
   - 읽기: `agent_chat { session, transcript, offset, tail }`. 화면이 지난 응답의 `transcript` · `offset` 을 돌려주면 그 뒤만 읽고, 아니면(첫 요청, `/clear` 로 기록이 바뀜) 처음부터 읽어 끝의 `tail` 개만 준다 (`reset`, 앞이 더 있으면 `more`). 데몬은 상태를 들지 않는다. 긴 도구 입력 · 결과는 잘라 보낸다. `isMeta` · 서브에이전트(`isSidechain`) · 압축 요약 · 요청 사본 줄은 뺀다. 일하는 중에 보낸 글은 `attachment` 의 `queued_command` 줄로 들어온다.
   - 알림: 데몬이 에이전트가 있는 세션의 기록 크기를 0.25초마다 보고 바뀌면 `agent_chat_changed { session }` 를 낸다. 화면은 보고 있는 세션만 이어 읽는다. 글자 단위로 흘러나오지는 않는다 (claude 가 조각을 끝낼 때마다 한 줄씩 쓴다).
@@ -167,7 +172,7 @@ remote.json         원격 접속 설정과 접속 토큰 (0600)
 push.json           알림 받을 폰의 FCM 토큰
 fcm-service-account.json  폰 알림을 보낼 Firebase 서비스 계정 키 (없으면 빌드에 든 키, 개발 빌드용)
 hosts.json          데스크톱 앱이 붙는 원격 호스트 id·이름·주소·토큰 (0600, 앱이 쓴다)
-shell/              셸 통합 파일, claude 실행기(claude-launch), 에이전트 팀용 가짜 tmux(teams-bin/tmux)
+shell/              셸 통합 파일, claude 실행기(claude-launch), agy 실행기(agy-launch), 에이전트 팀용 가짜 tmux(teams-bin/tmux)
 ```
 
 ## CLI (`thuminal`)

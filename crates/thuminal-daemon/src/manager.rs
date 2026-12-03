@@ -37,6 +37,9 @@ pub struct AgentReport {
     pub cwd: Option<String>,
 }
 
+/// Antigravity CLI 에이전트 종류 (`AgentInfo.kind`). 기록 모양 · 이어 붙이기가 claude 와 다르다 (`agy.rs`)
+pub(crate) const AGY: &str = "agy";
+
 /// 묻는 도구: 이 도구의 PreToolUse 는 사용자 답을 기다리는 것이다 (Orca `isAskUserQuestionTool` 과 같다)
 pub(crate) fn is_question_tool(name: &str) -> bool {
     let n: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
@@ -55,6 +58,8 @@ const LATE_TOOL_HOOK_AFTER_INTERRUPT_MS: u64 = 15_000;
 /// - PreToolUse 마다 도구 수를 하나 더하고, PostToolUseFailure 는 실패한 때를 남긴다 (새 세션이면 둘 다 지운다)
 /// - PreCompact → 요약 중 표시 (상태는 그대로). Notification 말고 다음 훅이 오면 지운다
 /// - SessionEnd → 에이전트 없음. 모르는 훅 → 상태는 그대로 두고 세션 id 만 받는다
+/// - agy 는 claude 훅 이름으로 바꿔 알린다 (`thuminal agent report --kind agy`). PreToolUse 훅을 걸지 않아(권한 묻기에 끼어든다)
+///   도구 수는 PostToolUse 마다 센다
 /// - 데몬이 멈춤(Esc · ⌃C)을 알아챈 뒤 15초 안에 온 도구 훅은 지난 턴의 늦은 알림으로 보고 버린다 (`interrupt.rs`)
 pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<AgentInfo> {
     use thuminal_protocol::{AGENT_TEXT_MAX, clip_text};
@@ -146,6 +151,9 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
         }
         "PostToolUse" | "PostToolUseFailure" => {
             a.tool_name = tool.or(a.tool_name.take());
+            if a.kind == AGY {
+                a.tool_count = a.tool_count.saturating_add(1);
+            }
             if r.event == "PostToolUseFailure" {
                 a.tool_failed_at = Some(now);
             }
@@ -178,6 +186,21 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
         a.updated_at = now;
     }
     Some(a)
+}
+
+/// 되살린 셸에 칠 에이전트 이어 붙이기 명령. claude 는 `claude --resume <id>`, agy 는 `agy --conversation <id>`
+fn resume_input(a: &AgentInfo) -> Option<Vec<u8>> {
+    let program = match a.kind.as_str() {
+        "claude" => "claude --resume",
+        AGY => "agy --conversation",
+        _ => return None,
+    };
+    // 메시지를 한 번도 보내지 않은 claude 는 기록 파일이 없어 이어 붙일 수 없다 ("No conversation found")
+    if a.transcript.as_deref().is_some_and(|t| !Path::new(t).exists()) {
+        return None;
+    }
+    let sid = a.session_id.as_ref().filter(|sid| !sid.is_empty() && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))?;
+    Some(format!("{program} {sid}\r").into_bytes())
 }
 
 pub struct Manager {
@@ -500,18 +523,20 @@ impl Manager {
 
     /// 일하는 중인 에이전트가 Esc 로 멈췄는지 대화 기록에서 본다. 멈췄으면 기다림으로 바꾼다 (멈추면 Stop 훅이 오지 않는다)
     pub fn check_interrupted(&self) {
-        let working: Vec<(SessionId, String, u64)> = self
+        let working: Vec<(SessionId, String, u64, bool)> = self
             .list()
             .into_iter()
             .filter_map(|i| {
-                let a = i.agent?;
+                let a = i.agent.filter(|a| a.kind == "claude" || a.kind == AGY)?;
                 let busy = matches!(a.state, AgentState::Working | AgentState::NeedsAttention);
-                busy.then_some((i.id, a.transcript?, a.updated_at))
+                busy.then_some((i.id, a.transcript?, a.updated_at, a.kind == AGY))
             })
             .collect();
-        for (id, transcript, since) in working {
+        for (id, transcript, since, agy) in working {
+            // 멈춤 표시는 기록마다 다르다 (claude: 멈춤 글, agy: 멈춘 단계)
+            let at = if agy { crate::agy::interrupted_at(Path::new(&transcript)) } else { crate::interrupt::interrupted_at(Path::new(&transcript)) };
             // 훅이 알린 뒤에 남은 멈춤 표시만 본다 (새 프롬프트를 보낸 직후 아직 기록에 앞 멈춤이 끝줄로 남아 있을 수 있다)
-            let Some(at) = crate::interrupt::interrupted_at(Path::new(&transcript)).filter(|&at| at >= since) else { continue };
+            let Some(at) = at.filter(|&at| at >= since) else { continue };
             let Ok(h) = self.handle(id) else { continue };
             let info = {
                 let mut i = h.info.lock().unwrap();
@@ -538,7 +563,8 @@ impl Manager {
             .list()
             .into_iter()
             .filter_map(|i| {
-                let a = i.agent?;
+                // 그림 · 백그라운드 작업은 claude 기록 모양으로만 센다
+                let a = i.agent.filter(|a| a.kind != AGY)?;
                 Some((i.id, (a.transcript?, a.image_count, a.draft_images, a.background_tasks)))
             })
             .collect();
@@ -643,8 +669,13 @@ impl Manager {
     /// 세션 에이전트의 대화 기록을 대화 보기용 조각으로 읽는다 (블로킹 스레드에서 부른다)
     pub fn agent_chat(&self, id: SessionId, transcript: Option<&str>, offset: u64, tail: u32, subagent: Option<&str>) -> Result<thuminal_protocol::AgentChat, ErrorBody> {
         let empty = || Ok(thuminal_protocol::AgentChat { reset: true, ..Default::default() });
-        let Some(path) = self.transcript_of(id)? else { return empty() };
+        let agent = self.info(id)?.agent;
+        let Some(path) = agent.as_ref().and_then(|a| a.transcript.clone()) else { return empty() };
         let known = transcript.map(|t| (t, offset));
+        if agent.is_some_and(|a| a.kind == AGY) {
+            // agy 는 서브에이전트 기록을 따로 두지 않는다
+            return if subagent.is_some() { empty() } else { crate::agy::read(&path, known, tail).map_err(internal) };
+        }
         match subagent {
             None => crate::chat::read(&path, known, tail).map_err(internal),
             // 서브에이전트가 아직 기록을 쓰지 않았으면 빈 응답이다
@@ -658,13 +689,18 @@ impl Manager {
     /// 세션 에이전트의 폴더에서 claude 가 `/` 목록에 올리는 스킬 · 사용자 명령 (블로킹 스레드에서 부른다. 처음에는 몇 초 걸린다)
     pub fn claude_commands(&self, id: SessionId) -> Result<Vec<thuminal_protocol::ClaudeCommand>, ErrorBody> {
         let info = self.info(id)?;
+        if info.agent.as_ref().is_some_and(|a| a.kind == AGY) {
+            return Ok(Vec::new());
+        }
         let cwd = info.agent.and_then(|a| a.cwd).unwrap_or(info.cwd);
         Ok(crate::claude_models::commands(&cwd, self.shell.plugin_dir().as_deref()))
     }
 
     /// 세션 에이전트와 같은 프로젝트의 지난 대화 목록 (블로킹 스레드에서 부른다)
     pub fn agent_sessions(&self, id: SessionId) -> Result<Vec<thuminal_protocol::AgentSession>, ErrorBody> {
-        Ok(self.transcript_of(id)?.map(|t| crate::chat::sessions(&t, crate::chat::SESSIONS_MAX)).unwrap_or_default())
+        // agy 지난 대화는 claude 기록처럼 한 폴더에 모여 있지 않다. 목록을 주지 않는다 (원본에서 `/resume`)
+        let agent = self.info(id)?.agent.filter(|a| a.kind != AGY);
+        Ok(agent.and_then(|a| a.transcript).map(|t| crate::chat::sessions(&t, crate::chat::SESSIONS_MAX)).unwrap_or_default())
     }
 
     /// 세션 에이전트 대화 기록에서 사용자가 붙여 보낸 그림 목록 (보낸 차례대로)
@@ -725,15 +761,7 @@ impl Manager {
             if old.labels.contains_key(TEAM_LEADER_LABEL) {
                 continue;
             }
-            let input = old
-                .agent
-                .as_ref()
-                .filter(|a| a.kind == "claude")
-                // 메시지를 한 번도 보내지 않은 claude 는 기록 파일이 없어 이어 붙일 수 없다 ("No conversation found")
-                .filter(|a| a.transcript.as_deref().is_none_or(|t| Path::new(t).exists()))
-                .and_then(|a| a.session_id.as_ref())
-                .filter(|sid| sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-                .map(|sid| format!("claude --resume {sid}\r").into_bytes());
+            let input = old.agent.as_ref().and_then(resume_input);
             // claude 는 자기 폴더에서 이어 붙여야 기록을 찾는다. 셸이 알린 폴더는 `cd x && claude` 로 띄우면 옛 폴더다
             let cwd = old
                 .agent
@@ -818,6 +846,37 @@ mod tests {
 
     fn step(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> AgentInfo {
         next_agent(prev, r, now).expect("에이전트가 있어야 한다")
+    }
+
+    #[test]
+    fn agy_turn_and_resume() {
+        let agy = |event: &str| AgentReport { kind: AGY.into(), event: event.into(), ..Default::default() };
+        let t = "/x/brain/c1/.system_generated/logs/transcript_full.jsonl";
+        let a = step(None, AgentReport { agent_session_id: Some("c1".into()), transcript: Some(t.into()), ..agy("SessionStart") }, 1);
+        assert_eq!((a.kind.as_str(), a.state), (AGY, AgentState::Idle));
+        let a = step(Some(a), AgentReport { prompt: Some("고쳐 줘".into()), ..agy("UserPromptSubmit") }, 2);
+        assert_eq!((a.state, a.prompt.as_deref()), (AgentState::Working, Some("고쳐 줘")));
+        // PreToolUse 가 없어 도구 수는 PostToolUse 로 센다
+        let a = step(Some(a), AgentReport { tool_name: Some("run_command".into()), ..agy("PostToolUse") }, 3);
+        let a = step(Some(a), AgentReport { tool_name: Some("run_command".into()), ..agy("PostToolUseFailure") }, 4);
+        assert_eq!((a.tool_count, a.tool_failed_at), (2, Some(4)));
+        let a = step(Some(a), AgentReport { last_assistant_message: Some("다 했어요".into()), ..agy("Stop") }, 5);
+        assert_eq!((a.state, a.turn_ended_at, a.last_assistant_message.as_deref()), (AgentState::Idle, Some(5), Some("다 했어요")));
+        // claude 는 PreToolUse 로만 센다
+        let c = step(None, report("PostToolUse"), 1);
+        assert_eq!(c.tool_count, 0);
+
+        // 기록 파일이 있어야 이어 붙인다 (없으면 메시지를 보내기 전이다)
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.jsonl");
+        std::fs::write(&file, "").unwrap();
+        let with = |kind: &str, sid: &str, transcript: &str| AgentInfo { kind: kind.into(), session_id: Some(sid.into()), transcript: Some(transcript.into()), ..a.clone() };
+        let f = file.to_string_lossy();
+        assert_eq!(resume_input(&with(AGY, "c1", &f)).as_deref(), Some(&b"agy --conversation c1\r"[..]));
+        assert_eq!(resume_input(&with("claude", "s-2", &f)).as_deref(), Some(&b"claude --resume s-2\r"[..]));
+        assert_eq!(resume_input(&with(AGY, "c1", "/no/such/file")), None);
+        assert_eq!(resume_input(&with(AGY, "c1; rm", &f)), None);
+        assert_eq!(resume_input(&with("codex", "c1", &f)), None);
     }
 
     #[test]
