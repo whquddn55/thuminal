@@ -391,6 +391,10 @@ export function ChatView({
       // ⌘+ ⌘- 로 대화 글자 크기 (입력창에 포커스가 있을 때)
       style={chatZoom ? { zoom: 1 + chatZoom / 10 } : undefined}
       onPointerDown={onActivate}
+      // 입력창에 글자를 치는 것은 대화 목록을 굴린 것이 아니다. 방금 휠을 굴렸어도 그 뒤 WebKit 이 민 스크롤을 사용자 것으로 보지 않게 한다
+      onKeyDownCapture={(e) => {
+        if (!scroller.current?.contains(e.target as Node)) gesture.current = 0;
+      }}
     >
       <div
         ref={scroller}
@@ -420,12 +424,16 @@ export function ChatView({
         onKeyDown={touched}
         onScroll={(e) => {
           const el = e.currentTarget;
-          const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-          if (!bottom && Date.now() - gesture.current > 1500) {
+          const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+          const bottom = gap < 40;
+          if (Date.now() - gesture.current > 1500) {
             // 사용자가 굴린 것이 아니다. WebKit 은 입력창에 글자를 칠 때 커서를 보이려고 대화 목록까지 위로 굴린다 (앱 코드가 부르지 않는다.
-            // Chrome 은 하지 않는다). 따라 내려가던 중이면 맨 아래로 되돌린다
-            if (stick.current) toBottom();
-            return;
+            // Chrome 은 하지 않는다). 따라 내려가던 중이면 조금 밀려도 맨 아래로 되돌린다 (40px 안이라고 두면 마지막 줄이 입력창 위에서 잘린다)
+            if (stick.current) {
+              if (gap > 1) toBottom();
+              return;
+            }
+            if (!bottom) return;
           }
           stick.current = bottom;
           if (bottom !== atBottom) setAtBottom(bottom);

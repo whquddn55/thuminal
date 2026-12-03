@@ -380,7 +380,7 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
           if (name !== null && name.trim() && name.trim() !== host.name) model.renameGroup(DEFAULT_GROUP, name);
         }}
         empty={host.state === "connected" ? "이 컴퓨터에 등록한 프로젝트가 없어요" : `${HOST_STATE_LABEL[host.state]} · 연결되면 프로젝트가 보여요`}
-        top={host.state === "connected" ? <RemoteFloatingRow /> : undefined}
+        top={host.state === "connected" ? <FloatingRow /> : undefined}
         menu={
           <>
             <DropdownMenuItem disabled={host.state !== "connected"} onSelect={() => setRenaming(true)}>
@@ -425,7 +425,6 @@ function useUnreadPlaces(): { m: AppModel; ws: string; at: number }[] {
       .flatMap((m) => {
         const s = m.get();
         return Object.keys(s.layouts)
-          .filter((ws) => ws !== FLOATING_WORKSPACE)
           .flatMap((ws) => {
             const at = m.unreadAt(ws, s);
             return at ? [{ m, ws, at }] : [];
@@ -456,7 +455,10 @@ function UnreadGroup({ localName, collapsed, onToggle }: { localName: string; co
     // 원격 컴퓨터가 있으면 어느 컴퓨터 것인지 뱃지로 붙인다 (내 컴퓨터는 사이드바 머리와 같은 이름). 둘째 줄은 프로젝트 이름
     const host = !hosts.length ? undefined : m.hostKey ? hosts.find((h) => h.id === m.hostKey)?.name : localName;
     const w = s.worktrees.find((x) => x.path === ws);
-    const card = w ? (
+    // 플로팅은 워크트리 카드가 아니라 [열기] 로 플로팅 패널을 띄우는 줄이다
+    const card = ws === FLOATING_WORKSPACE ? (
+      <FloatingRow host={host} />
+    ) : w ? (
       <WorktreeCard w={w} host={host} subtitle={s.repos.find((r) => r.id === w.repo)?.name} />
     ) : ws === OTHER_WORKSPACE ? (
       <WorkspaceCard ws={OTHER_WORKSPACE} host={host} title="워크트리 밖 터미널" subtitle="홈 폴더 등" />
@@ -1165,10 +1167,10 @@ function WorktreeGroupSection({
 }
 
 /**
- * 원격 컴퓨터 칸 머리 바로 밑에 고정한 플로팅 카드 (그 호스트 모델 안에서 그린다). 워크트리 카드와 같은 모양이고,
+ * 플로팅 카드 (그 호스트 모델 안에서 그린다). 원격 컴퓨터 칸 머리 바로 밑과 "안 읽음" 묶음에 쓴다. 워크트리 카드와 같은 모양이고,
  * [열기] 를 누르면 그 컴퓨터의 플로팅 워크스페이스를 이 창의 플로팅 패널에 띄운다 (띄워 두었으면 [닫기])
  */
-function RemoteFloatingRow() {
+function FloatingRow({ host }: { host?: string }) {
   const model = useModel();
   const sessions = useWorkspaceSessions(FLOATING_WORKSPACE);
   const running = sessions.filter((x) => x.state.state === "running").length;
@@ -1187,7 +1189,10 @@ function RemoteFloatingRow() {
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <span className="block truncate text-[13px] leading-5 text-foreground">플로팅 터미널</span>
-          <span className="truncate text-[11px] leading-none text-muted-foreground">{running ? `${running}개 실행 중` : "실행 중인 터미널 없음"}</span>
+          <span className="truncate text-[11px] leading-none text-muted-foreground">
+            {host ? `${host} · ` : ""}
+            {running ? `${running}개 실행 중` : "실행 중인 터미널 없음"}
+          </span>
         </div>
         <Button variant="outline" size="xs" className="mt-0.5 h-6 shrink-0 px-2 text-[11px]" onClick={() => void model.openFloating(true)}>
           {shown ? "닫기" : "열기"}
