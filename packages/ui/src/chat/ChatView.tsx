@@ -6,7 +6,8 @@
 // - 입력은 그 세션의 터미널로 그대로 간다 (claude 는 같은 TUI 로 돌고 있다). 그래서 [원본] 으로 바꾸면 같은 대화가 보인다.
 // - 터미널을 그리지 않으므로 이 화면은 세션 크기(열 · 줄)를 건드리지 않는다. 폰과 데스크톱이 같은 세션을 같이 봐도 된다.
 // - claude 가 묻는 창(AskUserQuestion)은 기록의 도구 입력으로 카드를 그리고 단추로 답한다.
-// - 모델 · 생각 강도는 `/model 값` · `/effort 값` 으로 바꾼다 (값을 붙이면 claude 가 고르는 창을 띄우지 않는다. Orca 와 같다).
+// - 입력창의 `/model 값` · `/effort 값` 은 그대로 보낸다 (값을 붙이면 claude 가 고르는 창을 띄우지 않고 기본값으로도 저장한다. Orca 와 같다).
+//   상태 줄 드롭다운은 claude 빠른 모델 고르기 창(⌥P)으로 그 세션에만 적용한다 (`model-picker.ts`).
 //   claude 가 터미널 화면에만 띄우는 창(/resume, /config …)은 [원본] 에서 다룬다. 화면 글을 읽어 옮기지 않는다.
 
 import { ArrowDownIcon, ArrowUpIcon, CaretRightIcon, CheckIcon, StopIcon, TerminalWindowIcon, XIcon } from "@phosphor-icons/react";
@@ -25,6 +26,7 @@ import { useApp, useModel } from "../store";
 import { toBase64 } from "../terminal-controller";
 import { type ChatDraft, chatFeed, type ChatFeed, draftKey, useDraftSync, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
 import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashItems, tokenLabel, unknownCommand } from "./slash";
+import { applySessionPick } from "./model-picker";
 import { ansiPieces, parseTuiMenu, rewindKeys, type TuiMenu } from "./tui-menu";
 import { type Answer, answerKeys, buildTimeline, duration, type Question, questionsOf, type Row, type ToolCall, toolSummary, tuiInputBox } from "./timeline";
 
@@ -536,7 +538,11 @@ export function ChatView({
           busy={working || waiting}
           mode={mode}
           onMode={(target) => void setMode(target).then((ok) => ok || model.notice("이 세션에서는 그 권한 모드로 바꿀 수 없어요"))}
-          onCommand={(t) => void send.prompt(t).catch(model.fail)}
+          onPick={(command, c) =>
+            void applySessionPick(host, session, command === "model" ? { model: { value: c.value, label: c.desc || undefined } } : { effort: c.value })
+              .then((why) => why && model.notice(why))
+              .catch(model.fail)
+          }
         />
       </div>
     </div>
@@ -1510,7 +1516,7 @@ function untilLabel(resetsAt: number): string {
  * 입력창 아래 상태 줄: 모델 · 생각 강도 · 권한 모드(눌러서 바꾼다), 백그라운드 작업, 사용량, 컨텍스트, 계정.
  * 값은 claude 가 상태 줄 명령에 넘겨 주는 것을 데몬이 받아 둔 것이다 (`agent.usage`, thuminal 실행기로 실행한 claude).
  * 그 값이 없는 세션(앞서 실행해 둔 claude)은 대화 기록에서 읽은 것(`status`)으로 대신한다.
- * 모델 · 강도 바꾸기는 `/model 값` · `/effort 값` 을 보내는 것이라 claude 가 새 세션 기본값으로도 저장한다
+ * 여기서 바꾼 모델 · 강도는 그 세션에만 적용한다 (claude 빠른 모델 고르기 창, `model-picker.ts`). 입력창에 친 `/model` · `/effort` 는 기본값으로도 저장한다
  */
 function StatusLine({
   status,
@@ -1520,7 +1526,7 @@ function StatusLine({
   busy,
   mode,
   onMode,
-  onCommand,
+  onPick,
 }: {
   status: ChatStatus;
   agent: AgentInfo | null;
@@ -1529,7 +1535,7 @@ function StatusLine({
   busy: boolean;
   mode: ModeId | null;
   onMode: (target: ModeId) => void;
-  onCommand: (text: string) => void;
+  onPick: (command: "model" | "effort", choice: SlashChoice) => void;
 }) {
   const u = agent?.usage ?? null;
   const model = u?.model_name ?? status.model ?? agent?.model ?? null;
@@ -1540,7 +1546,7 @@ function StatusLine({
   const tone = (p: number) => (p >= 85 ? "text-agent-failed" : p >= 60 ? "text-agent-attention" : "");
   const trigger = "flex h-5 items-center gap-1 rounded px-1 hover:bg-accent hover:text-foreground disabled:pointer-events-none";
   const caret = <CaretRightIcon className="size-2.5 rotate-90 opacity-60" />;
-  const pick = (label: string, now: string | null, choices: SlashChoice[], command: string) => (
+  const pick = (label: string, now: string | null, choices: SlashChoice[], command: "model" | "effort") => (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild disabled={busy}>
         <button className={trigger} title={busy ? `${label} (작업이 끝나면 바꿀 수 있어요)` : `${label} 바꾸기`}>
@@ -1549,9 +1555,9 @@ function StatusLine({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="max-h-80 min-w-44 overflow-y-auto">
-        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">새 세션 기본값으로도 저장돼요</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">이 세션에만 적용돼요</DropdownMenuLabel>
         {choices.map((c) => (
-          <DropdownMenuItem key={c.value} onSelect={() => onCommand(`/${command} ${c.value}`)} className="gap-3 text-xs">
+          <DropdownMenuItem key={c.value} onSelect={() => onPick(command, c)} className="gap-3 text-xs">
             <span className="font-mono">{c.value}</span>
             {c.desc && <span className="ml-auto text-muted-foreground">{c.desc}</span>}
           </DropdownMenuItem>
