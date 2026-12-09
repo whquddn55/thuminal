@@ -22,6 +22,8 @@ pnpm -C apps/web build               # 원격 접속 웹 화면 (데몬이 apps/
 scripts/build-android.sh             # 안드로이드 앱 → apps/web/public/download/thuminal.apk (JDK 17·21, ~/Library/Android/sdk)
 ```
 
+- Rust 가 없는 컴퓨터(서버 등)에서는 Rust · Docker 이미지를 따로 받아 빌드하지 않는다. 커밋을 push 하고 GitHub CI(`ci.yml`, 4~5분)로 시험한다: `gh run list -L 3` · `gh run watch <id> --exit-status` · 실패하면 `gh run view <id> --log-failed`.
+
 - CLI 를 개발 데몬에 대고 돌릴 때: `THUMINAL_HOME=~/scratch/thuminal/main/dev-home target/debug/thuminal pane ls --all`. `THUMINAL_HOME` 이 없으면 기본 폴더(`~/Library/Application Support/thuminal`)의 다른 데몬을 본다.
 - 다른 컴퓨터(예: Windows) 데몬에 CLI 를 댈 때: 앱의 원격 컴퓨터에 등록한 뒤 `THUMINAL_HOME=~/Library/Application\ Support/thuminal target/debug/thuminal --host <이름> term ls` (`host ls` 로 목록, `run -- <명령>` 으로 명령 한 줄). `hosts.json` 의 주소 · 토큰으로 원격 접속에 붙는다. 그 컴퓨터에 탭을 열어(`tab new --in <워크트리>`) 명령이나 claude 를 돌려 보며 확인한다. ssh 는 쓰지 않는다 (thuminal 이 실행한 claude 는 플러그인 훅이 막는다). 이 `THUMINAL_HOME` 은 사용자의 실제 앱 데이터라, 시험은 임시 데몬 둘(한쪽 `hosts.json` 에 다른 쪽을 등록)로 한다.
 - 데몬 코드를 바꾼 뒤: `cargo build -p thuminald -p thuminal-cli && scripts/prepare-sidecars.sh debug` 하고 데몬에 `SIGTERM`(예: `pkill -TERM -f "thuminald --home …dev-home"`). 앱이 새 데몬을 띄우고, 세션은 화면 저장본으로 되살아나며 claude 는 `--resume` 으로 이어진다. `thuminal daemon stop` 은 세션 기록을 지우므로 되살아나지 않는다.
