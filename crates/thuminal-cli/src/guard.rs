@@ -167,7 +167,8 @@ pub fn deny_reason(prog: &str, hosts: &[String]) -> String {
     format!(
         "thuminal 에서는 {prog} 로 다른 컴퓨터에 붙지 않는다. 대신 thuminal CLI 를 `--host` 와 쓴다: 명령 한 줄은 \
          `\"$THUMINAL_CLI\" --host <컴퓨터> run --cwd <폴더> -- <명령>` (출력 · 종료 코드가 그대로 온다), 터미널 · 탭 · 칸 · 워크트리는 \
-         로컬과 같은 명령에 `--host <컴퓨터>` 를 붙인다. 네트워크를 쓰므로 샌드박스 밖에서 실행한다. {known}"
+         로컬과 같은 명령에 `--host <컴퓨터>` 를 붙인다 (원격에서는 대상을 생략하거나 `.` 을 쓸 수 없으니 세션 · 칸 · 탭 번호나 `--in <워크트리>` 를 적는다). \
+         표준 입력을 넘기려면 `--stdin`, 연결 상태는 `\"$THUMINAL_CLI\" host ls`. 네트워크를 쓰므로 샌드박스 밖에서 실행한다. {known}"
     )
 }
 
@@ -178,11 +179,7 @@ pub fn context(hosts: &[String]) -> Option<String> {
     }
     Some(format!(
         "# thuminal 다른 컴퓨터\n\n\
-         - 앱에 등록한 다른 컴퓨터: {}. 이 컴퓨터들은 ssh · scp 대신 thuminal CLI(`\"$THUMINAL_CLI\"`, PATH 에는 없다)를 `--host <컴퓨터>` 와 써서 다룬다. thuminal 에서 ssh 는 막혀 있다.\n\
-         - 네트워크로 붙으므로 샌드박스 밖에서 실행한다 (샌드박스 안이면 `Operation not permitted` 로 붙지 못한다).\n\
-         - 명령 한 줄: `\"$THUMINAL_CLI\" --host <컴퓨터> run --cwd ~/폴더 -- git status`. 출력과 종료 코드가 그대로 온다. 표준 입력을 넘기려면 `--stdin`.\n\
-         - 터미널 · 탭 · 칸 · 워크트리 · 대화: 로컬과 같은 명령에 `--host <컴퓨터>` 만 붙인다 (`term ls`, `term send <세션> '…' --enter`, `term read <세션>`, `tab new --in <워크트리> -- claude`, `wt ls`, `agent chat <세션>`).\n\
-         - 원격에서는 대상을 생략하거나 `.` 을 쓸 수 없다. 세션 · 칸 · 탭 번호나 `--in <워크트리>` 를 적는다. 연결 상태와 버전은 `\"$THUMINAL_CLI\" host ls`.\n",
+         - 등록한 컴퓨터: {}. ssh · scp 대신 샌드박스 밖에서 `\"$THUMINAL_CLI\" --host <컴퓨터> run --cwd <폴더> -- <명령>` 을 쓴다. 터미널 · 탭 · 워크트리 명령도 `--host` 만 붙인다.\n",
         hosts.join(", ")
     ))
 }
