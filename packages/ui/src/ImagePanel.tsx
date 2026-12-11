@@ -8,7 +8,7 @@
 
 import { CaretLeftIcon, CaretRightIcon, ImageIcon, XIcon } from "@phosphor-icons/react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentImage, HostApi, SessionId } from "@thuminal/term-core";
 
@@ -180,7 +180,187 @@ function Thumb({ host, session, transcript, img, onOpen }: { host: HostApi; sess
   );
 }
 
-/** 원본을 크게 본다. ←→ 로 넘기고 Esc 로 닫는다 */
+/** 그림 확대 범위와 한 단계 */
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 8;
+const ZOOM_STEP = 1.25;
+
+/** 크게 볼 그림 하나 */
+export interface LightboxPhoto {
+  title: string;
+  /** 제목 옆에 붙는 크기 · 날짜 같은 설명 */
+  meta?: string;
+  src: string | null;
+  /** 원본이 오기 전 썸네일을 살짝 흐리게 */
+  blur?: boolean;
+  /** 아직 받는 중 */
+  loading?: boolean;
+  error?: string | null;
+}
+
+/**
+ * 그림 하나를 화면 가득 띄운다. ←→ 로 넘기고, + - 0(휠 · 핀치 · 끌기)으로 확대 · 이동하고 Esc 로 닫는다.
+ * 붙인 그림 팝업과 대화 입력창의 미리 보기가 같이 쓴다
+ */
+export function PhotoLightbox({
+  photo,
+  index,
+  count,
+  onIndex,
+  onClose,
+  onClosed,
+}: {
+  photo: LightboxPhoto;
+  index: number;
+  count: number;
+  onIndex: (i: number) => void;
+  onClose: () => void;
+  /** 닫은 뒤 키보드를 돌려줄 곳 (터미널 칸 등) */
+  onClosed?: () => void;
+}) {
+  // 확대 · 옮긴 자리. 1 이면 화면에 맞춘 크기다
+  const [zoom, setZoom] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const box = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ dist: number; zoom: number } | null>(null);
+
+  const reset = useCallback(() => {
+    setZoom(ZOOM_MIN);
+    setOffset({ x: 0, y: 0 });
+  }, []);
+  const zoomBy = useCallback((f: number) => setZoom((z) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z * f))), []);
+  // 다른 그림으로 넘기면 처음 크기로
+  useEffect(() => reset(), [index, reset]);
+  useEffect(() => {
+    if (zoom === ZOOM_MIN) setOffset({ x: 0, y: 0 });
+  }, [zoom]);
+  // 휠 · 트랙패드 두 손가락(핀치)으로 확대한다 (React 의 wheel 은 수동적이라 직접 건다)
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      zoomBy(Math.exp(-e.deltaY * 0.0015));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [zoomBy]);
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // 그림 밖(검은 바탕)을 누르면 닫는다
+    if (e.target === e.currentTarget) return onClose();
+    if ((e.target as HTMLElement).closest("button")) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom };
+      drag.current = null;
+    } else if (pointers.current.size === 1 && zoom > ZOOM_MIN) {
+      drag.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch.current && pointers.current.size >= 2) {
+      const [a, b] = [...pointers.current.values()];
+      setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pinch.current.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.current.dist))));
+      return;
+    }
+    if (drag.current) setOffset({ x: drag.current.ox + (e.clientX - drag.current.x), y: drag.current.oy + (e.clientY - drag.current.y) });
+  };
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size < 2) pinch.current = null;
+    if (pointers.current.size === 0) drag.current = null;
+  };
+
+  const go = (d: number) => {
+    const next = index + d;
+    if (next >= 0 && next < count) onIndex(next);
+  };
+  const navBtn = "absolute top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/70 disabled:invisible";
+  const ctl = "flex size-7 items-center justify-center rounded-md text-sm text-white/80 hover:bg-white/15 disabled:opacity-40";
+
+  return (
+    <DialogPrimitive.Root open onOpenChange={(o) => !o && onClose()}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/80" />
+        <DialogPrimitive.Content
+          aria-describedby={undefined}
+          className="fixed inset-0 z-50 flex flex-col outline-none"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") (e.preventDefault(), go(-1));
+            else if (e.key === "ArrowRight") (e.preventDefault(), go(1));
+            else if (e.key === "+" || e.key === "=") (e.preventDefault(), zoomBy(ZOOM_STEP));
+            else if (e.key === "-" || e.key === "_") (e.preventDefault(), zoomBy(1 / ZOOM_STEP));
+            else if (e.key === "0") (e.preventDefault(), reset());
+          }}
+          onCloseAutoFocus={(e) => (e.preventDefault(), onClosed?.())}
+          // 그림 밖(검은 바탕)을 누르면 닫는다
+          onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+        >
+          <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs text-white/80 sm:gap-3 sm:px-4">
+            <DialogPrimitive.Title className="min-w-0 truncate font-medium text-white">{photo.title}</DialogPrimitive.Title>
+            <span className="shrink-0">
+              {index + 1} / {count}
+            </span>
+            {photo.meta && <span className="hidden min-w-0 truncate text-white/60 sm:inline">{photo.meta}</span>}
+            <div className="ml-auto flex shrink-0 items-center gap-0.5">
+              <button className={ctl} title="축소 (−)" disabled={zoom <= ZOOM_MIN} onClick={() => zoomBy(1 / ZOOM_STEP)}>
+                −
+              </button>
+              <span className="w-11 text-center text-[11px] tabular-nums text-white/70">{Math.round(zoom * 100)}%</span>
+              <button className={ctl} title="확대 (+)" disabled={zoom >= ZOOM_MAX} onClick={() => zoomBy(ZOOM_STEP)}>
+                +
+              </button>
+              <button className={cn(ctl, "w-auto px-2 text-[11px]")} title="맞춤 (0)" disabled={zoom === ZOOM_MIN && offset.x === 0 && offset.y === 0} onClick={reset}>
+                맞춤
+              </button>
+              <DialogPrimitive.Close className="ml-1 flex size-7 items-center justify-center rounded-md hover:bg-white/15" title="닫기 (Esc)">
+                <XIcon className="size-4" />
+              </DialogPrimitive.Close>
+            </div>
+          </div>
+          <div
+            ref={box}
+            className="relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden px-4 pb-4 select-none sm:px-16 sm:pb-6"
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+          >
+            {photo.loading ? (
+              <span className="text-sm text-white/60">불러오는 중…</span>
+            ) : photo.error ? (
+              <span className="text-sm text-white/80">그림을 읽지 못했어요: {photo.error}</span>
+            ) : photo.src ? (
+              <img
+                src={photo.src}
+                alt={photo.title}
+                className={cn("max-h-full max-w-full object-contain shadow-2xl", photo.blur && "blur-[1px]")}
+                style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`, cursor: zoom > ZOOM_MIN ? "grab" : "default" }}
+                onDoubleClick={() => (zoom > ZOOM_MIN ? reset() : setZoom(2))}
+                draggable={false}
+              />
+            ) : null}
+            <button className={cn(navBtn, "left-1 sm:left-3")} title="앞 그림 (←)" disabled={index === 0} onClick={() => go(-1)}>
+              <CaretLeftIcon className="size-5" />
+            </button>
+            <button className={cn(navBtn, "right-1 sm:right-3")} title="다음 그림 (→)" disabled={index === count - 1} onClick={() => go(1)}>
+              <CaretRightIcon className="size-5" />
+            </button>
+          </div>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}
+
+/** 붙인 그림 팝업의 큰 보기: 원본을 받아 PhotoLightbox 로 그린다 */
 function Lightbox({
   session,
   transcript,
@@ -220,53 +400,15 @@ function Lightbox({
     };
   }, [host, session, transcript, img.id]);
 
-  const go = (d: number) => {
-    const next = index + d;
-    if (next >= 0 && next < images.length) onIndex(next);
-  };
   const src = full?.id === img.id ? full.url : thumb?.id === img.id ? thumb.url : null;
-  const navBtn = "absolute top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/70 disabled:invisible";
-
   return (
-    <DialogPrimitive.Root open onOpenChange={(o) => !o && onClose()}>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/80" />
-        <DialogPrimitive.Content
-          aria-describedby={undefined}
-          className="fixed inset-0 z-50 flex flex-col outline-none"
-          onKeyDown={(e) => {
-            if (e.key === "ArrowLeft") (e.preventDefault(), go(-1));
-            else if (e.key === "ArrowRight") (e.preventDefault(), go(1));
-          }}
-          onCloseAutoFocus={(e) => (e.preventDefault(), model.controller(session).focus())}
-          // 그림 밖(검은 바탕)을 누르면 닫는다
-          onPointerDown={(e) => e.target === e.currentTarget && onClose()}
-        >
-          <div className="flex h-10 shrink-0 items-center gap-3 px-4 text-xs text-white/80">
-            <DialogPrimitive.Title className="font-medium text-white">붙인 그림 #{img.n}</DialogPrimitive.Title>
-            <span>
-              {index + 1} / {images.length}
-            </span>
-            <span className="text-white/60">{describe(img).split(" · ").slice(1).join(" · ")}</span>
-            <DialogPrimitive.Close className="ml-auto flex size-7 items-center justify-center rounded-md hover:bg-white/15" title="닫기 (Esc)">
-              <XIcon className="size-4" />
-            </DialogPrimitive.Close>
-          </div>
-          <div className="relative flex min-h-0 flex-1 items-center justify-center px-16 pb-6" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-            {error ? (
-              <span className="text-sm text-white/80">그림을 읽지 못했어요: {error}</span>
-            ) : src ? (
-              <img src={src} alt={`붙인 그림 #${img.n}`} className={cn("max-h-full max-w-full object-contain shadow-2xl", src !== full?.url && "blur-[1px]")} draggable={false} />
-            ) : null}
-            <button className={cn(navBtn, "left-3")} title="앞 그림 (←)" disabled={index === 0} onClick={() => go(-1)}>
-              <CaretLeftIcon className="size-5" />
-            </button>
-            <button className={cn(navBtn, "right-3")} title="다음 그림 (→)" disabled={index === images.length - 1} onClick={() => go(1)}>
-              <CaretRightIcon className="size-5" />
-            </button>
-          </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+    <PhotoLightbox
+      photo={{ title: `붙인 그림 #${img.n}`, meta: describe(img).split(" · ").slice(1).join(" · "), src, blur: src !== full?.url, loading: !src && !error, error }}
+      index={index}
+      count={images.length}
+      onIndex={onIndex}
+      onClose={onClose}
+      onClosed={() => model.controller(session).focus()}
+    />
   );
 }

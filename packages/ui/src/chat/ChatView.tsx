@@ -19,6 +19,7 @@ import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, PAS
 
 import { Button } from "../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
+import { PhotoLightbox } from "../ImagePanel";
 import { matchFiles } from "../file-match";
 import { findLinks, type LinkTarget } from "../links";
 import { cn } from "../lib/utils";
@@ -1165,6 +1166,10 @@ function Composer({
   // 다른 탭 · 워크트리에 다녀오면 이 입력창은 없어졌다 다시 생긴다. 쓰던 것은 밖(chat-state)에 두고 이어 쓴다
   const [text, setText] = useState(() => loadDraft(draft).text);
   const [images, setImages] = useState<Attached[]>(() => loadDraft(draft).images);
+  // 입력창 썸네일을 눌러 크게 보는 그림
+  const [preview, setPreview] = useState<number | null>(null);
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   // 고친 때: 손으로 고칠 때만 바뀐다 (데몬에서 받은 글을 쓸 때는 받은 때를 쓴다)
   const [updatedAt, setUpdatedAt] = useState(() => loadDraft(draft).updatedAt ?? 0);
   const edited = useRef(false);
@@ -1186,6 +1191,29 @@ function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   // 붙인 파일(그림 말고)을 데몬 임시 폴더에 쓸 수 있는지 (부 버전 17 부터)
   const canFiles = useStore(chatViewStore, (v) => (v.minor[sync.hostKey] ?? 0) >= PASTE_FILE_PROTOCOL_MINOR);
+  // 미리 볼 그림의 원본: 방금 붙인 그림은 화면 주소를, 다른 기기에서 이어 쓴 그림은 데몬에서 받는다
+  useEffect(() => {
+    if (preview === null) return;
+    const img = images[preview];
+    if (!img) {
+      setPreview(null);
+      return;
+    }
+    setPreviewError(null);
+    if (img.url) {
+      setPreviewSrc(img.url);
+      return;
+    }
+    let live = true;
+    setPreviewSrc(null);
+    host.agentImage(sync.session, `paste:${img.path}`, false).then(
+      (r) => live && setPreviewSrc(`data:${r.mediaType};base64,${r.data}`),
+      (e) => live && setPreviewError(String(e instanceof Error ? e.message : e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [preview, images, host, sync.session]);
   useEffect(() => {
     // 폰은 화면 키보드가 저절로 올라오지 않게 누를 때만 포커스를 준다
     if (keyboard && !compact) ref.current?.focus({ preventScroll: true });
@@ -1375,14 +1403,16 @@ function Composer({
       >
         {images.length > 0 && (
           <div className="flex flex-wrap gap-1.5 px-1 pt-1">
-            {images.map((img) => (
+            {images.map((img, i) => (
               <span key={img.path} className="group relative">
                 {img.n !== undefined && (
-                  <span className="absolute bottom-0.5 left-0.5 rounded bg-black/65 px-1 text-[10px] leading-4 text-white tabular-nums">#{img.n}</span>
+                  <span className="absolute bottom-0.5 left-0.5 z-[1] rounded bg-black/65 px-1 text-[10px] leading-4 text-white tabular-nums">#{img.n}</span>
                 )}
-                {img.url ? <img src={img.url} alt="붙인 그림" className="h-14 rounded border object-cover" /> : <PasteThumb host={host} session={sync.session} path={img.path} />}
+                <button type="button" className="block cursor-zoom-in" title="크게 보기" onClick={() => setPreview(i)}>
+                  {img.url ? <img src={img.url} alt="붙인 그림" className="h-14 rounded border object-cover" /> : <PasteThumb host={host} session={sync.session} path={img.path} />}
+                </button>
                 <button
-                  className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full border bg-popover text-popover-foreground shadow-sm hover:bg-accent"
+                  className="absolute -top-1 -right-1 z-[1] flex size-4 items-center justify-center rounded-full border bg-popover text-popover-foreground shadow-sm hover:bg-accent"
                   title="그림 빼기"
                   onClick={() => removeImage(img)}
                 >
@@ -1534,6 +1564,21 @@ function Composer({
           </button>
         </div>
       </div>
+      {preview !== null && images[preview] && (
+        <PhotoLightbox
+          photo={{
+            title: `붙인 그림 #${images[preview].n ?? preview + 1}`,
+            meta: "보내기 전",
+            src: previewSrc,
+            loading: previewSrc === null && previewError === null,
+            error: previewError,
+          }}
+          index={preview}
+          count={images.length}
+          onIndex={setPreview}
+          onClose={() => setPreview(null)}
+        />
+      )}
     </div>
   );
 }
