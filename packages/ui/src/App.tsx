@@ -195,9 +195,13 @@ function useFileDrop(root: AppModel) {
         .flatMap((t) => panesOf(t.root))
         .find((p) => p.id === id);
       if (pane?.type !== "terminal") return;
-      const c = model.controller(pane.session);
+      // 팀원 팝업의 터미널 위에 놓았으면 그 팀원에게 넣고 키보드도 그 팀원에게 준다
+      const onMate = Number(at?.closest<HTMLElement>("[data-drop-session]")?.dataset.dropSession);
+      const session = onMate && model.get().sessions[onMate] ? onMate : pane.session;
+      const c = model.controller(session);
       c.paste(`${paths.map(quote).join(" ")} `);
       model.focusPane(pane.id);
+      if (session !== pane.session) model.teamKeys(pane.session, true);
       c.focus();
     });
   }, [root]);

@@ -34,7 +34,7 @@ import { FLOATING_WORKSPACE, teamView, useApp, useModel } from "./store";
 import { rendererOptions } from "./terminal-font";
 import { agentStatus, StatusIndicator, statusOf } from "./Sidebar";
 import { GalleryButton } from "./ImagePanel";
-import { AgentViewButton, mateColor, mateName, TeamTerminal, useTeammates } from "./TeamPanel";
+import { AgentViewButton, mateColor, mateName, TeamTerminal, useLeaderForcedTerminal, useTeammates } from "./TeamPanel";
 import { SizeTakenOverlay } from "./size-overlay";
 import { SessionPorts } from "./ports-ui";
 import { type DocActions, type DocSpec, DocView } from "./viewers";
@@ -385,7 +385,14 @@ function PaneView({ ws, tab, pane, header }: { ws: WorkspaceId; tab: Tab; pane: 
   const drop = useDrag((d) => (d.target?.kind === "pane" && d.target.pane === pane.id ? d.target.side : null));
   const dragging = useDrag((d) => d.source?.kind === "pane" && d.source.pane === pane.id);
   const mates = useTeammates(pane.type === "terminal" ? pane.session : -1);
-  const teamOpen = useApp((s) => pane.type === "terminal" && teamView(s, pane.session).open);
+  const team = useApp((s) => (pane.type === "terminal" ? teamView(s, pane.session) : null));
+  // 띄운 팀원이 키보드를 가져갔으면 그 팝업이 초록 테두리를 가진다 (칸은 아니다)
+  const teamKeys = !!team?.keys && mates.some((m) => m.id === team.mate);
+  // 팀원 원본 팝업이 열려 있는 동안 리더 칸은 원본으로 그려진다. 보기 단추가 화면과 어긋나므로 숨긴다
+  const forcedTerminal = useLeaderForcedTerminal(pane.type === "terminal" ? pane.session : -1);
+  // 키보드를 받는 면(메인 · 플로팅 패널)에 있을 때만 초록 테두리를 그린다
+  const { surface } = useContext(RendererContext);
+  const areaFocused = useApp((s) => s.focusArea === surface);
   // 머리 줄이 있으면 팀원 단추를 거기 둔다 (없으면 팀원 팝업 쪽이 칸 오른쪽 위에 띄운다)
   const id = { by: "id" as const, value: pane.id };
 
@@ -417,11 +424,11 @@ function PaneView({ ws, tab, pane, header }: { ws: WorkspaceId; tab: Tab; pane: 
           )}
           <span className="min-w-0 flex-1 truncate">{title}</span>
           {pane.type === "terminal" && <GalleryButton session={pane.session} />}
-          {pane.type === "terminal" && <AgentViewButton session={pane.session} />}
+          {pane.type === "terminal" && !forcedTerminal && <AgentViewButton session={pane.session} />}
           {mates.length > 0 && pane.type === "terminal" && (
             <button
               className="flex h-4 items-center gap-1 rounded bg-primary/15 px-1.5 text-[10px] text-foreground hover:bg-primary/25"
-              title={`팀원 ${mates.map(mateName).join(", ")}. 눌러서 목록 ${teamOpen ? "닫기" : "보기"}`}
+              title={`팀원 ${mates.map(mateName).join(", ")}. 눌러서 목록 ${team?.open ? "닫기" : "보기"}`}
               onClick={() => model.toggleTeam(pane.session)}
             >
               {mates.map((m) => (
@@ -475,8 +482,9 @@ function PaneView({ ws, tab, pane, header }: { ws: WorkspaceId; tab: Tab; pane: 
           </div>
         )}
       </div>
-      {/* 포커스된 칸을 초록 테두리로 감싼다 (머리 줄이 있으면 머리 줄까지) */}
-      {focused && <div className="pointer-events-none absolute inset-0 z-[9] border-2 border-pane-focus" />}
+      {/* 키보드를 받는 칸을 초록 테두리로 감싼다 (머리 줄이 있으면 머리 줄까지). 팀원 팝업이 키보드를 가져가면
+          그 팝업이 초록을 가지므로 칸은 비운다 */}
+      {focused && areaFocused && !teamKeys && <div className="pointer-events-none absolute inset-0 z-[9] border-2 border-pane-focus" />}
     </div>
   );
 }

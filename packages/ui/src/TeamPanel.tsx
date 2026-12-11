@@ -13,7 +13,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import type { SessionInfo, Tab, WorkspaceId } from "@thuminal/term-core";
 
-import { type AgentView, chatCapable, setAgentView, useAgentView } from "./chat/chat-state";
+import { type AgentView, setAgentView, useAgentView } from "./chat/chat-state";
 import { ChatView } from "./chat/ChatView";
 import { GalleryButton, ImageGallery, useGallery } from "./ImagePanel";
 import { cn } from "./lib/utils";
@@ -40,17 +40,30 @@ export function useTeammates(leader: number): SessionInfo[] {
   return useApp(useShallow((s) => teammatesOf(s.sessions, leader)));
 }
 
+/**
+ * 팀원 팝업이 원본 터미널을 띄우고 있어 리더 칸이 원본으로 고정되는 중인지. 이때 리더 칸의 보기 단추는
+ * 무엇을 눌러도 화면이 그대로라 숨긴다 (팝업 터미널이 그림판에 그려져 대화 화면 밑에 깔리기 때문이다)
+ */
+export function useLeaderForcedTerminal(leader: number): boolean {
+  const model = useModel();
+  const team = useApp((s) => teamView(s, leader));
+  const mates = useTeammates(leader);
+  const mate = team.open && team.mate !== null ? (mates.find((m) => m.id === team.mate) ?? null) : null;
+  const mateView = useAgentView(model.services.host, model.hostKey, mate ?? undefined, "terminal");
+  return mate !== null && mateView !== "chat";
+}
+
 /** 대화 보기 ↔ 원본 단추 (칸 머리 줄이나 칸 오른쪽 위). 대화로 그릴 수 없는 세션이면 그리지 않는다 */
-export function AgentViewButton({ session, floating }: { session: number; floating?: boolean }) {
+export function AgentViewButton({ session, floating, fallback }: { session: number; floating?: boolean; fallback?: AgentView }) {
   const model = useModel();
   const info = useApp((s) => s.sessions[session]);
-  const view = useAgentView(model.services.host, model.hostKey, info);
+  const view = useAgentView(model.services.host, model.hostKey, info, fallback);
   if (!view) return null;
   const next: AgentView = view === "chat" ? "terminal" : "chat";
   return (
     <button
       className={cn(
-        "flex items-center gap-1 text-[10px]",
+        "flex shrink-0 items-center gap-1 text-[10px]",
         floating ? "h-5 rounded-md border bg-popover/90 px-1.5 text-popover-foreground shadow-sm hover:bg-accent" : "h-4 rounded bg-foreground/10 px-1.5 text-foreground hover:bg-foreground/20",
       )}
       title={view === "chat" ? "claude 터미널 화면 그대로 보기" : "대화로 보기"}
@@ -109,11 +122,14 @@ export function TeamTerminal({
   // 띄운 팀원이 끝나 지워졌으면 목록으로
   const mate = open ? (mates.find((m) => m.id === view.mate) ?? null) : null;
   const mateKeys = mate !== null && view.keys;
-  // 대화 보기: 칸 하나에 단추 하나라 팀원 팝업도 리더의 보기를 따른다. 대화로 그릴 수 없는 팀원을 띄운 동안은
-  // 리더도 원본으로 둔다 (팝업 안 터미널은 그림판에 그려져 대화 화면 밑에 깔린다)
+  // 대화 보기: 리더의 보기는 설정을 따르고, 팀원은 원본(터미널)이 기본이다. 팀원 팝업 머리의 [대화] 단추로
+  // 그 팀원만 대화로 바꿀 수 있다. 팝업 안 터미널은 그림판에 그려져 대화 화면 밑에 깔리므로,
+  // 팀원을 원본으로 보는 동안은 리더도 원본으로 둔다
   const info = useApp((s) => s.sessions[session]);
   const agentView = useAgentView(model.services.host, model.hostKey, info);
-  const chat = agentView === "chat" && (!mate || chatCapable(mate));
+  const mateView = useAgentView(model.services.host, model.hostKey, mate ?? undefined, "terminal");
+  const mateChat = mate !== null && mateView === "chat";
+  const chat = agentView === "chat" && (!mate || mateChat);
   useLayoutEffect(() => {
     renderer?.layout();
   }, [renderer, open, mate?.id, chat]);
@@ -145,7 +161,7 @@ export function TeamTerminal({
           )}
         </div>
       )}
-      {open && (mate ? <MateDetail ws={ws} leader={session} paneId={paneId} mate={mate} focused={focused && mateKeys} chat={chat} /> : <MateList leader={session} mates={mates} />)}
+      {open && (mate ? <MateDetail ws={ws} leader={session} paneId={paneId} mate={mate} focused={focused && mateKeys} chat={mateChat} /> : <MateList leader={session} mates={mates} />)}
       {gallery.open && !open && <ImageGallery session={session} />}
     </>
   );
@@ -180,10 +196,18 @@ function MateList({ leader, mates }: { leader: number; mates: SessionInfo[] }) {
 function MateDetail({ ws, leader, paneId, mate, focused, chat }: { ws: WorkspaceId; leader: number; paneId: number; mate: SessionInfo; focused: boolean; chat: boolean }) {
   const model = useModel();
   const color = mateColor(mate);
-  const { renderer } = useContext(RendererContext);
+  const { renderer, surface } = useContext(RendererContext);
+  // 팀원이 키보드를 가져가고 그 면이 포커스일 때만 초록 테두리를 두른다
+  const areaFocused = useApp((s) => s.focusArea === surface);
+  const focusedHere = focused && areaFocused;
 
   return (
-    <ResizablePopup sizeKey="thuminal.teamPopupSize" defaultSize={{ w: 680, h: 560 }} className="ring-1 ring-primary/50" onResize={() => renderer?.layout()}>
+    <ResizablePopup
+      sizeKey="thuminal.teamPopupSize"
+      defaultSize={{ w: 680, h: 560 }}
+      className={cn("ring-1 ring-primary/50", focusedHere && "ring-2 ring-pane-focus")}
+      onResize={() => renderer?.layout()}
+    >
       <PopupHead onClose={() => model.toggleTeam(leader, false)}>
         <button className="flex h-5 items-center gap-0.5 rounded pr-1.5 pl-0.5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground" title="팀원 목록으로" onClick={() => model.showTeammate(leader, null)}>
           <CaretLeftIcon className="size-3" />
@@ -192,14 +216,15 @@ function MateDetail({ ws, leader, paneId, mate, focused, chat }: { ws: Workspace
         <span className="size-2 shrink-0 rounded-full" style={{ background: color }} />
         <span className="min-w-0 truncate font-medium">{mateName(mate)}</span>
         {mate.state.state === "exited" && <span className="text-muted-foreground">끝남{mate.state.code !== null && ` (코드 ${mate.state.code})`}</span>}
+        <AgentViewButton session={mate.id} floating fallback="terminal" />
       </PopupHead>
       <div className="flex min-h-0 flex-1">
         {/* 글자는 그림판이 그리므로 색 띠는 터미널 자리 밖에 둔다 */}
         <div className="w-0.5 shrink-0" style={{ background: color }} />
         {/* 터미널 자리는 비워 둔다: 그림판(아래)의 위층 팀원 터미널이 비친다 */}
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-0 flex-1" data-drop-session={chat ? undefined : mate.id}>
           {chat ? (
-            <ChatPane ws={ws} paneId={paneId} session={mate.id} leader={leader} focused={focused} onActivate={() => model.teamKeys(leader, true)} />
+            <ChatPane ws={ws} paneId={paneId} session={mate.id} leader={mate.id} focused={focused} onActivate={() => model.teamKeys(leader, true)} />
           ) : (
             <TerminalPane ws={ws} paneId={paneId} session={mate.id} focused={focused} layer={1} onActivate={() => model.teamKeys(leader, true)} />
           )}

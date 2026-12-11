@@ -809,6 +809,9 @@ pub enum Request {
     /// 붙여넣은 그림을 임시 폴더에 파일로 쓴다. `data` 는 base64, `ext` 는 확장자(png, jpg …).
     /// 앱은 돌려받은 경로를 터미널에 붙여 넣는다 (claude 는 붙여 넣은 그림 경로를 그림으로 붙인다)
     SavePasteImage { data: String, ext: String },
+    /// 붙인 파일(그림 말고 문서 등)을 임시 폴더에 원래 이름으로 쓴다. `data` 는 base64, `name` 은 파일 이름.
+    /// 앱은 돌려받은 경로를 입력창에 넣는다 (claude 가 그 경로의 파일을 읽는다)
+    SavePasteFile { data: String, name: String },
     /// 세션 셸 밑에서 도는 프로세스 중 이름(실행 파일, node 스크립트)이 `names` 에 든 것을 찾는다.
     /// 에이전트 훅이 알려 오지 않은 claude 도 닫기 전에 묻게 한다
     RunningAgents { sessions: Vec<SessionId>, names: Vec<String> },

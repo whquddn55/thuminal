@@ -51,7 +51,7 @@ export function setAgentView(host: string, session: SessionId, v: AgentView) {
 /** 대화로 그릴 수 있는 에이전트: claude, agy(Antigravity CLI) */
 const CHAT_AGENTS = new Set(["claude", "agy"]);
 
-/** 대화로 그릴 수 있는 세션인지: claude · agy 가 떠 있고, 에이전트 팀원이 아니다 (팀원은 리더 칸 팝업의 터미널로 본다) */
+/** 대화로 그릴 수 있는 세션인지: claude · agy 가 떠 있다. 팀원도 그릴 수 있다 (기본 보기는 원본이다) */
 export function chatCapable(s: SessionInfo | undefined): boolean {
   return !!s?.agent && CHAT_AGENTS.has(s.agent.kind) && s.state.state === "running";
 }
@@ -81,10 +81,13 @@ function probe(host: HostApi, hostKey: string) {
     });
 }
 
-/** 이 세션을 지금 어떻게 볼지. 대화로 그릴 수 없으면(에이전트가 없다, 옛 데몬) null 이고 보기 단추도 숨긴다 */
-export function useAgentView(host: HostApi, hostKey: string, s: SessionInfo | undefined): AgentView | null {
+/**
+ * 이 세션을 지금 어떻게 볼지. 대화로 그릴 수 없으면(에이전트가 없다, 옛 데몬) null 이고 보기 단추도 숨긴다.
+ * `fallback` 을 주면 설정의 기본값 대신 그것을 쓴다 (팀원은 원본이 기본이다)
+ */
+export function useAgentView(host: HostApi, hostKey: string, s: SessionInfo | undefined, fallback?: AgentView): AgentView | null {
   const capable = chatCapable(s);
-  const view = useStore(chatViewStore, (v) => (chatSupported(hostKey, s, v) ? (v.overrides[chatKey(hostKey, s?.id ?? -1)] ?? v.base) : null));
+  const view = useStore(chatViewStore, (v) => (chatSupported(hostKey, s, v) ? (v.overrides[chatKey(hostKey, s?.id ?? -1)] ?? fallback ?? v.base) : null));
   const asked = useStore(chatViewStore, (v) => hostKey in v.supported);
   useEffect(() => {
     if (capable && !asked) probe(host, hostKey);

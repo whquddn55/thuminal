@@ -10,11 +10,12 @@
 //   상태 줄 드롭다운은 claude 빠른 모델 고르기 창(⌥P)으로 그 세션에만 적용한다 (`model-picker.ts`).
 //   claude 가 터미널 화면에만 띄우는 창(/resume, /config …)은 [원본] 에서 다룬다. 화면 글을 읽어 옮기지 않는다.
 
-import { ArrowDownIcon, ArrowUpIcon, CaretRightIcon, CheckIcon, StopIcon, TerminalWindowIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowDownIcon, ArrowUpIcon, CaretRightIcon, CheckIcon, FileIcon, ImageIcon, PaperclipIcon, StopIcon, TerminalWindowIcon, XIcon } from "@phosphor-icons/react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "zustand";
 
-import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, type SessionId, type WorkspaceId } from "@thuminal/term-core";
+import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, PASTE_FILE_PROTOCOL_MINOR, type SessionId, type WorkspaceId } from "@thuminal/term-core";
 
 import { Button } from "../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
@@ -24,7 +25,7 @@ import { cn } from "../lib/utils";
 import { primaryMod } from "../platform";
 import { useApp, useModel } from "../store";
 import { toBase64 } from "../terminal-controller";
-import { type ChatDraft, chatFeed, type ChatFeed, draftKey, useDraftSync, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
+import { type ChatDraft, chatFeed, type ChatFeed, chatViewStore, draftKey, useDraftSync, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
 import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashItems, tokenLabel, unknownCommand } from "./slash";
 import { applySessionPick } from "./model-picker";
 import { ansiPieces, parseTuiMenu, rewindKeys, type TuiMenu } from "./tui-menu";
@@ -34,6 +35,9 @@ const Markdown = lazy(() => import("../markdown"));
 
 /** 키를 이어 보낼 때 사이 틈 (claude 묻는 창이 다음 화면을 그릴 시간) */
 const KEY_GAP_MS = 180;
+
+/** 칸을 오가거나 원본으로 바뀌었다 돌아와도 읽던 자리를 지킨다 (세션마다 대화 피드 하나) */
+const scrollMemory = new WeakMap<ChatFeed, { top: number; atBottom: boolean }>();
 
 export interface ChatActions {
   openFile: (file: string, line?: number) => void;
@@ -277,14 +281,21 @@ export function ChatView({
 
   // 맨 아래를 보고 있으면 새 줄을 따라 내려간다. 위로 올려 읽는 중이면 그대로 두고 [맨 아래로] 를 띄운다
   const scroller = useRef<HTMLDivElement>(null);
-  const [atBottom, setAtBottom] = useState(true);
-  const stick = useRef(true);
+  const [atBottom, setAtBottom] = useState(() => scrollMemory.get(feed)?.atBottom ?? true);
+  const stick = useRef(scrollMemory.get(feed)?.atBottom ?? true);
   const toBottom = useCallback(() => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
     stick.current = true;
     setAtBottom(true);
-  }, []);
+    scrollMemory.set(feed, { top: el?.scrollTop ?? 0, atBottom: true });
+  }, [feed]);
+  // 다시 마운트되면 앞서 읽던 자리로 돌아간다 (맨 아래를 보고 있었으면 아래 효과가 따라 내려간다)
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const saved = scrollMemory.get(feed);
+    if (el && saved && !saved.atBottom) el.scrollTop = saved.top;
+  }, [feed]);
   const state = agent?.state;
   useLayoutEffect(() => {
     if (stick.current) toBottom();
@@ -441,6 +452,7 @@ export function ChatView({
           }
           stick.current = bottom;
           if (bottom !== atBottom) setAtBottom(bottom);
+          scrollMemory.set(feed, { top: el.scrollTop, atBottom: bottom });
         }}
       >
         <div className={cn("mx-auto flex w-full max-w-4xl flex-col gap-3 select-text", compact ? "px-3 py-3" : "px-5 py-4")}>
@@ -1170,6 +1182,10 @@ function Composer({
     setUpdatedAt(d.updatedAt ?? Date.now());
   });
   const ref = useRef<HTMLTextAreaElement>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  // 붙인 파일(그림 말고)을 데몬 임시 폴더에 쓸 수 있는지 (부 버전 17 부터)
+  const canFiles = useStore(chatViewStore, (v) => (v.minor[sync.hostKey] ?? 0) >= PASTE_FILE_PROTOCOL_MINOR);
   useEffect(() => {
     // 폰은 화면 키보드가 저절로 올라오지 않게 누를 때만 포커스를 준다
     if (keyboard && !compact) ref.current?.focus({ preventScroll: true });
@@ -1282,15 +1298,37 @@ function Composer({
     }
     send(t);
   };
-  // 그림은 데몬 쪽 임시 파일로 써 두고 보낼 때 그 경로를 claude 입력창에 붙여 넣는다
+  // 커서 자리에 경로를 넣는다 (쉘에서 읽기 좋게 공백 · 따옴표를 감싼다)
+  const quotePath = (p: string) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
+  const insertPaths = (paths: string[]) => {
+    const q = paths.map(quotePath).join(" ");
+    if (!q) return;
+    const el = ref.current;
+    const at = el ? el.selectionStart : text.length;
+    setText((cur) => {
+      const pos = Math.min(at, cur.length);
+      const before = cur.slice(0, pos);
+      const ins = `${before && !/\s$/.test(before) ? " " : ""}${q} `;
+      requestAnimationFrame(() => ref.current?.setSelectionRange(pos + ins.length, pos + ins.length));
+      return before + ins + cur.slice(pos);
+    });
+  };
+  // 그림은 데몬 쪽 임시 파일로 써 두고 보낼 때 그 경로를 claude 입력창에 붙여 넣는다.
+  // 그림이 아닌 파일은 데몬 임시 폴더에 올리고 그 경로를 입력창에 넣는다 (claude 가 그 파일을 읽는다)
   const attach = async (files: File[]) => {
     for (const f of files) {
-      const ext = f.type.slice("image/".length).replace("jpeg", "jpg").replace(/\+.*$/, "") || "png";
       try {
-        const path = await host.savePasteImage(await toBase64(f), ext);
-        addImages([{ path, url: URL.createObjectURL(f) }]);
+        if (f.type.startsWith("image/")) {
+          const ext = f.type.slice("image/".length).replace("jpeg", "jpg").replace(/\+.*$/, "") || "png";
+          const path = await host.savePasteImage(await toBase64(f), ext);
+          addImages([{ path, url: URL.createObjectURL(f) }]);
+        } else if (canFiles) {
+          insertPaths([await host.savePasteFile(await toBase64(f), f.name)]);
+        } else {
+          onError("이 화면에서는 그림 파일만 붙일 수 있어요. 데몬을 업데이트하면 파일도 붙일 수 있어요");
+        }
       } catch (e) {
-        onError(`그림을 붙이지 못했어요: ${e}`);
+        onError(`파일을 붙이지 못했어요: ${e}`);
       }
     }
   };
@@ -1330,10 +1368,9 @@ function Composer({
         onDrop={(e) => {
           if (!e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
-          const files = imagesOf(e.dataTransfer.files);
+          // 브라우저는 파일 경로를 알려 주지 않는다: 그림은 붙이고, 나머지는 데몬에 올려 경로를 넣는다
+          const files = [...e.dataTransfer.files];
           if (files.length) return void attach(files);
-          // 브라우저는 파일 경로를 알려 주지 않는다 (데스크톱 앱은 운영체제가 알려 준 경로를 넣는다)
-          onError("이 화면에서는 그림 파일만 붙일 수 있어요");
         }}
       >
         {images.length > 0 && (
@@ -1356,6 +1393,50 @@ function Composer({
           </div>
         )}
         <div className="flex items-end gap-1.5">
+          <input
+            ref={photoInput}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])];
+              e.target.value = "";
+              if (files.length) void attach(files);
+            }}
+          />
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])];
+              e.target.value = "";
+              if (files.length) void attach(files);
+            }}
+          />
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <button
+                className="flex size-7 shrink-0 items-center justify-center rounded-md border text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="사진 · 파일"
+                aria-label="사진 · 파일"
+              >
+                <PaperclipIcon className="size-4" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" side="top" className="min-w-36">
+              <DropdownMenuItem onSelect={() => photoInput.current?.click()}>
+                <ImageIcon className="size-4" />
+                사진
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={!canFiles} title={canFiles ? undefined : "데몬을 업데이트하면 쓸 수 있어요"} onSelect={() => fileInput.current?.click()}>
+                <FileIcon className="size-4" />
+                파일
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <textarea
             ref={ref}
             rows={1}

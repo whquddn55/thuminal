@@ -322,6 +322,8 @@ export interface HostApi {
   agentSessions(session: SessionId): Promise<AgentSession[]>;
   /** 붙여넣은 그림을 데몬 쪽 임시 파일로 쓰고 그 경로를 돌려준다. data 는 base64 */
   savePasteImage(data: string, ext: string): Promise<string>;
+  /** 붙인 파일(그림 말고)을 데몬 쪽 임시 파일로 쓰고 그 경로를 돌려준다. data 는 base64. 옛 데몬은 오류를 낸다 */
+  savePasteFile(data: string, name: string): Promise<string>;
   /**
    * 이 컴퓨터 클립보드에 글을 쓴다 (터미널 프로그램이 OSC 52 로 보낸 복사). 누름 없이 와도 써야 해서 껍데기가 직접 쓴다.
    * 없으면 화면이 `navigator.clipboard` 로 쓴다

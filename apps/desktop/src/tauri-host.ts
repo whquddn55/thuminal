@@ -513,6 +513,10 @@ export class TauriHostApi implements HostApi {
     return this.req({ type: "save_paste_image", data, ext }, (r) => String(r.path));
   }
 
+  savePasteFile(data: string, name: string): Promise<string> {
+    return this.req({ type: "save_paste_file", data, name }, (r) => String(r.path));
+  }
+
   runningAgents(sessions: SessionId[], names: string[]): Promise<{ session: SessionId; name: string }[]> {
     return this.req({ type: "running_agents", sessions, names }, (r) => r.found);
   }

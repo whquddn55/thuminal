@@ -20,4 +20,5 @@ pub const PROTOCOL_MAJOR: u32 = 1;
 pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 부 버전은 하위 호환으로 늘린다 (필드 추가 등).
 /// 16: 데몬이 agy(Antigravity CLI) 대화 기록도 `agent_chat` 으로 읽어 준다 (요청 모양은 같다)
-pub const PROTOCOL_MINOR: u32 = 16;
+/// 17: 붙인 파일(그림 말고)을 데몬 임시 폴더에 쓰는 `save_paste_file` 요청
+pub const PROTOCOL_MINOR: u32 = 17;

@@ -498,6 +498,8 @@ export class AppModel {
           if (st.floating.open === prev.floating.open && st.floating.host === prev.floating.host) return;
           if (prev.floating.open) this.hostModel(prev.floating.host)?.markSeen(FLOATING_WORKSPACE);
           if (st.floating.open) this.floatingModel().markSeen(FLOATING_WORKSPACE);
+          // 패널을 닫으면 키보드가 메인으로 돌아온다: 그 워크스페이스를 본 것으로 친다
+          else this.activeModel().markSeen();
         })
       : undefined;
     // 창이 다시 앞에 오면 보이는 칸의 알림을 읽은 것으로 한다
@@ -980,9 +982,14 @@ export class AppModel {
     return this.unreadAt(ws, s) > 0;
   }
 
-  /** 안 읽은 일 가운데 가장 늦은 때 (ms). 읽었거나 지금 보고 있으면 0 */
+  /** 안 읽은 일 가운데 가장 늦은 때 (ms). 읽었거나 지금 그 면에서 보고 있으면 0 */
   unreadAt(ws: WorkspaceId, s: AppState = this.get()): number {
-    if (ws === FLOATING_WORKSPACE ? s.floating.open && this.floatingModel() === this : ws === s.active && s.activeHost === this.hostKey) return 0;
+    // 그 면에 키보드가 있어야 보고 있는 것으로 친다 (플로팅 패널이 떠 있어도 메인에서 일하는 중이면 안 읽음이다)
+    const shown =
+      ws === FLOATING_WORKSPACE
+        ? s.floating.open && this.floatingModel() === this && s.focusArea === "floating"
+        : ws === s.active && s.activeHost === this.hostKey && s.focusArea === "main";
+    if (shown) return 0;
     const seen = s.seen[this.placeKey(ws)] ?? 0;
     let at = 0;
     for (const id of sessionsOf(s.layouts[ws])) {
@@ -1089,7 +1096,13 @@ export class AppModel {
   setCommitDraft = (ws: string, text: string) => this.set((s) => ({ commitDrafts: { ...s.commitDrafts, [ws]: text } }));
   /** 창을 연다. 창 안 동작은 이 모델(호스트)이 맡는다 */
   setDialog = (d: Dialog) => this.set({ dialog: d, dialogHost: this.hostKey });
-  setFocusArea = (a: AppState["focusArea"]) => this.set({ focusArea: a });
+  setFocusArea = (a: AppState["focusArea"]) => {
+    if (this.get().focusArea === a) return;
+    this.set({ focusArea: a });
+    // 그 면으로 옮기면 그 면의 워크스페이스를 본 것으로 친다 (사이드바 "안 읽음" 이 남지 않게)
+    if (a === "floating") this.root.floatingModel().markSeen(FLOATING_WORKSPACE);
+    else this.root.activeModel().markSeen();
+  };
 
   // ---- 알림 ----
 
@@ -1109,13 +1122,15 @@ export class AppModel {
     return prefix + (w ? worktreeTitle(w) : baseName(ws));
   }
 
-  /** 지금 그 칸을 보고 있는지: 앱이 앞에 있고, 그 호스트·워크스페이스·탭이 화면에 있다 */
+  /** 지금 그 칸을 보고 있는지: 앱이 앞에 있고, 그 면(메인 · 플로팅 패널)에 키보드가 있고, 그 칸이 보이는 탭에 있다 */
   private watching(session: SessionId): boolean {
     if (!document.hasFocus()) return false;
     const s = this.get();
     const at = paneOfSession(Object.values(s.layouts), session);
     if (!at) return false;
     const ws = at.layout.workspace;
+    // 플로팅 패널이 떠 있어도 메인에서 일하는 중이면 그 칸을 보고 있는 것이 아니다 (원격 컴퓨터 플로팅도 마찬가지)
+    if (s.focusArea !== (ws === FLOATING_WORKSPACE ? "floating" : "main")) return false;
     // 플로팅 워크스페이스는 (원격 컴퓨터 것도) 플로팅 패널이 그 호스트를 비추고 있을 때만 보인다
     const shown = ws === FLOATING_WORKSPACE ? this.floatingShown(s) : ws === s.active && s.activeHost === this.hostKey;
     return shown && activeTab(at.layout)?.id === at.tab.id;
@@ -1267,15 +1282,24 @@ export class AppModel {
   }
 
   /** 지금 워크스페이스에서 포커스된 칸 */
-  /** 포커스 칸의 에이전트를 대화 ↔ 원본으로 바꾼다 (Orca ⌘⇧J). 에이전트 칸이 아니거나 옛 데몬이면 false */
+  /** 포커스 칸(팀원 팝업이 키보드를 가졌으면 그 팀원)의 보기를 대화 ↔ 원본으로 바꾼다 (Orca ⌘⇧J). 할 수 없으면 false */
   toggleAgentView = (): boolean => {
-    const tab = activeTab(this.get().layouts[this.currentWorkspace()]);
+    const s = this.get();
+    const tab = activeTab(s.layouts[this.currentWorkspace()]);
     const pane = tab && panesOf(tab.root).find((p) => p.id === tab.focused);
+    if (pane?.type !== "terminal") return false;
     const view = chatViewStore.getState();
-    const info = pane?.type === "terminal" ? this.get().sessions[pane.session] : undefined;
-    if (pane?.type !== "terminal" || !chatCapable(info) || !chatSupported(this.hostKey, info, view)) return false;
-    const now = view.overrides[chatKey(this.hostKey, pane.session)] ?? view.base;
-    setAgentView(this.hostKey, pane.session, now === "chat" ? "terminal" : "chat");
+    // 팀원 팝업이 키보드를 가져갔으면 그 팀원을 바꾼다 (팀원의 기본 보기는 원본이다).
+    // 팝업이 원본 팀원을 띄우는 동안 리더 칸은 원본으로 고정되므로(보기 단추도 숨긴다) 리더를 바꾸는 것은 뜻이 없다
+    const team = teamView(s, pane.session);
+    const mate = team.open && team.mate !== null ? s.sessions[team.mate] : undefined;
+    const mateChat = !!mate && chatCapable(mate) && chatSupported(this.hostKey, mate, view) && (view.overrides[chatKey(this.hostKey, mate.id)] ?? "terminal") === "chat";
+    if (mate && !team.keys && !mateChat) return false;
+    const session = mate && team.keys ? mate.id : pane.session;
+    const info = s.sessions[session];
+    if (!chatCapable(info) || !chatSupported(this.hostKey, info, view)) return false;
+    const now = view.overrides[chatKey(this.hostKey, session)] ?? (mate && team.keys ? "terminal" : view.base);
+    setAgentView(this.hostKey, session, now === "chat" ? "terminal" : "chat");
     return true;
   };
 

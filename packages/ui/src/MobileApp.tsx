@@ -87,7 +87,8 @@ type Screen =
   | { kind: "web"; ws: WorkspaceId; pane: number }
   | { kind: "settings"; page?: SettingsPage };
 
-const RANK: Status[] = ["attention", "error", "working", "background", "done", "ready"];
+/** 에이전트 줄 차례: 응답을 기다리는 것부터, 같은 상태면 최근에 바뀐 것부터 */
+const RANK: Status[] = ["attention", "error", "working", "background", "done", "interrupted", "ready"];
 
 export function MobileApp({
   services,
@@ -246,6 +247,20 @@ function sessionLabel(s: SessionInfo | undefined): string {
   return s.title || s.command?.join(" ") || `세션 ${s.id}`;
 }
 
+/** 세션이 든 곳: 프로젝트 이름 · 워크트리 이름 (플로팅 · 워크트리 밖은 워크트리 자리에 그 이름만) */
+function placeBadges(ws: WorkspaceId, worktrees: WorktreeInfo[], repos: { id: string; name: string }[]): { project?: string; worktree: string } {
+  if (ws === FLOATING_WORKSPACE) return { worktree: "플로팅 터미널" };
+  if (ws === OTHER_WORKSPACE) return { worktree: "워크트리 밖" };
+  const w = worktrees.find((x) => x.path === ws);
+  return {
+    project: w ? repos.find((r) => r.id === w.repo)?.name : undefined,
+    worktree: w ? worktreeTitle(w) : baseName(ws),
+  };
+}
+
+const BADGE = "inline-flex h-[18px] max-w-full min-w-0 items-center rounded px-1.5 text-[10px] leading-none";
+const BADGE_TEXT = "min-w-0 truncate";
+
 function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) {
   const repos = useApp((s) => s.repos);
   const savedGroups = useApp((s) => s.groups);
@@ -275,18 +290,32 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
       <div className="min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
         {agents.length > 0 && (
           <Section title="에이전트">
-            {agents.map(({ s, status, ws }) => (
-              <Row key={s.id} onClick={() => go({ kind: "term", ws: ws!, session: s.id })}>
-                <StatusIndicator status={status} />
-                <AgentIcon kind={s.agent?.kind} className="size-4" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[14px]">{agentLabel(s) || sessionLabel(s)}</div>
-                  <div className="truncate text-[11px] text-muted-foreground">
-                    {wsTitle(ws!, worktrees)} · {status === "background" ? `백그라운드 작업 ${s.agent?.background_tasks}개` : s.agent?.last_assistant_message || statusText(status)}
+            <p className="px-4 pb-0.5 text-[11px] text-muted-foreground">응답이 필요한 것부터, 같은 상태면 최근에 바뀐 순서로 보여 드려요.</p>
+            {agents.map(({ s, status, ws }) => {
+              const place = placeBadges(ws!, worktrees, repos);
+              return (
+                <Row key={s.id} onClick={() => go({ kind: "term", ws: ws!, session: s.id })}>
+                  <StatusIndicator status={status} />
+                  <AgentIcon kind={s.agent?.kind} className="size-4" />
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <div className="truncate text-[14px]">{agentLabel(s) || sessionLabel(s)}</div>
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                      {place.project && (
+                        <span className={cn(BADGE, "bg-foreground/10 font-medium text-foreground")}>
+                          <span className={BADGE_TEXT}>{place.project}</span>
+                        </span>
+                      )}
+                      <span className={cn(BADGE, "bg-muted text-muted-foreground")}>
+                        <span className={BADGE_TEXT}>{place.worktree}</span>
+                      </span>
+                    </div>
+                    <div className="truncate text-[11px] text-muted-foreground">
+                      {status === "background" ? `백그라운드 작업 ${s.agent?.background_tasks}개` : s.agent?.last_assistant_message || s.agent?.prompt || ""}
+                    </div>
                   </div>
-                </div>
-              </Row>
-            ))}
+                </Row>
+              );
+            })}
           </Section>
         )}
         {groups.map((g) => {
@@ -447,10 +476,6 @@ function LineageToggle({ paths, count, open, onToggle, nested }: { paths: string
   );
 }
 
-function statusText(s: Status): string {
-  return { attention: "응답 대기", error: "오류로 끝남", working: "일하는 중", background: "백그라운드 대기", interrupted: "멈춤", done: "끝남", ready: "기다리는 중" }[s as string] ?? "";
-}
-
 function Section({ title, icon, children }: { title: string; icon?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="pt-3">
@@ -474,10 +499,13 @@ function Row({ onClick, children, className }: { onClick: () => void; children: 
 function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Screen) => void; back: () => void; menu: React.ReactNode }) {
   const model = useModel();
   const worktrees = useApp((s) => s.worktrees);
+  const repos = useApp((s) => s.repos);
   const layout = useApp((s) => s.layouts[ws]);
   const sessions = useApp((s) => s.sessions);
   const agents = useApp((s) => s.agents);
   const w = worktrees.find((x) => x.path === ws);
+  // 머리 줄 둘째 줄: 어느 프로젝트 워크트리인지 · 브랜치
+  const sub = [w ? repos.find((r) => r.id === w.repo)?.name : undefined, w?.branch].filter(Boolean).join(" · ") || undefined;
   const ids = terminalsOf(layout);
   const webs = browsersOf(layout);
   const [busy, setBusy] = useState(false);
@@ -499,7 +527,7 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
 
   return (
     <>
-      <Header title={wsTitle(ws, worktrees)} sub={w?.branch} back={back} right={menu} />
+      <Header title={wsTitle(ws, worktrees)} sub={sub} back={back} right={menu} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {ids.length === 0 && webs.length === 0 && <p className="p-6 text-center text-[13px] text-muted-foreground">열린 터미널이 없어요</p>}
         {ids.map((id) => {
@@ -639,11 +667,12 @@ function copyByCommand(text: string) {
   ta.remove();
 }
 
-/** 터미널 화면. claude 세션은 기본으로 대화 보기로 그리고, 머리 줄 단추로 원본(터미널)과 오간다 */
+/** 터미널 화면. claude 세션은 기본으로 대화 보기로 그리고, 머리 줄 단추로 원본(터미널)과 오간다. 팀원은 원본이 기본이다 */
 function TerminalScreen(props: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void }) {
   const model = useModel();
   const s = useApp((st) => st.sessions[props.session]);
-  const view = useAgentView(model.services.host, model.hostKey, s);
+  const mate = !!s?.labels[TEAM_LEADER_LABEL];
+  const view = useAgentView(model.services.host, model.hostKey, s, mate ? "terminal" : undefined);
   return view === "chat" ? <ChatScreen {...props} /> : <RawTerminalScreen {...props} canChat={view !== null} />;
 }
 

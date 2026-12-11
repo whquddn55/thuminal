@@ -254,6 +254,8 @@ export const AGENT_CHAT_PROTOCOL_MINOR = 12;
 export const CHAT_LISTS_PROTOCOL_MINOR = 13;
 /** 이 부 버전부터 데몬이 대화 보기 입력창에 쓰다 만 글을 들고 기기들에 알린다 (`get_chat_draft` · `set_chat_draft` · `chat_draft_changed`) */
 export const CHAT_DRAFT_PROTOCOL_MINOR = 14;
+/** 붙인 파일(그림 말고)을 데몬 임시 폴더에 쓰는 `save_paste_file` 부터 */
+export const PASTE_FILE_PROTOCOL_MINOR = 17;
 
 /** 대화 보기 입력창에 쓰다 만 글 (세션마다 하나, 데몬이 든다). 원본 터미널(claude 입력창)과는 따로다 */
 export interface ChatDraftWire {

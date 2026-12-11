@@ -349,7 +349,7 @@ function AgentSection() {
     <>
       <Group title="화면">
         <Toggle checked={agentView === "chat"} onChange={(v) => setDefaultAgentView(v ? "chat" : "terminal")} title="대화로 보기">
-          claude 칸을 터미널 화면 대신 메시지와 도구 줄로 그려요. 칸의 [원본] 단추나 {shortcutLabel("toggleAgentView")}로 터미널 화면과 오가요. 이 창의 설정이에요.
+          claude 칸을 터미널 화면 대신 메시지와 도구 줄로 그려요. 칸의 [원본] 단추나 {shortcutLabel("toggleAgentView")}로 터미널 화면과 오가요. 팀원은 원본으로 열리고, 팀원 팝업의 [대화] 단추로 그 팀원만 대화로 볼 수 있어요. 이 창의 설정이에요.
         </Toggle>
       </Group>
       <Group title="claude">

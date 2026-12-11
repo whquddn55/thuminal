@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -24,6 +25,8 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 import org.json.JSONObject;
+
+import java.util.ArrayList;
 
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.messaging.FirebaseMessaging;
@@ -43,6 +46,9 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 public class MainActivity extends Activity {
     private static final String HOME = "file:///android_asset/home.html";
     private static final int REQ_NOTIFY = 1;
+    private static final int REQ_FILES = 2;
+    /** 웹 화면의 `<input type=file>` 이 고른 파일을 돌려줄 곳 */
+    private ValueCallback<Uri[]> fileCallback;
 
     private WebView web;
     /** 지금 웹 화면으로 연 컴퓨터 주소. 첫 화면이면 null */
@@ -157,9 +163,52 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setTextZoom(100);
         s.setMediaPlaybackRequiresUserGesture(false);
-        w.setWebChromeClient(new WebChromeClient());
+        w.setWebChromeClient(new FilesClient());
         web = w;
         return w;
+    }
+
+    /** 웹 화면의 파일 고르기 창 (대화 입력창의 사진 · 파일 붙이기) */
+    private class FilesClient extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (fileCallback != null) fileCallback.onReceiveValue(null);
+            fileCallback = callback;
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            String[] accept = params.getAcceptTypes();
+            String type = accept != null && accept.length > 0 && !accept[0].isEmpty() ? accept[0] : "*/*";
+            intent.setType(type);
+            if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            try {
+                startActivityForResult(Intent.createChooser(intent, "사진 · 파일 붙이기"), REQ_FILES);
+                return true;
+            } catch (Exception e) {
+                fileCallback = null;
+                return false;
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_FILES) return;
+        ValueCallback<Uri[]> callback = fileCallback;
+        fileCallback = null;
+        if (callback == null) return;
+        if (resultCode != RESULT_OK || data == null) {
+            callback.onReceiveValue(null);
+            return;
+        }
+        ArrayList<Uri> uris = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) uris.add(clip.getItemAt(i).getUri());
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        callback.onReceiveValue(uris.isEmpty() ? null : uris.toArray(new Uri[0]));
     }
 
     /** 첫 화면: 컴퓨터 카드 + 모든 컴퓨터의 세션. add 가 있으면 그 주소를 넣는 창을 띄우고, error 가 있으면 위에 보인다 */

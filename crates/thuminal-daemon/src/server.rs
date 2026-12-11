@@ -339,6 +339,11 @@ impl Server {
                 Ok(Err(message)) => Err(ErrorBody { code: ErrorCode::InvalidRequest, message }),
                 Err(e) => Err(ErrorBody { code: ErrorCode::Internal, message: e.to_string() }),
             },
+            Request::SavePasteFile { data, name } => match tokio::task::spawn_blocking(move || save_paste_file(&data, &name)).await {
+                Ok(Ok(path)) => Ok(Response::Saved { path: path.to_string_lossy().into_owned() }),
+                Ok(Err(message)) => Err(ErrorBody { code: ErrorCode::InvalidRequest, message }),
+                Err(e) => Err(ErrorBody { code: ErrorCode::Internal, message: e.to_string() }),
+            },
             Request::RunningAgents { sessions, names } => {
                 let roots: Vec<_> = sessions.iter().filter_map(|&id| Some((id, m.info(id).ok()?.pid?))).collect();
                 match tokio::task::spawn_blocking(move || crate::procs::running_agents(&roots, &names)).await {
@@ -664,6 +669,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::FindCommands { .. } => "find_commands",
         Request::ResolvePath { .. } => "resolve_path",
         Request::SavePasteImage { .. } => "save_paste_image",
+        Request::SavePasteFile { .. } => "save_paste_file",
         Request::RunningAgents { .. } => "running_agents",
         Request::ListProcesses => "list_processes",
         Request::StopProcess { .. } => "stop_process",
@@ -711,6 +717,7 @@ fn is_slow(r: &Request) -> bool {
             | Request::FindCommands { .. }
             | Request::ResolvePath { .. }
             | Request::SavePasteImage { .. }
+            | Request::SavePasteFile { .. }
             | Request::RunningAgents { .. }
             | Request::ListProcesses
             | Request::Exec { .. }
@@ -744,6 +751,35 @@ fn save_paste_image(data: &str, ext: &str) -> Result<std::path::PathBuf, String>
         return Err(format!("그림 형식이 아니에요: {ext}"));
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| format!("base64 를 풀지 못했어요: {e}"))?;
+    let dir = paste_dir_ready()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let path = dir.join(format!("paste-{}-{:03}.{ext}", now.as_secs(), now.subsec_millis()));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// 붙인 파일(그림 말고 문서 등)을 임시 폴더에 쓴다. 이름은 마지막 조각만 쓰고 경로 글자를 걸러 낸다.
+/// 앞을 `file-` 로 두어 그림 붙여넣기 추적(`images::pasted_paths`)이 이것을 그림으로 세지 않게 한다
+fn save_paste_file(data: &str, name: &str) -> Result<std::path::PathBuf, String> {
+    use base64::Engine as _;
+    const MAX: usize = 32 * 1024 * 1024;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| format!("base64 를 풀지 못했어요: {e}"))?;
+    if bytes.len() > MAX {
+        return Err("파일이 너무 커요 (32MB 까지)".into());
+    }
+    let raw = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let safe: String = raw.chars().filter(|c| !c.is_control() && *c != '/' && *c != '\\').take(80).collect();
+    let safe = safe.trim().trim_start_matches('.').trim();
+    let safe = if safe.is_empty() { "file" } else { safe };
+    let dir = paste_dir_ready()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let path = dir.join(format!("file-{}-{safe}", now.as_nanos()));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// 붙인 파일을 두는 폴더를 만들고 하루 지난 것을 지운다
+fn paste_dir_ready() -> Result<std::path::PathBuf, String> {
     let dir = crate::images::paste_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -754,10 +790,7 @@ fn save_paste_image(data: &str, ext: &str) -> Result<std::path::PathBuf, String>
             }
         }
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let path = dir.join(format!("paste-{}-{:03}.{ext}", now.as_secs(), now.subsec_millis()));
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    Ok(path)
+    Ok(dir)
 }
 
 /// `~` 를 홈 폴더로 풀고, 상대 경로는 기준 폴더마다 붙여 보아 처음 있는 경로와 폴더인지를 돌려준다.
@@ -824,6 +857,16 @@ mod tests {
         assert!(p.extension().is_some_and(|e| e == "png"));
         std::fs::remove_file(p).unwrap();
         assert!(super::save_paste_image("AAAA", "sh").is_err());
+    }
+
+    #[test]
+    fn save_paste_file_writes_file_with_safe_name() {
+        let p = super::save_paste_file("aGVsbG8=", "../../보고서/노트.txt").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello");
+        // 경로 글자는 버리고 파일 이름만 남긴다. 그림 추적이 세지 않게 `file-` 로 시작한다
+        assert!(p.file_name().unwrap().to_string_lossy().ends_with("-노트.txt"));
+        assert!(p.starts_with(crate::images::paste_dir()));
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]
