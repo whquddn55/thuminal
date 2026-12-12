@@ -601,6 +601,9 @@ export class AppModel {
     }
   }
 
+  /** 팀 리더의 마지막 완료 알림을 띄운 때 (ms). 팀원 idle 알림이 만드는 중복 턴을 거른다 */
+  private teamDoneAt = new Map<SessionId, number>();
+
   /** Dock 배지: 모든 호스트의 안 읽은 워크스페이스 수 (root 만) */
   private badge = -1;
   private updateBadge() {
@@ -705,8 +708,10 @@ export class AppModel {
         this.set((s) => ({ sessions: { ...s.sessions, [e.session.id]: e.session } }));
         // 다른 화면(폰 등)이 크기를 바꿨는지 컨트롤러가 알게 한다 (칸에 덮개를 띄우고, [세션 가져오기] 로만 되돌린다)
         this.controllers.get(e.session.id)?.noteSize(e.session.cols, e.session.rows);
-        const n = e.type === "session_updated" ? noticeFor(prev, e.session) : null;
-        if (n) this.notifySession(e.session.id, n);
+        const mates = e.type === "session_updated" ? teammatesOf(this.get().sessions, e.session.id) : [];
+        const n = e.type === "session_updated" ? noticeFor(prev, e.session, { teammates: mates, lastDoneAt: this.teamDoneAt.get(e.session.id), now: Date.now() }) : null;
+        // 실제로 띄운 완료 알림만 기억한다 (보고 있거나 알림이 꺼져 있으면 다음 턴에 다시 알린다)
+        if (n && this.notifySession(e.session.id, n) && n.kind === "done" && mates.length) this.teamDoneAt.set(e.session.id, Date.now());
         return;
       }
       case "session_exited":
@@ -723,6 +728,7 @@ export class AppModel {
         });
         void this.controllers.get(e.session)?.dispose();
         this.controllers.delete(e.session);
+        this.teamDoneAt.delete(e.session);
         chatRemoved(this.hostKey, e.session);
         return;
       }
@@ -770,6 +776,7 @@ export class AppModel {
   private async reload() {
     for (const c of this.controllers.values()) void c.dispose();
     this.controllers.clear();
+    this.teamDoneAt.clear();
     this.set((s) => ({ generation: s.generation + 1, sessions: {} }));
     const first = !this.loaded;
     this.loading = true;
@@ -1136,19 +1143,20 @@ export class AppModel {
     return shown && activeTab(at.layout)?.id === at.tab.id;
   }
 
-  private notifySession(session: SessionId, n: Notice) {
+  private notifySession(session: SessionId, n: Notice): boolean {
     const s = this.get();
     // 알림은 창 하나의 일이라 로컬 껍데기로 띄운다
     const notify = this.root.services.host.notify;
-    if (!notify || !allowed(s.notify, n.kind) || this.watching(session)) return;
+    if (!notify || !allowed(s.notify, n.kind) || this.watching(session)) return false;
     const at = paneOfSession(Object.values(s.layouts), session);
-    if (!at) return;
+    if (!at) return false;
     const id = this.root.noticeId(this.hostKey, session);
     const title = this.workspaceTitle(at.layout.workspace);
     void notify({ title, subtitle: n.subtitle, body: n.body, session: id, sound: s.notify.sound }).then(
       () => logNotice({ at: Date.now(), host: this.hostKey, session, kind: n.kind, title, subtitle: n.subtitle, body: n.body }),
       () => undefined,
     );
+    return true;
   }
 
   /** 시험 알림을 띄운다 (알림 목록 [시험 알림]). 운영체제 알림 권한 · 소리를 확인한다 */

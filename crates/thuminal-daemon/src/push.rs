@@ -21,9 +21,14 @@ use tracing::{info, warn};
 
 use crate::server::Server;
 use crate::session::now_ms;
+use crate::teams::leader_of;
 
 /// 이 컴퓨터 앞에서 입력한 지 이만큼 안 됐으면 폰에 보내지 않는다
 const DESK_QUIET_MS: u64 = 120_000;
+/// 막 뜬 팀원을 대기로 보는 시간. 이 안에 보고가 없으면 팀원이 아니거나 멈춘 것으로 본다
+const FRESH_TEAMMATE_MS: u64 = 120_000;
+/// 같은 팀 완료를 두 번 알리지 않는 시간 (데스크톱 `TEAM_DONE_COALESCE_MS` 와 같다)
+const TEAM_DONE_COALESCE_MS: u64 = 10_000;
 /// 빌드에 넣은 서비스 계정 키 (JSON)
 const BUILT_IN_KEY: Option<&str> = option_env!("THUMINAL_FCM_KEY");
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
@@ -279,8 +284,45 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-/// 세션 정보가 prev → next 로 바뀌었을 때 띄울 알림 (데스크톱 `noticeFor` 와 같은 규칙)
-pub fn notice_for(prev: Option<&SessionInfo>, next: &SessionInfo) -> Option<Notice> {
+/// 팀원이 아직 일을 끝내지 않았는지 (데스크톱 `teammatePending` 과 같다).
+/// 작업 중 · 권한 대기, 백그라운드 작업이 남은 idle, 막 떠서 아직 턴을 끝내지 않은 팀원은 대기다.
+/// 세션이 끝났거나, 사용자가 멈춘 팀원, 오류로 끝난 팀원은 아니다
+fn teammate_pending(s: &SessionInfo, now: u64) -> bool {
+    if matches!(s.state, SessionState::Exited { .. }) {
+        return false;
+    }
+    let fresh = now.saturating_sub(s.created_at) < FRESH_TEAMMATE_MS;
+    let Some(a) = &s.agent else {
+        return fresh;
+    };
+    match a.state {
+        AgentState::Working | AgentState::NeedsAttention => true,
+        AgentState::Idle => {
+            if a.background_tasks > 0 {
+                true
+            } else if a.interrupted {
+                false
+            } else {
+                a.turn_ended_at.is_none() && fresh
+            }
+        }
+        AgentState::Failed => false,
+    }
+}
+
+fn teammates_pending(teammates: &[SessionInfo], now: u64) -> bool {
+    teammates.iter().any(|s| teammate_pending(s, now))
+}
+
+/// 세션 정보가 prev → next 로 바뀌었을 때 띄울 알림 (데스크톱 `noticeFor` 와 같은 규칙).
+/// `teammates` 는 `next` 가 리더일 때 그 팀원들, `last_done_at` 은 이 세션의 마지막 완료 알림을 보낸 때다
+pub fn notice_for(
+    prev: Option<&SessionInfo>,
+    next: &SessionInfo,
+    teammates: &[SessionInfo],
+    last_done_at: Option<u64>,
+    now: u64,
+) -> Option<Notice> {
     if next.labels.contains_key("team.leader") {
         return None;
     }
@@ -324,6 +366,16 @@ pub fn notice_for(prev: Option<&SessionInfo>, next: &SessionInfo) -> Option<Noti
         }
         // 사용자가 멈춘 턴, 백그라운드 작업을 기다리며 끝낸 턴은 알리지 않는다
         if a.state == AgentState::Idle && !a.interrupted && a.background_tasks == 0 && ended {
+            if !teammates.is_empty() {
+                // 팀원이 아직 일하는 중이면 리더의 중간 턴이다
+                if teammates_pending(teammates, now) {
+                    return None;
+                }
+                // 같은 완료를 잇달아 알리지 않는다 (팀원 idle 알림이 만든 중복 턴)
+                if last_done_at.is_some_and(|t| now.saturating_sub(t) < TEAM_DONE_COALESCE_MS) {
+                    return None;
+                }
+            }
             return Some(Notice {
                 kind: "done",
                 subtitle: format!("{name}가 일을 마쳤어요"),
@@ -414,28 +466,33 @@ pub async fn watch(server: Arc<Server>) {
         .into_iter()
         .map(|s| (s.id, s))
         .collect();
+    // 이 리더 세션의 마지막 완료 알림을 보낸 때 (ms)
+    let mut team_done: HashMap<SessionId, u64> = HashMap::new();
     loop {
         let event = match events.recv().await {
             Ok(e) => e,
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
             Err(_) => return,
         };
-        let (session, notice) = match event {
+        let (session, notice, team_leader) = match event {
             Event::SessionCreated { session } => {
                 prev.insert(session.id, session);
                 continue;
             }
             Event::SessionUpdated { session } => {
-                let n = notice_for(prev.get(&session.id), &session);
+                let mates: Vec<SessionInfo> = prev.values().filter(|m| leader_of(m) == Some(session.id)).cloned().collect();
+                let n = notice_for(prev.get(&session.id), &session, &mates, team_done.get(&session.id).copied(), now_ms());
+                let leader = !mates.is_empty();
                 let id = session.id;
                 prev.insert(id, session);
                 match n {
-                    Some(n) => (id, n),
+                    Some(n) => (id, n, leader),
                     None => continue,
                 }
             }
             Event::SessionRemoved { session } => {
                 prev.remove(&session);
+                team_done.remove(&session);
                 continue;
             }
             Event::SessionNotification {
@@ -453,6 +510,7 @@ pub async fn watch(server: Arc<Server>) {
                     },
                     body: clip(&body, 180),
                 },
+                false,
             ),
             _ => continue,
         };
@@ -465,6 +523,10 @@ pub async fn watch(server: Arc<Server>) {
         let Some((ws, _)) = place_of(&server.layouts.get(None), session) else {
             continue;
         };
+        // 실제로 보낸 팀 완료만 기억한다 (폰이 없거나 컴퓨터 앞이면 다음 턴에 다시 알린다)
+        if team_leader && notice.kind == "done" {
+            team_done.insert(session, now_ms());
+        }
         let server = server.clone();
         let push = push.clone();
         tokio::spawn(async move {
@@ -486,38 +548,87 @@ mod tests {
     use thuminal_protocol::AgentInfo;
 
     fn session(agent: Option<AgentInfo>) -> SessionInfo {
+        session_at(agent, 0, &[], false)
+    }
+
+    fn session_at(agent: Option<AgentInfo>, created_at: u64, labels: &[(&str, &str)], exited: bool) -> SessionInfo {
+        let labels: serde_json::Map<String, serde_json::Value> =
+            labels.iter().map(|(k, v)| ((*k).into(), serde_json::Value::String((*v).into()))).collect();
         serde_json::from_value(serde_json::json!({
             "id": 1, "title": "t", "cwd": "/", "command": [], "cols": 80, "rows": 24, "pid": null,
-            "state": {"state": "running"}, "created_at": 0, "last_output_at": 0, "attached": 0,
-            "agent": agent,
+            "state": if exited { serde_json::json!({"state": "exited", "code": 0}) } else { serde_json::json!({"state": "running"}) },
+            "created_at": created_at, "last_output_at": 0, "attached": 0,
+            "agent": agent, "labels": labels,
         }))
         .unwrap()
     }
 
     fn agent(state: AgentState, ended: Option<u64>) -> AgentInfo {
+        agent_full(state, ended, 0, false)
+    }
+
+    fn agent_full(state: AgentState, ended: Option<u64>, background_tasks: u32, interrupted: bool) -> AgentInfo {
         serde_json::from_value(serde_json::json!({
             "kind": "claude", "session_id": null, "transcript": null, "state": state, "updated_at": 0,
             "turn_ended_at": ended, "last_assistant_message": "다 했어요",
+            "background_tasks": background_tasks, "interrupted": interrupted,
         }))
         .unwrap()
+    }
+
+    /// 팀이 아닌 세션의 알림 (팀원 없음)
+    fn notice(prev: Option<&SessionInfo>, next: &SessionInfo) -> Option<Notice> {
+        notice_for(prev, next, &[], None, 10_000)
     }
 
     #[test]
     fn notices() {
         let working = session(Some(agent(AgentState::Working, None)));
         let done = session(Some(agent(AgentState::Idle, Some(5))));
-        let n = notice_for(Some(&working), &done).unwrap();
+        let n = notice(Some(&working), &done).unwrap();
         assert_eq!((n.kind, n.body.as_str()), ("done", "다 했어요"));
         // 같은 턴 끝을 두 번 알리지 않는다
-        assert_eq!(notice_for(Some(&done), &done), None);
+        assert_eq!(notice(Some(&done), &done), None);
         let ask = session(Some(agent(AgentState::NeedsAttention, None)));
-        assert_eq!(notice_for(Some(&working), &ask).unwrap().kind, "attention");
-        assert_eq!(notice_for(Some(&ask), &ask), None);
+        assert_eq!(notice(Some(&working), &ask).unwrap().kind, "attention");
+        assert_eq!(notice(Some(&ask), &ask), None);
         // 막 뜬 에이전트(턴 끝 없음)는 알리지 않는다
-        assert_eq!(
-            notice_for(None, &session(Some(agent(AgentState::Idle, None)))),
-            None
-        );
+        assert_eq!(notice(None, &session(Some(agent(AgentState::Idle, None)))), None);
+    }
+
+    #[test]
+    fn team_leader_waits_for_teammates_and_skips_the_duplicate() {
+        let now = 1_000_000u64;
+        let leader_working = session(Some(agent(AgentState::Working, None)));
+        let leader_done = session(Some(agent(AgentState::Idle, Some(5))));
+        let mate = |state, ended, created_at, background_tasks| {
+            session_at(Some(agent_full(state, ended, background_tasks, false)), created_at, &[("team.leader", "1")], false)
+        };
+        // 팀원이 일하는 중이면 리더의 중간 턴은 알리지 않는다
+        let working = mate(AgentState::Working, None, now - 10_000, 0);
+        assert_eq!(notice_for(Some(&leader_working), &leader_done, &[working.clone()], None, now), None);
+        // 팀원이 끝났으면 알린다
+        let idle = mate(AgentState::Idle, Some(4), now - 10_000, 0);
+        let n = notice_for(Some(&leader_working), &leader_done, &[idle.clone()], None, now).unwrap();
+        assert_eq!((n.kind, n.body.as_str()), ("done", "다 했어요"));
+        // 같은 완료를 10초 안에 두 번 알리지 않는다
+        assert_eq!(notice_for(Some(&leader_working), &leader_done, &[idle.clone()], Some(now - 3_000), now), None);
+        assert!(notice_for(Some(&leader_working), &leader_done, &[idle], Some(now - 20_000), now).is_some());
+        // 막 뜬 팀원(턴 끝 없음)은 대기, 오래된 팀원이 턴 끝 없이 idle 이면 아니다
+        let fresh = mate(AgentState::Idle, None, now - 5_000, 0);
+        assert_eq!(notice_for(Some(&leader_working), &leader_done, &[fresh], None, now), None);
+        let stale = mate(AgentState::Idle, None, now - 300_000, 0);
+        assert!(notice_for(Some(&leader_working), &leader_done, &[stale], None, now).is_some());
+        // 백그라운드 작업이 남은 idle 은 대기
+        let background = mate(AgentState::Idle, Some(4), now - 10_000, 2);
+        assert_eq!(notice_for(Some(&leader_working), &leader_done, &[background], None, now), None);
+        // 끝난 팀원은 대기가 아니다
+        let gone = session_at(Some(agent(AgentState::Idle, Some(4))), now - 10_000, &[("team.leader", "1")], true);
+        assert!(notice_for(Some(&leader_working), &leader_done, &[gone], None, now).is_some());
+        // 리더가 묻는 것은 팀원이 일하는 중이어도 알린다
+        let ask = session(Some(agent(AgentState::NeedsAttention, None)));
+        let working = mate(AgentState::Working, None, now - 10_000, 0);
+        assert_eq!(notice_for(Some(&leader_working), &ask, &[working], None, now).unwrap().kind, "attention");
     }
 
     #[test]
