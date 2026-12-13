@@ -11,7 +11,6 @@
 //   claude 가 터미널 화면에만 띄우는 창(/resume, /config …)은 [원본] 에서 다룬다. 화면 글을 읽어 옮기지 않는다.
 
 import { ArrowDownIcon, ArrowUpIcon, CaretRightIcon, CheckIcon, FileIcon, ImageIcon, PaperclipIcon, StopIcon, TerminalWindowIcon, XIcon } from "@phosphor-icons/react";
-import { Dialog as DialogPrimitive } from "radix-ui";
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
@@ -835,7 +834,7 @@ function ChatImage({ host, session, id, alt = "붙인 그림" }: { host: HostApi
   );
 }
 
-/** 붙인 그림을 창 가득 크게 본다. 원본을 받는 동안은 작은 판을 늘려 보인다. Esc 나 그림 밖을 누르면 닫는다 */
+/** 붙인 그림을 창 가득 크게 본다 (확대 · 이동 · 두 손가락 핀치 · 줌 단추). 원본을 받는 동안은 작은 판을 늘려 보인다 */
 function ImagePopup({ host, session, id, thumb, title, onClose }: { host: HostApi; session: SessionId; id: string; thumb: string; title: string; onClose: () => void }) {
   const [full, setFull] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -850,23 +849,13 @@ function ImagePopup({ host, session, id, thumb, title, onClose }: { host: HostAp
     };
   }, [host, session, id]);
   return (
-    <DialogPrimitive.Root open onOpenChange={(o) => !o && onClose()}>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/80" />
-        <DialogPrimitive.Content aria-describedby={undefined} className="fixed inset-0 z-50 flex flex-col outline-none" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-          <div className="flex h-10 shrink-0 items-center px-4 text-xs text-white/80">
-            <DialogPrimitive.Title className="font-medium text-white">{title}</DialogPrimitive.Title>
-            {error && <span className="ml-3 text-white/60">원본을 읽지 못했어요: {error}</span>}
-            <DialogPrimitive.Close className="ml-auto flex size-7 items-center justify-center rounded-md hover:bg-white/15" title="닫기 (Esc)">
-              <XIcon className="size-4" />
-            </DialogPrimitive.Close>
-          </div>
-          <div className="flex min-h-0 flex-1 items-center justify-center px-8 pb-6" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-            <img src={full ?? thumb} alt={title} className={cn("max-h-full max-w-full object-contain shadow-2xl", !full && "min-h-[40%] blur-[1px]")} draggable={false} />
-          </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+    <PhotoLightbox
+      photo={{ title, src: full ?? thumb, blur: !full && !error, error }}
+      index={0}
+      count={1}
+      onIndex={() => undefined}
+      onClose={onClose}
+    />
   );
 }
 

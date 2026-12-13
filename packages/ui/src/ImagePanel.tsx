@@ -6,7 +6,7 @@
 // 팝업은 썸네일 바둑판(보이는 것만 받는다, 데몬이 줄여 보낸다), 누르면 원본을 크게 보는 라이트박스다.
 // 라이트박스는 Radix Dialog 라 브라우저 칸 위에 그대로 그려진다 (웹뷰가 메인 웹뷰 밑에 깔린다, browser-layer.tsx).
 
-import { CaretLeftIcon, CaretRightIcon, ImageIcon, XIcon } from "@phosphor-icons/react";
+import { CaretLeftIcon, CaretRightIcon, ImageIcon, MagnifyingGlassMinusIcon, MagnifyingGlassPlusIcon, XIcon } from "@phosphor-icons/react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -249,9 +249,9 @@ export function PhotoLightbox({
   }, [zoomBy]);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // 그림 밖(검은 바탕)을 누르면 닫는다
-    if (e.target === e.currentTarget) return onClose();
     if ((e.target as HTMLElement).closest("button")) return;
+    // 그림 밖(검은 바탕)을 한 손가락으로 누르면 닫는다. 두 번째 손가락이 바탕에 닿아도 닫지 않는다 (핀치)
+    if (e.target === e.currentTarget && pointers.current.size === 0) return onClose();
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
@@ -283,7 +283,7 @@ export function PhotoLightbox({
     if (next >= 0 && next < count) onIndex(next);
   };
   const navBtn = "absolute top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/70 disabled:invisible";
-  const ctl = "flex size-7 items-center justify-center rounded-md text-sm text-white/80 hover:bg-white/15 disabled:opacity-40";
+  const ctl = "flex size-9 items-center justify-center rounded-md text-sm text-white/80 hover:bg-white/15 disabled:opacity-40 sm:size-7";
 
   return (
     <DialogPrimitive.Root open onOpenChange={(o) => !o && onClose()}>
@@ -303,24 +303,24 @@ export function PhotoLightbox({
           // 그림 밖(검은 바탕)을 누르면 닫는다
           onPointerDown={(e) => e.target === e.currentTarget && onClose()}
         >
-          <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs text-white/80 sm:gap-3 sm:px-4">
+          <div className="flex h-12 shrink-0 items-center gap-2 px-3 text-xs text-white/80 sm:h-10 sm:gap-3 sm:px-4">
             <DialogPrimitive.Title className="min-w-0 truncate font-medium text-white">{photo.title}</DialogPrimitive.Title>
             <span className="shrink-0">
               {index + 1} / {count}
             </span>
             {photo.meta && <span className="hidden min-w-0 truncate text-white/60 sm:inline">{photo.meta}</span>}
             <div className="ml-auto flex shrink-0 items-center gap-0.5">
-              <button className={ctl} title="축소 (−)" disabled={zoom <= ZOOM_MIN} onClick={() => zoomBy(1 / ZOOM_STEP)}>
-                −
+              <button className={ctl} aria-label="축소" title="축소 (−)" disabled={zoom <= ZOOM_MIN} onClick={() => zoomBy(1 / ZOOM_STEP)}>
+                <MagnifyingGlassMinusIcon className="size-4" />
               </button>
-              <span className="w-11 text-center text-[11px] tabular-nums text-white/70">{Math.round(zoom * 100)}%</span>
-              <button className={ctl} title="확대 (+)" disabled={zoom >= ZOOM_MAX} onClick={() => zoomBy(ZOOM_STEP)}>
-                +
+              <span className="w-10 text-center text-[11px] tabular-nums text-white/70">{Math.round(zoom * 100)}%</span>
+              <button className={ctl} aria-label="확대" title="확대 (+)" disabled={zoom >= ZOOM_MAX} onClick={() => zoomBy(ZOOM_STEP)}>
+                <MagnifyingGlassPlusIcon className="size-4" />
               </button>
               <button className={cn(ctl, "w-auto px-2 text-[11px]")} title="맞춤 (0)" disabled={zoom === ZOOM_MIN && offset.x === 0 && offset.y === 0} onClick={reset}>
                 맞춤
               </button>
-              <DialogPrimitive.Close className="ml-1 flex size-7 items-center justify-center rounded-md hover:bg-white/15" title="닫기 (Esc)">
+              <DialogPrimitive.Close className="ml-1 flex size-9 items-center justify-center rounded-md hover:bg-white/15 sm:size-7" title="닫기 (Esc)">
                 <XIcon className="size-4" />
               </DialogPrimitive.Close>
             </div>
@@ -335,8 +335,6 @@ export function PhotoLightbox({
           >
             {photo.loading ? (
               <span className="text-sm text-white/60">불러오는 중…</span>
-            ) : photo.error ? (
-              <span className="text-sm text-white/80">그림을 읽지 못했어요: {photo.error}</span>
             ) : photo.src ? (
               <img
                 src={photo.src}
@@ -346,7 +344,14 @@ export function PhotoLightbox({
                 onDoubleClick={() => (zoom > ZOOM_MIN ? reset() : setZoom(2))}
                 draggable={false}
               />
+            ) : photo.error ? (
+              <span className="text-sm text-white/80">그림을 읽지 못했어요: {photo.error}</span>
             ) : null}
+            {photo.error && photo.src && (
+              <span className="pointer-events-none absolute top-2 left-1/2 z-10 -translate-x-1/2 rounded bg-black/60 px-2 py-1 text-xs text-white/80">
+                원본을 읽지 못했어요
+              </span>
+            )}
             <button className={cn(navBtn, "left-1 sm:left-3")} title="앞 그림 (←)" disabled={index === 0} onClick={() => go(-1)}>
               <CaretLeftIcon className="size-5" />
             </button>
@@ -403,7 +408,7 @@ function Lightbox({
   const src = full?.id === img.id ? full.url : thumb?.id === img.id ? thumb.url : null;
   return (
     <PhotoLightbox
-      photo={{ title: `붙인 그림 #${img.n}`, meta: describe(img).split(" · ").slice(1).join(" · "), src, blur: src !== full?.url, loading: !src && !error, error }}
+      photo={{ title: `붙인 그림 #${img.n}`, meta: describe(img).split(" · ").slice(1).join(" · "), src, blur: src !== full?.url && !error, loading: !src && !error, error }}
       index={index}
       count={images.length}
       onIndex={onIndex}
