@@ -30,7 +30,7 @@ import { activeTab, dropRect, panesOf } from "./layout";
 import { cn } from "./lib/utils";
 import { keyLabel } from "./platform";
 import { NewTabMenu } from "./NewTabMenu";
-import { FLOATING_WORKSPACE, teamView, useApp, useModel } from "./store";
+import { FLOATING_WORKSPACE, teamView, teammatesOf, useApp, useModel } from "./store";
 import { rendererOptions } from "./terminal-font";
 import { agentStatus, StatusIndicator, statusOf } from "./Sidebar";
 import { GalleryButton } from "./ImagePanel";
@@ -101,7 +101,9 @@ function paneTitle(p: Pane, sessions: Record<number, SessionInfo>, pages: Record
 /** 탭에서 가장 급한 에이전트 상태 (에이전트가 없으면 null) */
 function tabAgent(tab: Tab, sessions: Record<number, SessionInfo>) {
   const list = panesOf(tab.root).flatMap((p) => (p.type === "terminal" && sessions[p.session]?.agent ? [sessions[p.session]] : []));
-  return list.length ? statusOf(list) : null;
+  // 팀원이 일하는 중이면 리더 탭도 그렇게 보인다 (팀원은 칸이 없어 탭 목록에 안 나온다)
+  const mates = list.flatMap((s) => teammatesOf(sessions, s.id));
+  return list.length ? statusOf([...list, ...mates]) : null;
 }
 
 /** 탭 줄. windowDrag 면 빈 곳을 끌어 앱 창을 옮긴다 (메인 제목 줄) */

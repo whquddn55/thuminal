@@ -79,7 +79,7 @@ import { IS_MAC, keyLabel, primaryMod } from "./platform";
 import { RepoMark } from "./repo-icon";
 import { SessionPorts, WorktreePorts } from "./ports-ui";
 import { ResourceButton } from "./ResourceManager";
-import { type AppModel, type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, useApp, useModel, worktreeTitle } from "./store";
+import { type AppModel, type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
 import { arrangeWorktrees, canGroup, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
 
@@ -132,6 +132,12 @@ export function statusOf(sessions: SessionInfo[]): Status {
   if (sessions.some((s) => s.state.state === "running")) return "active";
   if (sessions.length) return "failed";
   return "inactive";
+}
+
+/** 칸에 보이는 세션에 그 세션들의 팀원을 더한다 (팀원은 칸이 없어 목록에 안 나오므로 상태 계산에만 쓴다) */
+function withTeams(sessions: SessionInfo[], all: Record<number, SessionInfo>): SessionInfo[] {
+  const mates = sessions.flatMap((s) => teammatesOf(all, s.id));
+  return mates.length ? [...sessions, ...mates] : sessions;
 }
 
 const STATUS_LABEL: Record<Status, string> = {
@@ -727,7 +733,7 @@ function WorktreeBranch({ w, kids, collapsed, onToggle }: { w: WorktreeInfo; kid
 /** 부모 카드 밑 "⑂ 3개 하위 · 상태별 개수 ▾" 단추. 접어도 하위 워크트리의 에이전트 상태가 보인다 */
 function LineageToggle({ paths, count, open, onToggle }: { paths: string[]; count: number; open: boolean; onToggle: () => void }) {
   const statuses = useApp(
-    useShallow((s: AppState) => paths.map((p) => statusOf(sessionsOf(s.layouts[p]).flatMap((id) => (s.sessions[id] ? [s.sessions[id]] : []))))),
+    useShallow((s: AppState) => paths.map((p) => statusOf(withTeams(sessionsOf(s.layouts[p]).flatMap((id) => (s.sessions[id] ? [s.sessions[id]] : [])), s.sessions)))),
   );
   const counts = lineageCounts(statuses);
   return (
@@ -902,8 +908,9 @@ function WorkspaceCard({
   const active = useApp((s) => s.active === ws && s.activeHost === model.hostKey);
   const unread = useApp((s) => model.unread(ws, s));
   const sessions = useWorkspaceSessions(ws);
+  const all = useApp((s) => s.sessions);
   const dropHere = useDrag((d) => d.target?.kind === "workspace" && d.target.workspace === ws);
-  const status = statusOf(sessions);
+  const status = statusOf(withTeams(sessions, all));
   const agents = sessions.filter((s) => s.agent);
   const card = useRef<HTMLDivElement>(null);
   // 고른 워크트리가 목록 밖에 있으면 (알림 누르기 · ⌘1~9 로 옮겨 갔다) 보이는 데까지 스크롤한다
@@ -1002,7 +1009,7 @@ function WorkspaceCard({
           {agents.length > 0 && (
             <div className="-ml-2 flex w-[calc(100%+0.5rem)] flex-col gap-0.5">
               {agents.map((s) => (
-                <AgentRow key={s.id} s={s} now={now} />
+                <AgentRow key={s.id} s={s} now={now} mates={teammatesOf(all, s.id)} />
               ))}
             </div>
           )}
@@ -1016,12 +1023,27 @@ function WorkspaceCard({
  * 에이전트 한 줄: 상태, 에이전트, 작업 이름 - 지금 도구 또는 마지막 답, 모델, 지난 시간.
  * 작업 이름은 터미널 제목(claude 가 정한 주제)이고, 제목이 기본값("Claude Code")뿐이면 마지막 프롬프트를 쓴다
  */
-function AgentRow({ s, now }: { s: SessionInfo; now: number }) {
+function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?: SessionInfo[] }) {
   const model = useModel();
   const agent = s.agent!;
   const lead = agentLabel(s) || agent.kind;
+  // 팀원이 일하거나 묻고 있으면 리더 줄도 그렇게 보인다 (리더는 팀원을 기다리며 idle 인 때가 많다)
+  const status = mates.length ? statusOf([s, ...mates]) : agentStatus(agent);
+  const mate = mates.find((m) => m.agent && (m.agent.state === "working" || m.agent.state === "needs_attention"));
+  const mateName = mate ? mate.labels["team.name"] || agentLabel(mate) || `팀원 ${mate.id}` : null;
   const bg = agent.state === "idle" && !agent.interrupted ? (agent.background_tasks ?? 0) : 0;
-  const trail = agent.state === "working" ? agent.tool_name : bg ? `백그라운드 작업 ${bg}개` : agent.state === "idle" ? agent.last_assistant_message : null;
+  const trail =
+    agent.state === "working"
+      ? agent.tool_name
+      : mate?.agent?.state === "working"
+        ? `${mateName} 작업 중${mate.agent.tool_name ? ` · ${mate.agent.tool_name}` : ""}`
+        : mate?.agent?.state === "needs_attention"
+          ? `${mateName} 확인 기다리는 중`
+          : bg
+            ? `백그라운드 작업 ${bg}개`
+            : agent.state === "idle"
+              ? agent.last_assistant_message
+              : null;
   const when = agent.turn_ended_at ?? agent.updated_at;
   return (
     <div
@@ -1036,7 +1058,7 @@ function AgentRow({ s, now }: { s: SessionInfo; now: number }) {
       }}
     >
       <SessionPorts sessions={[s.id]}>
-        <StatusIndicator status={agentStatus(agent)} className="size-2.5" />
+        <StatusIndicator status={status} className="size-2.5" />
         <AgentIcon kind={agent.kind} className="size-[13px]" />
       </SessionPorts>
       <span className="min-w-0 flex-1 truncate">
@@ -1102,7 +1124,7 @@ function WorktreeGroupSection({
   const folded = collapsed.has(key);
   const color = groupColorVar(group.color);
   const statuses = useApp(
-    useShallow((s: AppState) => members.map((m) => statusOf(sessionsOf(s.layouts[m.path]).flatMap((id) => (s.sessions[id] ? [s.sessions[id]] : []))))),
+    useShallow((s: AppState) => members.map((m) => statusOf(withTeams(sessionsOf(s.layouts[m.path]).flatMap((id) => (s.sessions[id] ? [s.sessions[id]] : [])), s.sessions)))),
   );
   const counts = folded ? lineageCounts(statuses) : [];
   return (

@@ -45,7 +45,7 @@ import { arrangeWorktrees, groupColorVar } from "./worktree-groups";
 import { cn } from "./lib/utils";
 import type { Services } from "./services";
 import { agentStatus, type Status, StatusIndicator, statusOf } from "./Sidebar";
-import { AppModel, type AppState, FLOATING_WORKSPACE, ModelContext, OTHER_WORKSPACE, TEAM_LEADER_LABEL, TEAM_NAME_LABEL, useApp, useModel, worktreeTitle } from "./store";
+import { AppModel, type AppState, FLOATING_WORKSPACE, ModelContext, OTHER_WORKSPACE, TEAM_LEADER_LABEL, TEAM_NAME_LABEL, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { SizeTakenOverlay, useSizeTaken } from "./size-overlay";
 import { rendererOptions } from "./terminal-font";
 import { Header } from "./mobile-parts";
@@ -277,7 +277,10 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
   // 에이전트가 든 터미널: 급한 것부터
   const agents = Object.values(sessions)
     .filter((s) => s.agent && !s.labels[TEAM_LEADER_LABEL])
-    .map((s) => ({ s, status: agentStatus(s.agent!), ws: model.workspaceOf(s.id) }))
+    .map((s) => {
+      const mates = teammatesOf(sessions, s.id);
+      return { s, mates, status: mates.length ? statusOf([s, ...mates]) : agentStatus(s.agent!), ws: model.workspaceOf(s.id) };
+    })
     .filter((x) => x.ws !== null)
     .sort((a, b) => RANK.indexOf(a.status) - RANK.indexOf(b.status) || (b.s.agent?.updated_at ?? 0) - (a.s.agent?.updated_at ?? 0));
 
@@ -291,8 +294,9 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
         {agents.length > 0 && (
           <Section title="에이전트">
             <p className="px-4 pb-0.5 text-[11px] text-muted-foreground">응답이 필요한 것부터, 같은 상태면 최근에 바뀐 순서로 보여 드려요.</p>
-            {agents.map(({ s, status, ws }) => {
+            {agents.map(({ s, mates, status, ws }) => {
               const place = placeBadges(ws!, worktrees, repos);
+              const busy = mates.find((m) => m.agent && (m.agent.state === "working" || m.agent.state === "needs_attention"));
               return (
                 <Row key={s.id} onClick={() => go({ kind: "term", ws: ws!, session: s.id })}>
                   <StatusIndicator status={status} />
@@ -310,7 +314,11 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
                       </span>
                     </div>
                     <div className="truncate text-[11px] text-muted-foreground">
-                      {status === "background" ? `백그라운드 작업 ${s.agent?.background_tasks}개` : s.agent?.last_assistant_message || s.agent?.prompt || ""}
+                      {status === "background"
+                        ? `백그라운드 작업 ${s.agent?.background_tasks}개`
+                        : busy
+                          ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중`
+                          : s.agent?.last_assistant_message || s.agent?.prompt || ""}
                     </div>
                   </div>
                 </Row>
@@ -533,15 +541,20 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
         {ids.map((id) => {
           const s = sessions[id];
           const mates = Object.values(sessions).filter((m) => m.labels[TEAM_LEADER_LABEL] === String(id));
+          const busy = mates.find((m) => m.agent && (m.agent.state === "working" || m.agent.state === "needs_attention"));
           return (
             <div key={id}>
               <Row onClick={() => go({ kind: "term", ws, session: id })}>
-                {s?.agent ? <StatusIndicator status={agentStatus(s.agent)} /> : <TerminalWindowIcon className="size-4 text-muted-foreground" />}
+                {s?.agent ? <StatusIndicator status={mates.length ? statusOf([s, ...mates]) : agentStatus(s.agent)} /> : <TerminalWindowIcon className="size-4 text-muted-foreground" />}
                 {s?.agent && <AgentIcon kind={s.agent.kind} />}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[14px]">{sessionLabel(s)}</div>
                   <div className="truncate text-[11px] text-muted-foreground">
-                    {s?.state.state === "exited" ? "끝남" : s?.agent?.last_assistant_message || s?.agent?.prompt || s?.cwd || ""}
+                    {s?.state.state === "exited"
+                      ? "끝남"
+                      : busy
+                        ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중`
+                        : s?.agent?.last_assistant_message || s?.agent?.prompt || s?.cwd || ""}
                   </div>
                 </div>
                 <CaretRightIcon className="size-4 text-muted-foreground" />

@@ -18,11 +18,10 @@ import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import rehypeSlug from "rehype-slug";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 
 import { useFilesSupported } from "./file-features";
 import { anchorCandidates, resolveImage, resolveLink } from "./markdown-links";
+import { remarkPlugins } from "./markdown-options";
 import { primaryMod } from "./platform";
 
 /** GitHub 거르기 규칙에 몇 가지를 더 허용한다 */
@@ -97,7 +96,7 @@ function MarkdownPreview({ host, worktree, file, text, scroller, openFile, openU
   return (
     <div ref={root} className="markdown-preview">
       <Markdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={remarkPlugins}
         // 거르기가 id 앞에 user-content- 를 한 번 붙이도록 remark-rehype 는 붙이지 않는다
         remarkRehypeOptions={{ clobberPrefix: "", footnoteLabel: "각주", footnoteBackLabel: "본문으로" }}
         rehypePlugins={[rehypeRaw, [rehypeSanitize, schema], rehypeSlug, [rehypeKatex, { throwOnError: false, strict: false }], [rehypeHighlight, { plainText: ["mermaid", "math"] }]]}

@@ -49,7 +49,7 @@ import type { Services } from "./services";
 import type { LinkTarget } from "./links";
 import { logNotice, markNoticesRead } from "./notice-log";
 import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatReconnected, chatRemoved, chatSupported, chatViewStore, setAgentView } from "./chat/chat-state";
-import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySettings, saveNotifySettings } from "./notifications";
+import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySettings, saveNotifySettings, teammatePending } from "./notifications";
 import { TerminalController } from "./terminal-controller";
 import type { ResolvedLink } from "./terminal-link-hover";
 import {
@@ -1003,7 +1003,11 @@ export class AppModel {
       const x = s.sessions[id];
       if (!x) continue;
       const a = x.agent;
-      for (const t of [x.bell_at ?? 0, a?.interrupted ? 0 : (a?.turn_ended_at ?? 0), a?.state === "needs_attention" ? a.updated_at : 0]) if (t > seen && t > at) at = t;
+      // 팀 리더가 팀원을 기다리는 동안의 중간 턴은 안 읽음으로 만들지 않는다 (알림 규칙과 같다)
+      const mates = teammatesOf(s.sessions, id);
+      const teamBusy = mates.length > 0 && mates.some((m) => teammatePending(m));
+      const ended = a?.interrupted || teamBusy ? 0 : (a?.turn_ended_at ?? 0);
+      for (const t of [x.bell_at ?? 0, ended, a?.state === "needs_attention" ? a.updated_at : 0]) if (t > seen && t > at) at = t;
     }
     return at;
   }
