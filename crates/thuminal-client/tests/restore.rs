@@ -64,6 +64,7 @@ async fn restores_sessions_after_signal_stop_but_not_after_user_stop() {
         c.request(Request::ReportAgent {
             session: s.id,
             kind: "claude".into(),
+            profile: None,
             event: "SessionStart".into(),
             agent_session_id: Some("abc-123".into()),
             transcript: None,

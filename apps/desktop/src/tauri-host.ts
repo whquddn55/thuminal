@@ -19,6 +19,8 @@ import type {
   ChatDraftWire,
   ClaudeCommand,
   ClaudeModel,
+  ClaudeProfile,
+  ClaudeProfileModel,
   AgentImage,
   FontFaceInfo,
   AppUpdate,
@@ -454,6 +456,10 @@ export class TauriHostApi implements HostApi {
 
   setAgentSettings(settings: AgentSettings): Promise<AgentSettingsState> {
     return this.req({ type: "set_agent_settings", settings }, agentSettingsState);
+  }
+
+  claudeProfileModels(profile: ClaudeProfile): Promise<ClaudeProfileModel[]> {
+    return this.req({ type: "claude_profile_models", profile }, (r) => ((r.models as ClaudeProfileModel[] | undefined) ?? []));
   }
 
   openPath(path: string): Promise<void> {

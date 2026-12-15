@@ -119,6 +119,9 @@ pub enum AgentState {
 pub struct AgentInfo {
     /// 에이전트 종류 (예: claude)
     pub kind: String,
+    /// claude 프로파일 이름. 기본 claude 이면 None
+    #[serde(default)]
+    pub profile: Option<String>,
     /// 에이전트 자기 세션 id. 재부팅 뒤 `claude --resume <id>` 에 쓴다
     pub session_id: Option<String>,
     pub transcript: Option<String>,
@@ -639,6 +642,9 @@ pub enum Request {
     ReportAgent {
         session: SessionId,
         kind: String,
+        /// claude 프로파일 이름 (`THUMINAL_AGENT_PROFILE`). 기본 claude 이면 비운다
+        #[serde(default)]
+        profile: Option<String>,
         event: String,
         #[serde(default)]
         agent_session_id: Option<String>,
@@ -871,6 +877,9 @@ pub enum Request {
     /// 세션 에이전트의 폴더에서 claude 의 `/` 목록에 뜨는 스킬 · 사용자 명령 (minor 13. claude 내장 명령은 뺀다).
     /// claude 를 한 번 실행해 묻고 폴더마다 2분 기억한다. 못 얻으면 빈 목록
     ClaudeCommands { session: SessionId },
+    /// 프로파일의 공급자 모델 목록 API(OpenAI/Anthropic `/v1/models`)를 불러 정규화한다 (minor 19).
+    /// `models_url` 이 있으면 그 주소, 없으면 `base_url` 에서 `/v1/models` 등을 추측한다
+    ClaudeProfileModels { profile: ClaudeProfile },
     /// 대화 보기 입력창에 쓰다 만 글 (minor 14). 없으면 빈 글
     GetChatDraft { session: SessionId },
     /// 쓰다 만 글을 바꾼다 (minor 14). 들고 있는 것보다 `updated_at` 이 옛것이면 받지 않고 들고 있는 것을 돌려준다.
@@ -972,6 +981,8 @@ pub enum Response {
     AgentImages { images: Vec<AgentImage> },
     AgentChat { chat: AgentChat },
     ClaudeModels { models: Vec<ClaudeModel> },
+    /// 프로파일 공급자에서 받은 모델 목록 (chat 모델만, 차례는 공급자 응답 순)
+    ClaudeProfileModels { models: Vec<ClaudeProfileModel> },
     AgentSessions { sessions: Vec<AgentSession> },
     ClaudeCommands { commands: Vec<ClaudeCommand> },
     ChatDraft { draft: ChatDraft },
@@ -1257,6 +1268,64 @@ pub struct ListenPort {
 pub struct AgentSettings {
     #[serde(default)]
     pub claude: ClaudeSettings,
+    /// 별칭 명령으로 고르는 claude 프로파일들. 설정 폴더는 격리하지 않고 `~/.claude` 를 같이 쓴다
+    #[serde(default)]
+    pub profiles: Vec<ClaudeProfile>,
+}
+
+/// claude 프로파일 하나. 실행기가 공통 claude 플래그는 그대로 두고 이 프로파일의 env · args · command 만 얹는다.
+/// 기본 프로파일은 목록에 두지 않는다 (`claude`, `claude --resume` 그대로)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ClaudeProfile {
+    /// 프로파일을 가리키는 내부 이름. 실행기 파일 이름(`shell/profiles/<name>`)에 쓴다
+    pub name: String,
+    /// 새 탭 메뉴 · 설정에 보일 이름. 비면 name
+    pub label: String,
+    /// 셸에 정의하는 별칭 명령 (예: `qlaude`). 다른 명령처럼 칠 수 있는 이름이며 비면 이 프로파일은 쓸 수 없다
+    pub alias: String,
+    /// claude 대신 실행할 명령 (예: `qlaude`, `glaude`). 비면 `claude`
+    pub command: String,
+    /// `ANTHROPIC_BASE_URL`
+    pub base_url: String,
+    /// 기본 모델. 정하면 `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_*_MODEL` 을 채운다 (env 가 덮는다)
+    pub model: String,
+    /// `ANTHROPIC_AUTH_TOKEN` 으로 넣을 값. 비면 `auth_token_file` 에서 읽는다
+    pub auth_token: String,
+    /// `ANTHROPIC_AUTH_TOKEN` 을 읽을 파일. 읽으면 `ANTHROPIC_API_KEY` 를 지운다
+    pub auth_token_file: String,
+    /// 이 프로파일의 상태줄 명령. 비면 사용자 `settings.json` 의 `statusLine.command`
+    pub statusline: String,
+    /// 모델 목록을 받을 주소. 비면 `base_url` 에서 추측한다 (`.../anthropic` → `/v1/models` 등)
+    pub models_url: String,
+    /// 공급자에서 불러온 모델 목록. 있으면 `modelPicker.replaceBuiltInOptions` 로 기본 4종 대신 이 목록만 `/model` 에 띄운다
+    pub models: Vec<ClaudeProfileModel>,
+    /// 추가 환경 변수 (KEY → VALUE). 모델 env 뒤에 덮어쓴다
+    pub env: BTreeMap<String, String>,
+    /// claude 에 넘길 추가 인자 (예: `--mcp-config`, …)
+    pub args: Vec<String>,
+}
+
+/// 프로파일이 공급자에서 불러온 모델 하나 (`/model` 목록 줄)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ClaudeProfileModel {
+    /// 공급자에 보내는 모델 id
+    pub id: String,
+    /// 화면에 보일 이름. 비면 id
+    pub name: String,
+    /// 짧은 설명
+    pub description: String,
+}
+
+/// 프로파일 내부 이름으로 쓸 수 있는지. 파일 이름이 되므로 글자를 좁힌다
+pub fn valid_profile_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 프로파일 별칭 명령으로 쓸 수 있는지. 셸 함수 이름이 되므로 숫자로 시작할 수 없고 `claude` · `agy` 는 가로채지 않는다
+pub fn valid_profile_alias(s: &str) -> bool {
+    valid_profile_name(s) && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && s != "claude" && s != "agy"
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

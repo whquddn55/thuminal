@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use thuminal_protocol::{AgentSettings, PluginSkill};
+use thuminal_protocol::{AgentSettings, ClaudeProfile, PluginSkill, valid_profile_alias, valid_profile_name};
 use tracing::{info, warn};
 
 #[derive(Debug, Default)]
@@ -59,15 +59,25 @@ if [[ -o interactive ]]; then
   _thuminal_init() {
     precmd_functions=(${precmd_functions:#_thuminal_init})
     unfunction _thuminal_init
-    if [[ -n "${THUMINAL_CLAUDE_LAUNCH-}" && -x "$THUMINAL_CLAUDE_LAUNCH" ]]; then
+    if [[ -n "${THUMINAL_CLAUDE_FUNCTIONS-}" && -r "$THUMINAL_CLAUDE_FUNCTIONS" ]]; then
+      source "$THUMINAL_CLAUDE_FUNCTIONS"
+    elif [[ -n "${THUMINAL_CLAUDE_LAUNCH-}" && -x "$THUMINAL_CLAUDE_LAUNCH" ]]; then
       function claude { "$THUMINAL_CLAUDE_LAUNCH" "$@" }
     fi
     if [[ -n "${THUMINAL_AGY_LAUNCH-}" && -x "$THUMINAL_AGY_LAUNCH" ]]; then
       function agy { "$THUMINAL_AGY_LAUNCH" "$@" }
     fi
   }
+  # 사용자 precmd 가 claude 를 다시 정의해도 매 명령 직전에 thuminal 함수를 다시 세운다 (프로파일 별칭도 그때 반영된다)
+  _thuminal_preexec() {
+    if [[ -n "${THUMINAL_CLAUDE_FUNCTIONS-}" && -r "$THUMINAL_CLAUDE_FUNCTIONS" ]]; then
+      source "$THUMINAL_CLAUDE_FUNCTIONS"
+    fi
+  }
   typeset -ga precmd_functions
+  typeset -ga preexec_functions
   precmd_functions+=(_thuminal_init)
+  preexec_functions+=(_thuminal_preexec)
 fi
 "#;
 
@@ -86,8 +96,10 @@ if [ -z "${_THUMINAL_BASHRC_DONE-}" ] && [ -f "$HOME/.bashrc" ]; then
     *) . "$HOME/.bashrc" ;;
   esac
 fi
-# `claude() {` 로 쓰면 사용자가 둔 claude 별칭이 펼쳐져 문법 오류가 난다. function 키워드로 정의한다
-if [ -n "${THUMINAL_CLAUDE_LAUNCH-}" ] && [ -x "$THUMINAL_CLAUDE_LAUNCH" ]; then
+# `claude() {` 로 쓰면 사용자가 둔 claude 별칭이 펼쳐져 문법 오류가 난다. 데몬이 쓴 함수 파일을 읽는다
+if [ -n "${THUMINAL_CLAUDE_FUNCTIONS-}" ] && [ -r "$THUMINAL_CLAUDE_FUNCTIONS" ]; then
+  . "$THUMINAL_CLAUDE_FUNCTIONS"
+elif [ -n "${THUMINAL_CLAUDE_LAUNCH-}" ] && [ -x "$THUMINAL_CLAUDE_LAUNCH" ]; then
   function claude { "$THUMINAL_CLAUDE_LAUNCH" "$@"; }
 fi
 if [ -n "${THUMINAL_AGY_LAUNCH-}" ] && [ -x "$THUMINAL_AGY_LAUNCH" ]; then
@@ -97,7 +109,9 @@ fi
 
 const PWSH_PROFILE: &str = r#"# thuminal 셸 통합 (데몬이 만든 파일이다. 고치지 않는다)
 # 사용자 $PROFILE 을 읽은 뒤 thuminal 이 이 파일을 읽어 기능을 더한다.
-if ($env:THUMINAL_CLAUDE_LAUNCH -and (Test-Path -LiteralPath $env:THUMINAL_CLAUDE_LAUNCH)) {
+if ($env:THUMINAL_CLAUDE_FUNCTIONS -and (Test-Path -LiteralPath $env:THUMINAL_CLAUDE_FUNCTIONS)) {
+  . $env:THUMINAL_CLAUDE_FUNCTIONS
+} elseif ($env:THUMINAL_CLAUDE_LAUNCH -and (Test-Path -LiteralPath $env:THUMINAL_CLAUDE_LAUNCH)) {
   function global:claude { & $env:THUMINAL_CLAUDE_LAUNCH @args }
 }
 # 프롬프트마다 작업 폴더를 OSC 7 로 알린다 (데몬이 세션 폴더 · 워크트리를 안다). 사용자 프롬프트(oh-my-posh 등)는 감싸서 그대로 쓴다
@@ -160,6 +174,22 @@ fn program_name(program: &str) -> &str {
     base.strip_suffix(".exe").or_else(|| base.strip_suffix(".cmd")).unwrap_or(base)
 }
 
+/// 환경 변수 이름으로 쓸 수 있는지
+fn valid_env_key(k: &str) -> bool {
+    let mut chars = k.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `~/` 로 시작하는 경로를 홈 폴더로 편다
+fn expand_home(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix("~/") {
+        if let Some(home) = thuminal_protocol::paths::user_home() {
+            return home.join(rest).to_string_lossy().into_owned();
+        }
+    }
+    s.to_string()
+}
+
 /// Windows 에서 띄울 PowerShell. `pwsh.exe`(PowerShell 7)가 PATH 에 있으면 그것, 없으면 Windows 에 들어 있는 `powershell.exe`
 #[cfg(windows)]
 pub(crate) fn powershell() -> String {
@@ -196,13 +226,59 @@ impl ShellIntegration {
         info!(event = "agent_settings_set", ?settings);
     }
 
-    /// claude 실행기. 설정을 바꾸면 다시 쓴다
+    /// claude 실행기 (유닉스). 프로파일이 있으면 프로파일 env · args · command 를 얹는다
     #[cfg(unix)]
-    fn launcher(&self) -> String {
+    fn launcher_for(&self, profile: Option<&ClaudeProfile>) -> String {
         let s = self.settings.lock().unwrap();
         let mut out = String::from(
             "#!/bin/sh\n# thuminal 이 에이전트 설정(agent-settings.json)으로 만든 claude 실행기 (데몬이 만든 파일이다. 고치지 않는다)\n",
         );
+        if let Some(p) = profile {
+            if valid_profile_name(&p.name) {
+                out.push_str(&format!("export THUMINAL_AGENT_PROFILE={}\n", sh_quote(&p.name)));
+            }
+            let statusline = p.statusline.trim();
+            if statusline.is_empty() {
+                out.push_str("unset THUMINAL_STATUSLINE_COMMAND\n");
+            } else {
+                out.push_str(&format!("export THUMINAL_STATUSLINE_COMMAND={}\n", sh_quote(statusline)));
+            }
+            if !p.base_url.trim().is_empty() {
+                out.push_str(&format!("export ANTHROPIC_BASE_URL={}\n", sh_quote(p.base_url.trim())));
+            }
+            let model = effective_model(p);
+            if !model.is_empty() {
+                for key in [
+                    "ANTHROPIC_MODEL",
+                    "ANTHROPIC_SMALL_FAST_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "CLAUDE_CODE_SUBAGENT_MODEL",
+                ] {
+                    out.push_str(&format!("export {key}={}\n", sh_quote(model)));
+                }
+            }
+            for (k, v) in &p.env {
+                if valid_env_key(k) {
+                    out.push_str(&format!("export {k}={}\n", sh_quote(v)));
+                }
+            }
+            let token = p.auth_token.trim();
+            if !token.is_empty() {
+                out.push_str(&format!("export ANTHROPIC_AUTH_TOKEN={}\nunset ANTHROPIC_API_KEY\n", sh_quote(token)));
+            } else {
+                let token_file = expand_home(p.auth_token_file.trim());
+                if !token_file.is_empty() {
+                    out.push_str(&format!(
+                        "if [ -r {path} ]; then\n  ANTHROPIC_AUTH_TOKEN=$(cat {path})\n  export ANTHROPIC_AUTH_TOKEN\n  unset ANTHROPIC_API_KEY\nfi\n",
+                        path = sh_quote(&token_file)
+                    ));
+                }
+            }
+        } else {
+            out.push_str("unset THUMINAL_AGENT_PROFILE THUMINAL_STATUSLINE_COMMAND\n");
+        }
         if s.claude.skip_permissions {
             out.push_str("set -- --dangerously-skip-permissions \"$@\"\n");
         }
@@ -224,21 +300,111 @@ fi
             out.push_str(&format!("[ -d {p} ] && set -- --plugin-dir {p} \"$@\"\n", p = sh_quote(&p.to_string_lossy())));
         }
         // 상태 줄 명령을 thuminal 것으로 바꿔 claude 가 주는 모델 · 컨텍스트 · 사용량을 데몬이 받게 한다 (대화 보기 상태 줄).
-        // 그 명령이 사용자의 원래 상태 줄 명령을 이어 돌리므로 터미널 화면은 그대로다. thuminal 세션 안에서만 건다
-        out.push_str(&format!(
-            "if [ -n \"${{THUMINAL_SESSION_ID-}}\" ] && [ -n \"${{THUMINAL_CLI-}}\" ]; then\n  set -- --settings {json} \"$@\"\nfi\n",
-            json = sh_quote(&statusline_settings()),
-        ));
-        out.push_str("exec claude \"$@\"\n");
+        // 그 명령이 프로파일의 상태 줄(없으면 사용자의 원래 명령)을 이어 돌리므로 터미널 화면은 그대로다. thuminal 세션 안에서만 건다.
+        // 프로파일에 불러온 모델 목록이 있으면 `modelPicker` 로 기본 4종을 지우고 그 모델들만 `/model` 에 띄운다 (세션 밖에서도)
+        let statusline = statusline_settings();
+        match profile.and_then(model_picker_settings) {
+            Some(picker) => {
+                let mut combined: serde_json::Value =
+                    serde_json::from_str(&statusline).unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = combined.as_object_mut() {
+                    obj.insert("modelPicker".into(), picker.clone());
+                }
+                let picker_only = serde_json::json!({ "modelPicker": picker }).to_string();
+                out.push_str(&format!(
+                    "if [ -n \"${{THUMINAL_SESSION_ID-}}\" ] && [ -n \"${{THUMINAL_CLI-}}\" ]; then\n  set -- --settings {combined} \"$@\"\nelse\n  set -- --settings {picker} \"$@\"\nfi\n",
+                    combined = sh_quote(&combined.to_string()),
+                    picker = sh_quote(&picker_only),
+                ));
+            }
+            None => out.push_str(&format!(
+                "if [ -n \"${{THUMINAL_SESSION_ID-}}\" ] && [ -n \"${{THUMINAL_CLI-}}\" ]; then\n  set -- --settings {json} \"$@\"\nfi\n",
+                json = sh_quote(&statusline),
+            )),
+        }
+        if let Some(p) = profile {
+            if !p.args.is_empty() {
+                let args = p.args.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
+                out.push_str(&format!("set -- {args} \"$@\"\n"));
+            }
+        }
+        let program = profile
+            .map(|p| expand_home(p.command.trim()))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "claude".to_string());
+        if profile.is_some() && program_name(&program) != "claude" {
+            // 래퍼가 THUMINAL_CLAUDE_LAUNCH 를 다시 부르면 무한 재귀다. 실행하기 전에 지운다
+            out.push_str("unset THUMINAL_CLAUDE_LAUNCH\n");
+        }
+        if program == "claude" {
+            out.push_str("exec claude \"$@\"\n");
+        } else {
+            out.push_str(&format!("exec {} \"$@\"\n", sh_quote(&program)));
+        }
         out
+    }
+
+    /// 기본 claude 실행기
+    #[cfg(unix)]
+    fn launcher(&self) -> String {
+        self.launcher_for(None)
     }
 
     /// claude 실행기 (PowerShell). 에이전트 팀은 유닉스와 같게 가짜 tmux(`teams-bin\tmux.exe`)를 쓴다
     #[cfg(windows)]
-    fn launcher(&self) -> String {
+    fn launcher_for(&self, profile: Option<&ClaudeProfile>) -> String {
         let s = self.settings.lock().unwrap();
         // Windows PowerShell 5.1 은 BOM 없는 .ps1 을 시스템 코드 페이지(CP949 등)로 읽어 한글이 깨지고 따옴표까지 어긋난다
         let mut out = String::from("\u{feff}# thuminal 이 에이전트 설정(agent-settings.json)으로 만든 claude 실행기 (데몬이 만든 파일이다. 고치지 않는다)\n$a = @($args)\n");
+        if let Some(p) = profile {
+            if valid_profile_name(&p.name) {
+                out.push_str(&format!("$env:THUMINAL_AGENT_PROFILE = {}\n", ps_quote(&p.name)));
+            }
+            let statusline = p.statusline.trim();
+            if statusline.is_empty() {
+                out.push_str("Remove-Item Env:THUMINAL_STATUSLINE_COMMAND -ErrorAction SilentlyContinue\n");
+            } else {
+                out.push_str(&format!("$env:THUMINAL_STATUSLINE_COMMAND = {}\n", ps_quote(statusline)));
+            }
+            if !p.base_url.trim().is_empty() {
+                out.push_str(&format!("$env:ANTHROPIC_BASE_URL = {}\n", ps_quote(p.base_url.trim())));
+            }
+            let model = effective_model(p);
+            if !model.is_empty() {
+                for key in [
+                    "ANTHROPIC_MODEL",
+                    "ANTHROPIC_SMALL_FAST_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "CLAUDE_CODE_SUBAGENT_MODEL",
+                ] {
+                    out.push_str(&format!("$env:{key} = {}\n", ps_quote(model)));
+                }
+            }
+            for (k, v) in &p.env {
+                if valid_env_key(k) {
+                    out.push_str(&format!("$env:{k} = {}\n", ps_quote(v)));
+                }
+            }
+            let token = p.auth_token.trim();
+            if !token.is_empty() {
+                out.push_str(&format!(
+                    "$env:ANTHROPIC_AUTH_TOKEN = {}\nRemove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue\n",
+                    ps_quote(token)
+                ));
+            } else {
+                let token_file = expand_home(p.auth_token_file.trim());
+                if !token_file.is_empty() {
+                    out.push_str(&format!(
+                        "if (Test-Path -LiteralPath {path}) {{ $env:ANTHROPIC_AUTH_TOKEN = (Get-Content -Raw -LiteralPath {path}).Trim(); Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue }}\n",
+                        path = ps_quote(&token_file)
+                    ));
+                }
+            }
+        } else {
+            out.push_str("Remove-Item Env:THUMINAL_AGENT_PROFILE -ErrorAction SilentlyContinue\nRemove-Item Env:THUMINAL_STATUSLINE_COMMAND -ErrorAction SilentlyContinue\n");
+        }
         if s.claude.skip_permissions {
             out.push_str("$a = @('--dangerously-skip-permissions') + $a\n");
         }
@@ -260,11 +426,34 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
         if let Some(p) = self.plugin_dir() {
             out.push_str(&format!("if (Test-Path -LiteralPath {p}) {{ $a = @('--plugin-dir', {p}) + $a }}\n", p = ps_quote(&p.to_string_lossy())));
         }
+        if let Some(p) = profile {
+            if let Some(picker) = model_picker_settings(p) {
+                let settings = serde_json::json!({ "modelPicker": picker }).to_string();
+                out.push_str(&format!("$a = @('--settings', {}) + $a\n", ps_quote(&settings)));
+            }
+            if !p.args.is_empty() {
+                let args = p.args.iter().map(|a| ps_quote(a)).collect::<Vec<_>>().join(", ");
+                out.push_str(&format!("$a = @({args}) + $a\n"));
+            }
+        }
+        let program = profile
+            .map(|p| expand_home(p.command.trim()))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "claude".to_string());
         // 셸의 claude 함수(이 실행기를 부른다)를 다시 부르지 않게 실행 파일만 찾는다
-        out.push_str("$claude = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1\n");
-        out.push_str("if (-not $claude) { Write-Error 'claude 를 찾지 못했어요'; exit 127 }\n");
-        out.push_str("& $claude.Source @a\nexit $LASTEXITCODE\n");
+        out.push_str(&format!("$prog = Get-Command {} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1\n", ps_quote(&program)));
+        out.push_str("if (-not $prog) { Write-Error 'claude 를 찾지 못했어요'; exit 127 }\n");
+        if profile.is_some() && program_name(&program) != "claude" {
+            out.push_str("Remove-Item Env:THUMINAL_CLAUDE_LAUNCH -ErrorAction SilentlyContinue\n");
+        }
+        out.push_str("& $prog.Source @a\nexit $LASTEXITCODE\n");
         out
+    }
+
+    /// 기본 claude 실행기 (PowerShell)
+    #[cfg(windows)]
+    fn launcher(&self) -> String {
+        self.launcher_for(None)
     }
 
     /// 플러그인에 든 스킬들 (`skills/<이름>/SKILL.md`, 이름 순)
@@ -376,6 +565,85 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
         self.dir.join(if cfg!(windows) { "claude-launch.ps1" } else { "claude-launch" })
     }
 
+    fn profiles_dir(&self) -> PathBuf {
+        self.dir.join("profiles")
+    }
+
+    fn claude_functions_file(&self) -> PathBuf {
+        self.dir.join(if cfg!(windows) { "claude-functions.ps1" } else { "claude-functions" })
+    }
+
+    fn profile_launcher_file(&self, name: &str) -> PathBuf {
+        self.profiles_dir().join(if cfg!(windows) { format!("{name}.ps1") } else { name.to_string() })
+    }
+
+    /// 프로파일 별칭 함수를 정의하는 셸 스니펫 (zsh · bash). `claude` 는 항상 기본 실행기를 부른다
+    #[cfg(not(windows))]
+    fn profile_functions(&self, profiles: &[ClaudeProfile]) -> String {
+        let mut out = String::from("# thuminal claude 프로파일 함수 (데몬이 만든 파일이다. 고치지 않는다)\n");
+        out.push_str(r#"if [ -n "${THUMINAL_CLAUDE_LAUNCH-}" ] && [ -x "$THUMINAL_CLAUDE_LAUNCH" ]; then
+  function claude { "$THUMINAL_CLAUDE_LAUNCH" "$@"; }
+"#);
+        let mut names = std::collections::BTreeSet::new();
+        let mut aliases = std::collections::BTreeSet::new();
+        for p in profiles {
+            if !valid_profile_name(&p.name) || !valid_profile_alias(&p.alias) || !names.insert(p.name.clone()) || !aliases.insert(p.alias.clone()) {
+                continue;
+            }
+            out.push_str(&format!("  function {} {{ \"${{THUMINAL_CLAUDE_PROFILES}}/{}\" \"$@\"; }}\n", p.alias, p.name));
+        }
+        out.push_str("fi\n");
+        out
+    }
+
+    /// 프로파일 별칭 함수를 정의하는 PowerShell 스니펫. `claude` 는 항상 기본 실행기를 부른다
+    #[cfg(windows)]
+    fn profile_functions(&self, profiles: &[ClaudeProfile]) -> String {
+        let mut out = String::from("# thuminal claude 프로파일 함수 (데몬이 만든 파일이다. 고치지 않는다)\n");
+        out.push_str(r#"if ($env:THUMINAL_CLAUDE_LAUNCH -and (Test-Path -LiteralPath $env:THUMINAL_CLAUDE_LAUNCH)) {
+  function global:claude { & $env:THUMINAL_CLAUDE_LAUNCH @args }
+"#);
+        let mut names = std::collections::BTreeSet::new();
+        let mut aliases = std::collections::BTreeSet::new();
+        for p in profiles {
+            if !valid_profile_name(&p.name) || !valid_profile_alias(&p.alias) || !names.insert(p.name.clone()) || !aliases.insert(p.alias.clone()) {
+                continue;
+            }
+            out.push_str(&format!(
+                "  function global:{} {{ & (Join-Path $env:THUMINAL_CLAUDE_PROFILES '{}.ps1') @args }}\n",
+                p.alias, p.name
+            ));
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    /// 프로파일 별칭 명령이면 그 프로파일 이름을 돌려준다. `claude` 는 여기서 고르지 않는다
+    fn profile_for_command(&self, settings: &AgentSettings, command: &[String]) -> Option<String> {
+        let first = command.first()?;
+        if is_claude(first) {
+            return None;
+        }
+        let name = program_name(first);
+        settings
+            .profiles
+            .iter()
+            .find(|p| valid_profile_name(&p.name) && valid_profile_alias(&p.alias) && p.alias.as_str() == name)
+            .map(|p| p.name.clone())
+    }
+
+    fn write_bytes_atomic(&self, p: &Path, body: impl AsRef<[u8]>, exec: bool) -> std::io::Result<()> {
+        let tmp = p.with_extension("tmp");
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&tmp, body)?;
+        if exec {
+            set_exec(&tmp)?;
+        }
+        std::fs::rename(&tmp, p)
+    }
+
     fn agy_launcher_file(&self) -> PathBuf {
         self.dir.join("agy-launch")
     }
@@ -388,11 +656,47 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
         if let Err(e) = self.build_plugin() {
             warn!(event = "claude_plugin_build_failed", error = %e);
         }
+        let settings = self.settings.lock().unwrap().clone();
         let p = self.launcher_file();
-        let tmp = p.with_extension("tmp");
-        let r = std::fs::write(&tmp, self.launcher()).and_then(|_| set_exec(&tmp)).and_then(|_| std::fs::rename(&tmp, &p));
-        if let Err(e) = r {
+        if let Err(e) = self.write_bytes_atomic(&p, self.launcher(), true) {
             warn!(event = "claude_launcher_write_failed", path = %p.display(), error = %e);
+        }
+        // 프로파일별 실행기. 이름은 파일 이름이 되므로 valid_profile_name 인 것만 쓴다 (같은 이름은 처음 것만)
+        let dir = self.profiles_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let mut expected = Vec::new();
+        let mut names = std::collections::BTreeSet::new();
+        for p in &settings.profiles {
+            if !valid_profile_name(&p.name) || !valid_profile_alias(&p.alias) || !names.insert(p.name.clone()) {
+                warn!(event = "claude_profile_skipped", name = %p.name, alias = %p.alias);
+                continue;
+            }
+            let path = self.profile_launcher_file(&p.name);
+            if let Err(e) = self.write_bytes_atomic(&path, self.launcher_for(Some(p)), true) {
+                warn!(event = "claude_profile_launcher_write_failed", path = %path.display(), error = %e);
+                continue;
+            }
+            if let Some(name) = path.file_name() {
+                expected.push(name.to_os_string());
+            }
+        }
+        // 목록에서 빠진 프로파일 파일은 지운다
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let name = e.file_name();
+                if !expected.contains(&name) {
+                    let path = e.path();
+                    if path.is_file() || path.is_symlink() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+        }
+        let funcs = self.profile_functions(&settings.profiles);
+        let funcs_path = self.claude_functions_file();
+        let body = if cfg!(windows) { format!("\u{feff}{funcs}") } else { funcs };
+        if let Err(e) = self.write_bytes_atomic(&funcs_path, body, false) {
+            warn!(event = "claude_functions_write_failed", path = %funcs_path.display(), error = %e);
         }
     }
 
@@ -448,6 +752,8 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
             env.insert("THUMINAL_CLAUDE_PLUGIN".into(), p.to_string_lossy().into_owned());
         }
         env.insert("THUMINAL_CLAUDE_LAUNCH".into(), self.launcher_file().to_string_lossy().into_owned());
+        env.insert("THUMINAL_CLAUDE_PROFILES".into(), self.profiles_dir().to_string_lossy().into_owned());
+        env.insert("THUMINAL_CLAUDE_FUNCTIONS".into(), self.claude_functions_file().to_string_lossy().into_owned());
         #[cfg(unix)]
         {
             env.insert("THUMINAL_AGY_LAUNCH".into(), self.agy_launcher_file().to_string_lossy().into_owned());
@@ -456,8 +762,24 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
                 command[0] = self.agy_launcher_file().to_string_lossy().into_owned();
             }
         }
-        // `term new -- claude …` 처럼 claude 를 바로 띄우면 실행기로 띄운다
-        if command.first().is_some_and(|c| is_claude(c)) {
+        // `term new -- claude …` / 프로파일 별칭 명령을 실행기로 띄운다
+        let settings = self.settings.lock().unwrap().clone();
+        let selected = self.profile_for_command(&settings, command);
+        if let Some(name) = selected.as_deref() {
+            let launcher = self.profile_launcher_file(name).to_string_lossy().into_owned();
+            #[cfg(windows)]
+            {
+                let rest = command.split_off(1);
+                *command = [powershell(), "-NoLogo".into(), "-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), launcher]
+                    .into_iter()
+                    .chain(rest)
+                    .collect();
+            }
+            #[cfg(not(windows))]
+            {
+                command[0] = launcher;
+            }
+        } else if command.first().is_some_and(|c| is_claude(c)) {
             let launcher = self.launcher_file().to_string_lossy().into_owned();
             #[cfg(windows)]
             {
@@ -508,6 +830,42 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
             _ => {}
         }
     }
+}
+
+/// 프로파일의 기본 모델. `model` 이 비면 불러온 모델 목록의 첫 id
+fn effective_model(p: &ClaudeProfile) -> &str {
+    let model = p.model.trim();
+    if !model.is_empty() {
+        return model;
+    }
+    p.models.iter().map(|m| m.id.trim()).find(|id| !id.is_empty()).unwrap_or("")
+}
+
+/// 프로파일에 불러온 모델 목록을 Claude Code `modelPicker` 로. 기본 4종을 지우고 이 줄들만 `/model` 에 띄운다
+fn model_picker_settings(p: &ClaudeProfile) -> Option<serde_json::Value> {
+    let mut options = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for m in &p.models {
+        let id = m.id.trim();
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            continue;
+        }
+        let mut row = serde_json::Map::new();
+        row.insert("model".into(), serde_json::Value::String(id.to_string()));
+        let name = m.name.trim();
+        if !name.is_empty() && name != id {
+            row.insert("label".into(), serde_json::Value::String(name.to_string()));
+        }
+        let description = m.description.trim();
+        if !description.is_empty() {
+            row.insert("description".into(), serde_json::Value::String(description.to_string()));
+        }
+        options.push(serde_json::Value::Object(row));
+    }
+    if options.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({ "replaceBuiltInOptions": true, "options": options }))
 }
 
 /// claude `--settings` 에 줄 상태 줄 설정. 명령의 `$THUMINAL_CLI` 는 claude 가 명령을 돌릴 때 세션 환경에서 풀린다.
@@ -729,5 +1087,117 @@ mod launcher_tests {
         s.claude.disabled_skills.clear();
         shell.set_settings(s);
         assert_eq!(listed(), ["agenda-picker", "new-work"]);
+    }
+
+    #[test]
+    fn claude_profiles_launcher_and_functions() {
+        let home = tempfile::tempdir().unwrap();
+        let token = home.path().join("api-key");
+        std::fs::write(&token, "secret-token\n").unwrap();
+        let shell = ShellIntegration::new(home.path(), None);
+        let mut s = AgentSettings::default();
+        s.profiles = vec![ClaudeProfile {
+            name: "go".into(),
+            label: "OpenCode Go".into(),
+            alias: "qgo".into(),
+            base_url: "https://example.test/anthropic".into(),
+            model: "m-1".into(),
+            auth_token_file: token.to_string_lossy().into_owned(),
+            statusline: "alt-statusline go".into(),
+            args: vec!["--mcp-config".into(), "/mcp.json".into()],
+            env: BTreeMap::from([("EXTRA".to_string(), "v".to_string()), ("ANTHROPIC_DEFAULT_OPUS_MODEL".to_string(), "override".to_string())]),
+            ..Default::default()
+        }];
+        shell.set_settings(s.clone());
+        let launcher = home.path().join("shell/profiles/go");
+        assert!(launcher.is_file());
+        let funcs = std::fs::read_to_string(home.path().join("shell/claude-functions")).unwrap();
+        assert!(funcs.contains("function qgo"), "{funcs}");
+        assert!(!funcs.contains("shift"), "claude 서브커맨드 떼기 로직이 없어야 한다: {funcs}");
+
+        // `claude go …` 는 프로파일로 가지 않는다 (별칭만 프로파일을 고른다). 기본 실행기가 받는다
+        let mut plain = vec!["claude".to_string(), "go".into(), "--resume".into(), "x".into()];
+        let mut env = BTreeMap::new();
+        shell.apply(&mut plain, &mut env);
+        assert_eq!(plain, vec![home.path().join("shell/claude-launch").to_string_lossy().into_owned(), "go".into(), "--resume".into(), "x".into()]);
+        assert!(env.contains_key("THUMINAL_CLAUDE_PROFILES"));
+
+        // 별칭 명령이 프로파일 실행기로 간다
+        let mut command = vec!["qgo".to_string(), "--resume".into(), "x".into()];
+        shell.apply(&mut command, &mut BTreeMap::new());
+        assert_eq!(command, vec![launcher.to_string_lossy().into_owned(), "--resume".into(), "x".into()]);
+
+        // 가짜 claude 로 실행해 프로파일 env · args 를 본다
+        let bin = home.path().join("fakebin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("claude"),
+            "#!/bin/sh\necho \"$* | BASE=${ANTHROPIC_BASE_URL-} MODEL=${ANTHROPIC_MODEL-} HAIKU=${ANTHROPIC_DEFAULT_HAIKU_MODEL-} OPUS=${ANTHROPIC_DEFAULT_OPUS_MODEL-} EXTRA=${EXTRA-} TOKEN=${ANTHROPIC_AUTH_TOKEN-} STATUS=${THUMINAL_STATUSLINE_COMMAND-} PROFILE=${THUMINAL_AGENT_PROFILE-} APIKEY=${ANTHROPIC_API_KEY-}\"\n",
+        )
+        .unwrap();
+        set_exec(&bin.join("claude")).unwrap();
+        let out = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("ANTHROPIC_API_KEY", "old-key")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("THUMINAL_SESSION_ID")
+            .env_remove("THUMINAL_CLI")
+            .env_remove("ANTHROPIC_BASE_URL")
+            .env_remove("ANTHROPIC_MODEL")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .env_remove("THUMINAL_STATUSLINE_COMMAND")
+            .env_remove("THUMINAL_AGENT_PROFILE")
+            .output()
+            .unwrap();
+        let got = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        assert!(got.contains("--mcp-config /mcp.json --dangerously-skip-permissions --resume x"), "{got}");
+        assert!(got.contains("BASE=https://example.test/anthropic MODEL=m-1 HAIKU=m-1 OPUS=override EXTRA=v"), "{got}");
+        assert!(got.contains("TOKEN=secret-token STATUS=alt-statusline go PROFILE=go APIKEY="), "{got}");
+
+        // command 가 claude 가 아닌 프로파일은 래퍼가 실행기를 다시 부르지 않게 THUMINAL_CLAUDE_LAUNCH 를 지운다
+        std::fs::write(bin.join("qlaude"), "#!/bin/sh\necho \"QLAUDE $* | LAUNCH=${THUMINAL_CLAUDE_LAUNCH-}\"\n").unwrap();
+        set_exec(&bin.join("qlaude")).unwrap();
+        s.profiles.push(ClaudeProfile { name: "wrapped".into(), alias: "qwrapped".into(), command: "qlaude".into(), ..Default::default() });
+        shell.set_settings(s);
+        let mut wrapped = vec!["qwrapped".to_string(), "--resume".into(), "y".into()];
+        shell.apply(&mut wrapped, &mut BTreeMap::new());
+        let out = std::process::Command::new(&wrapped[0])
+            .args(&wrapped[1..])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("THUMINAL_CLAUDE_LAUNCH", "/x/launch")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("THUMINAL_SESSION_ID")
+            .env_remove("THUMINAL_CLI")
+            .output()
+            .unwrap();
+        let got = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        assert!(got.contains("QLAUDE --dangerously-skip-permissions --resume y | LAUNCH="), "{got}");
+    }
+
+    #[test]
+    fn profile_model_picker_replaces_builtin_models() {
+        let home = tempfile::tempdir().unwrap();
+        let shell = ShellIntegration::new(home.path(), None);
+        let mut s = AgentSettings::default();
+        s.profiles = vec![ClaudeProfile {
+            name: "go".into(),
+            alias: "qgo".into(),
+            models: vec![
+                thuminal_protocol::ClaudeProfileModel { id: "m-1".into(), name: "Model One".into(), description: "first model".into() },
+                thuminal_protocol::ClaudeProfileModel { id: "m-2".into(), name: "".into(), description: "".into() },
+            ],
+            ..Default::default()
+        }];
+        shell.set_settings(s);
+        let script = std::fs::read_to_string(home.path().join("shell/profiles/go")).unwrap();
+        assert!(script.contains("export ANTHROPIC_MODEL='m-1'"), "모델이 비면 목록 첫 모델을 기본으로 쓴다: {script}");
+        assert!(script.contains("\"replaceBuiltInOptions\":true"), "{script}");
+        assert!(script.contains("\"model\":\"m-1\""), "{script}");
+        assert!(script.contains("\"label\":\"Model One\""), "{script}");
+        assert!(script.contains("\"description\":\"first model\""), "{script}");
+        assert!(script.contains("\"model\":\"m-2\""), "{script}");
     }
 }

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use thuminal_engine::EngineFactory;
 use thuminal_protocol::{
-    AgentInfo, AgentSettings, AgentState, CreateSession, ErrorBody, ErrorCode, Event, ScreenFormat, SessionId, SessionInfo, SessionState,
-    SnapshotFormat, TEAM_LEADER_LABEL, TEAM_PANE_LABEL, TerminalColors,
+    AgentInfo, AgentSettings, AgentState, ClaudeProfile, CreateSession, ErrorBody, ErrorCode, Event, ScreenFormat, SessionId, SessionInfo, SessionState,
+    SnapshotFormat, TEAM_LEADER_LABEL, TEAM_PANE_LABEL, TerminalColors, valid_profile_alias, valid_profile_name,
 };
 use thuminal_pty::{PtySystem, SpawnSpec};
 use tokio::sync::{broadcast, oneshot};
@@ -25,6 +25,7 @@ const SCRUBBED_ENV_PREFIXES: &[&str] = &["ORCA_", "THUMINAL_", "CLAUDE_CODE_", "
 #[derive(Debug, Clone, Default)]
 pub struct AgentReport {
     pub kind: String,
+    pub profile: Option<String>,
     pub event: String,
     pub agent_session_id: Option<String>,
     pub transcript: Option<String>,
@@ -68,6 +69,7 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
     }
     let mut a = prev.unwrap_or(AgentInfo {
         kind: r.kind.clone(),
+        profile: r.profile.clone(),
         session_id: None,
         transcript: None,
         state: AgentState::Idle,
@@ -88,6 +90,7 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
         compacting_since: None,
     });
     a.kind = r.kind;
+    a.profile = r.profile;
     if r.agent_session_id.is_some() {
         a.session_id = r.agent_session_id;
     }
@@ -188,11 +191,18 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
     Some(a)
 }
 
-/// 되살린 셸에 칠 에이전트 이어 붙이기 명령. claude 는 `claude --resume <id>`, agy 는 `agy --conversation <id>`
-fn resume_input(a: &AgentInfo) -> Option<Vec<u8>> {
+/// 되살린 셸에 칠 에이전트 이어 붙이기 명령. claude 는 `claude --resume <id>` (프로파일이면 별칭 명령 `<alias> --resume <id>`),
+/// agy 는 `agy --conversation <id>`
+fn resume_input(a: &AgentInfo, profiles: &[ClaudeProfile]) -> Option<Vec<u8>> {
     let program = match a.kind.as_str() {
-        "claude" => "claude --resume",
-        AGY => "agy --conversation",
+        "claude" => {
+            let profile = a.profile.as_deref().filter(|p| valid_profile_name(*p)).and_then(|name| profiles.iter().find(|p| p.name.as_str() == name));
+            match profile {
+                Some(p) if valid_profile_alias(&p.alias) => format!("{} --resume", p.alias),
+                _ => "claude --resume".to_string(),
+            }
+        }
+        AGY => "agy --conversation".to_string(),
         _ => return None,
     };
     // 메시지를 한 번도 보내지 않은 claude 는 기록 파일이 없어 이어 붙일 수 없다 ("No conversation found")
@@ -755,13 +765,14 @@ impl Manager {
     pub fn restore(&self, previous: Vec<(SessionInfo, Option<Vec<u8>>)>) {
         // 쓰다 만 글은 지난번 세션 번호로 들고 있다. 되살린 세션의 새 번호로 옮긴다
         let old_drafts = std::mem::take(&mut *self.drafts.lock().unwrap());
+        let profiles = self.shell.settings().profiles;
         let mut moved = BTreeMap::new();
         for (old, replay) in previous {
             // 에이전트 팀원은 리더 claude 가 띄운 것이라 되살리지 않는다
             if old.labels.contains_key(TEAM_LEADER_LABEL) {
                 continue;
             }
-            let input = old.agent.as_ref().and_then(resume_input);
+            let input = old.agent.as_ref().and_then(|a| resume_input(a, &profiles));
             // claude 는 자기 폴더에서 이어 붙여야 기록을 찾는다. 셸이 알린 폴더는 `cd x && claude` 로 띄우면 옛 폴더다
             let cwd = old
                 .agent
@@ -872,11 +883,21 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         let with = |kind: &str, sid: &str, transcript: &str| AgentInfo { kind: kind.into(), session_id: Some(sid.into()), transcript: Some(transcript.into()), ..a.clone() };
         let f = file.to_string_lossy();
-        assert_eq!(resume_input(&with(AGY, "c1", &f)).as_deref(), Some(&b"agy --conversation c1\r"[..]));
-        assert_eq!(resume_input(&with("claude", "s-2", &f)).as_deref(), Some(&b"claude --resume s-2\r"[..]));
-        assert_eq!(resume_input(&with(AGY, "c1", "/no/such/file")), None);
-        assert_eq!(resume_input(&with(AGY, "c1; rm", &f)), None);
-        assert_eq!(resume_input(&with("codex", "c1", &f)), None);
+        assert_eq!(resume_input(&with(AGY, "c1", &f), &[]).as_deref(), Some(&b"agy --conversation c1\r"[..]));
+        assert_eq!(resume_input(&with("claude", "s-2", &f), &[]).as_deref(), Some(&b"claude --resume s-2\r"[..]));
+        // 프로파일로 띄운 claude 는 그 프로파일의 별칭 명령으로 이어 붙인다
+        let profiles = vec![ClaudeProfile { name: "go".into(), alias: "qgo".into(), ..Default::default() }];
+        let mut go = with("claude", "s-3", &f);
+        go.profile = Some("go".into());
+        assert_eq!(resume_input(&go, &profiles).as_deref(), Some(&b"qgo --resume s-3\r"[..]));
+        // 별칭이 없는 프로파일이나 목록에서 지운 프로파일이면 기본 claude 로 떨어진다
+        let no_alias = vec![ClaudeProfile { name: "go".into(), ..Default::default() }];
+        assert_eq!(resume_input(&go, &no_alias).as_deref(), Some(&b"claude --resume s-3\r"[..]));
+        go.profile = Some("gone".into());
+        assert_eq!(resume_input(&go, &profiles).as_deref(), Some(&b"claude --resume s-3\r"[..]));
+        assert_eq!(resume_input(&with(AGY, "c1", "/no/such/file"), &[]), None);
+        assert_eq!(resume_input(&with(AGY, "c1; rm", &f), &[]), None);
+        assert_eq!(resume_input(&with("codex", "c1", &f), &[]), None);
     }
 
     #[test]

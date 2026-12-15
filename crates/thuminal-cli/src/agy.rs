@@ -132,6 +132,7 @@ pub fn start(session: SessionId, args: &[String]) -> Option<Request> {
     Some(Request::ReportAgent {
         session,
         kind: KIND.into(),
+        profile: None,
         event: "SessionStart".into(),
         agent_session_id: conversation,
         transcript,
@@ -196,6 +197,7 @@ pub fn request(session: SessionId, event: Option<String>, payload: &Value) -> Op
     Some(Request::ReportAgent {
         session,
         kind: KIND.into(),
+        profile: None,
         event: event.into(),
         agent_session_id: field("conversationId"),
         transcript,

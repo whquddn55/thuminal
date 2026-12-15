@@ -16,7 +16,7 @@ import { looksLikeUrl, toUrl } from "./browser-url";
 import { baseName, dirName, matchFiles } from "./file-match";
 import { panesOf } from "./layout";
 import { cn } from "./lib/utils";
-import { type Dialog, useApp, useModel } from "./store";
+import { type Dialog, profileCommandName, useApp, useModel, validProfileAlias, validProfileName } from "./store";
 import { shortcutLabel } from "./shortcuts";
 
 interface Option {
@@ -42,10 +42,19 @@ export function NewTabMenu({ ws }: { ws: WorkspaceId }) {
   const [sel, setSel] = useState(0);
   const [files, setFiles] = useState<string[] | null>(null);
   const agents = useApp((s) => s.agents);
+  const allProfiles = useApp((s) => s.claudeProfiles);
   const layout = useApp((s) => s.layouts[ws]);
   const sessions = useApp((s) => s.sessions);
   const inWorktree = isWorktreeWorkspace(ws);
   const installed = AGENTS.filter((a) => agents.includes(a.cmd));
+  // 별칭 명령으로 띄우는 프로파일들. 실행 명령이 PATH 에 있어야 보인다 (기본 claude 포함)
+  const profiles = allProfiles.filter(
+    (p, i) =>
+      validProfileName(p.name) &&
+      validProfileAlias(p.alias.trim()) &&
+      allProfiles.findIndex((q) => q.alias.trim() === p.alias.trim()) === i &&
+      (agents.includes(profileCommandName(p)) || /[\\/]/.test(p.command.trim())),
+  );
   // ⌘⌥T 가 띄우는 에이전트 (App.tsx 와 같다)
   const defaultAgent = agents[0] ?? "claude";
 
@@ -84,6 +93,13 @@ export function NewTabMenu({ ws }: { ws: WorkspaceId }) {
     ...(browserOk ? [{ id: "browser", label: "새 브라우저 탭", hint: "browser web", icon: <GlobeIcon />, run: () => newBrowser() }] : []),
     ...(inWorktree ? [{ id: "markdown", label: "Markdown 열기…", hint: "markdown md 문서", icon: <FileTextIcon />, run: openMarkdown }] : []),
     ...installed.map((a) => ({ id: `agent:${a.cmd}`, label: a.name, hint: `${a.label} ${a.cmd} 에이전트 agent`, icon: <AgentIcon kind={a.cmd} />, run: () => launch(a.cmd) })),
+    ...profiles.map((p) => ({
+      id: `claude-profile:${p.name}`,
+      label: p.label.trim() || p.alias.trim(),
+      hint: `${p.alias} ${p.name} ${p.base_url} claude 프로파일 profile agent 에이전트`,
+      icon: <AgentIcon kind="claude" />,
+      run: () => launch(p.alias.trim()),
+    })),
     { id: "agent-settings", label: "에이전트 설정…", hint: "agent settings 옵션", icon: <GearSixIcon />, run: agentSettings },
   ];
 
@@ -208,7 +224,14 @@ export function NewTabMenu({ ws }: { ws: WorkspaceId }) {
                 {a.cmd === defaultAgent && <DropdownMenuShortcut>{shortcutLabel("newAgentTab")}</DropdownMenuShortcut>}
               </DropdownMenuItem>
             ))}
-            {installed.length === 0 && <div className="px-2 py-1.5 text-[12px] leading-5 text-muted-foreground">에이전트를 찾지 못했어요</div>}
+            {profiles.map((p) => (
+              <DropdownMenuItem key={`profile:${p.name}`} className={ITEM} onSelect={() => launch(p.alias.trim())}>
+                <AgentIcon kind="claude" className="size-3.5" />
+                <span className="min-w-0 truncate">{p.label.trim() || p.alias.trim()}</span>
+                <span className="ml-auto font-mono text-[11px] font-normal text-muted-foreground">{p.alias.trim()}</span>
+              </DropdownMenuItem>
+            ))}
+            {installed.length === 0 && profiles.length === 0 && <div className="px-2 py-1.5 text-[12px] leading-5 text-muted-foreground">에이전트를 찾지 못했어요</div>}
             <DropdownMenuItem className={ITEM} onSelect={agentSettings}>
               <GearSixIcon className={ICON} />
               에이전트 설정…

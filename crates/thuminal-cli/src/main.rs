@@ -378,7 +378,7 @@ fn notification_type(payload: &serde_json::Value) -> Option<String> {
 }
 
 /// 훅 JSON 을 데몬 요청으로. 긴 글은 여기서 먼저 자른다
-fn agent_request(session: SessionId, kind: String, event: Option<String>, payload: &serde_json::Value) -> Option<thuminal_protocol::Request> {
+fn agent_request(session: SessionId, kind: String, profile: Option<String>, event: Option<String>, payload: &serde_json::Value) -> Option<thuminal_protocol::Request> {
     use thuminal_protocol::{AGENT_TEXT_MAX, clip_text};
     let field = |k: &str| payload.get(k).and_then(|v| v.as_str()).map(str::to_string);
     let clipped = |k: &str| payload.get(k).and_then(|v| v.as_str()).and_then(|v| clip_text(v, AGENT_TEXT_MAX));
@@ -392,6 +392,7 @@ fn agent_request(session: SessionId, kind: String, event: Option<String>, payloa
     Some(thuminal_protocol::Request::ReportAgent {
         session,
         kind,
+        profile,
         agent_session_id: field("session_id"),
         transcript,
         prompt: (event == "UserPromptSubmit").then(|| clipped("prompt")).flatten(),
@@ -448,7 +449,8 @@ async fn agent_report(kind: String, event: Option<String>) -> ExitCode {
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
     }
     let payload: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
-    let request = if kind == agy::KIND { agy::request(SessionId(session), event, &payload) } else { agent_request(SessionId(session), kind, event, &payload) };
+    let profile = std::env::var("THUMINAL_AGENT_PROFILE").ok().filter(|p| !p.is_empty());
+    let request = if kind == agy::KIND { agy::request(SessionId(session), event, &payload) } else { agent_request(SessionId(session), kind, profile, event, &payload) };
     if let Some(request) = request {
         send_hook_request(request).await;
     }
@@ -642,7 +644,12 @@ fn usage_fetch() {
 /// 사용자가 정한 원래 상태 줄 명령 (`settings.json` 의 `statusLine.command`). thuminal 실행기는 `--settings` 로 이 명령을
 /// 가리지만 사용자 설정 파일에는 원래 것이 그대로 있다
 fn user_statusline_command() -> Option<String> {
-    let cmd = read_json(&claude_config_dir()?.join("settings.json")).pointer("/statusLine/command")?.as_str()?.to_string();
+    // 프로파일 실행기가 넣은 상태줄 명령이 먼저다. 없으면 사용자 settings.json 의 원래 명령
+    let env = std::env::var("THUMINAL_STATUSLINE_COMMAND").ok();
+    let cmd = match env.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(cmd) => cmd.to_string(),
+        None => read_json(&claude_config_dir()?.join("settings.json")).pointer("/statusLine/command")?.as_str()?.to_string(),
+    };
     (!cmd.trim().is_empty() && !cmd.contains("agent statusline")).then_some(cmd)
 }
 
@@ -1196,7 +1203,7 @@ mod tests {
 
     #[test]
     fn builds_report_from_hook_json() {
-        let req = |v: serde_json::Value| agent_request(SessionId(4), "claude".into(), None, &v).unwrap();
+        let req = |v: serde_json::Value| agent_request(SessionId(4), "claude".into(), None, None, &v).unwrap();
         let r = req(serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":"x","prompt":"a".repeat(300)}));
         let thuminal_protocol::Request::ReportAgent { event, prompt, agent_session_id, .. } = r else { panic!() };
         assert_eq!((event.as_str(), agent_session_id.as_deref()), ("UserPromptSubmit", Some("x")));
@@ -1209,7 +1216,7 @@ mod tests {
         // 프롬프트는 UserPromptSubmit 에서만 받는다
         let r = req(serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","prompt":"x"}));
         assert!(matches!(r, thuminal_protocol::Request::ReportAgent { prompt: None, tool_name: Some(t), .. } if t == "Bash"));
-        assert!(agent_request(SessionId(1), "claude".into(), None, &serde_json::json!({})).is_none());
+        assert!(agent_request(SessionId(1), "claude".into(), None, None, &serde_json::json!({})).is_none());
     }
 
     #[test]
@@ -1228,11 +1235,12 @@ mod tests {
         let r = agent_request(
             SessionId(1),
             "claude".into(),
+            Some("go".into()),
             None,
             &serde_json::json!({"hook_event_name":"Stop","transcript_path": path.to_str().unwrap()}),
         )
         .unwrap();
-        assert!(matches!(r, thuminal_protocol::Request::ReportAgent { last_assistant_message: Some(m), .. } if m == "first\nsecond"));
+        assert!(matches!(r, thuminal_protocol::Request::ReportAgent { last_assistant_message: Some(m), profile: Some(p), .. } if m == "first\nsecond" && p == "go"));
         assert!(last_assistant_from_transcript("/없는/파일").is_none());
     }
 }

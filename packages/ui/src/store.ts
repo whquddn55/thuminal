@@ -14,6 +14,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import {
   baseName,
+  type ClaudeProfile,
   type DaemonEvent,
   DEFAULT_GROUP,
   FLOATING_WORKSPACE,
@@ -69,6 +70,24 @@ import { effectiveGroup, repoGroups, shiftWorktreeGroup } from "./worktree-group
 import { IS_MAC } from "./platform";
 
 export { FLOATING_WORKSPACE, OTHER_WORKSPACE };
+
+/** 프로파일 실행 명령의 파일 이름 (기본은 claude) */
+export function profileCommandName(p: ClaudeProfile): string {
+  const cmd = (p.command ?? "").trim();
+  if (!cmd) return "claude";
+  const base = cmd.split(/[\\/]/).pop() ?? cmd;
+  return base.replace(/\.(exe|cmd)$/i, "");
+}
+
+/** 프로파일 이름 · 별칭으로 쓸 수 있는지 (데몬 `valid_profile_name` 과 같다) */
+export function validProfileName(s: string): boolean {
+  return !!s && s.length <= 32 && !s.startsWith("-") && /^[A-Za-z0-9_-]+$/.test(s);
+}
+
+/** 별칭 명령으로 쓸 수 있는지 (셸 함수 이름) */
+export function validProfileAlias(s: string): boolean {
+  return validProfileName(s) && /^[A-Za-z_]/.test(s) && s !== "claude" && s !== "agy";
+}
 
 /** 플로팅 터미널 세션 꼬리표 (데몬이 이 꼬리표로 플로팅 워크스페이스에 넣는다) */
 export const FLOATING_LABEL = "floating";
@@ -152,6 +171,8 @@ export interface AppState {
   sidebarOpen: boolean;
   /** 로그인 셸 PATH 에서 찾은 에이전트 명령 (새 탭 메뉴에 보인다) */
   agents: string[];
+  /** 데몬 `agent-settings.json` 의 claude 프로파일들 (새 탭 메뉴에 보인다) */
+  claudeProfiles: ClaudeProfile[];
   /** 워크스페이스마다 마지막으로 본 때 (ms). 키는 `placeKey` (원격은 `<호스트>|<워크스페이스>`). 다시 켜도 남는다 */
   seen: Record<string, number>;
   /** 최근에 고른 곳의 `placeKey` (앞이 가장 최근). ⌘J 빈 검색이 이 순서로 보인다 */
@@ -329,6 +350,7 @@ export class AppModel {
       sidebarWidth: Number(localStorage.getItem(SIDEBAR_KEY)) || 280,
       sidebarOpen: localStorage.getItem(SIDEBAR_OPEN_KEY) !== "0",
       agents: [],
+      claudeProfiles: [],
       seen: loadJson<Record<string, number>>(SEEN_KEY, {}),
       recent: JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[],
       creating: [],
@@ -577,11 +599,24 @@ export class AppModel {
     else if (first) this.set({ active: first.path });
   }
 
+  /** 에이전트 명령과 claude 프로파일을 다시 읽는다 (설정을 바꾼 뒤에도) */
+  refreshAgents() {
+    this.findAgents();
+  }
+
   private findAgents() {
-    void this.services.host.findCommands(AGENTS.map((a) => a.cmd)).then(
-      (agents) => this.set({ agents }),
-      () => undefined,
-    );
+    const host = this.services.host;
+    const names = AGENTS.map((a) => a.cmd);
+    const settings = typeof host.getAgentSettings === "function" ? host.getAgentSettings().catch(() => null) : Promise.resolve(null);
+    void settings.then((state) => {
+      const profiles = state?.settings.profiles ?? [];
+      this.set({ claudeProfiles: profiles });
+      const commands = [...new Set([...names, ...profiles.map((p) => profileCommandName(p)).filter(Boolean)])];
+      void host.findCommands(commands).then(
+        (agents) => this.set({ agents }),
+        () => undefined,
+      );
+    });
   }
 
   stop() {

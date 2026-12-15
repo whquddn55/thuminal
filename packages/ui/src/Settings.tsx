@@ -19,8 +19,8 @@ import {
 import { useEffect, useState } from "react";
 import { renderSVG } from "uqr";
 
-import { DEFAULT_GROUP, FILES_PROTOCOL_MINOR } from "@thuminal/term-core";
-import type { AgentSettings, AgentSettingsState, AppUpdate, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, UpdatesApi } from "@thuminal/term-core";
+import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR } from "@thuminal/term-core";
+import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, UpdatesApi } from "@thuminal/term-core";
 import { type TerminalTheme, themes } from "@thuminal/themes";
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./components/ui/dialog";
@@ -47,7 +47,7 @@ import {
   shortcutLabel,
   useShortcutOverrides,
 } from "./shortcuts";
-import { type SettingsSection, useApp, useModel } from "./store";
+import { type SettingsSection, useApp, useModel, validProfileAlias, validProfileName } from "./store";
 import { DEFAULT_TERMINAL_FONT, FONT_SIZE_MAX, FONT_SIZE_MIN, fontStack } from "./terminal-font";
 import { currentTheme } from "./theme";
 
@@ -331,20 +331,42 @@ function AgentSection() {
   const host = model.services.host;
   const [state, setState] = useState<AgentSettingsState | null>(null);
   const [oldDaemon, setOldDaemon] = useState(false);
+  const [oldProfiles, setOldProfiles] = useState(false);
+  const [oldProfileModels, setOldProfileModels] = useState(true);
   const agentView = useDefaultAgentView();
   useEffect(() => {
     void host.getAgentSettings().then(setState, model.fail);
-    void host.daemon().then((d) => setOldDaemon((d.protocol?.[1] ?? 0) < FILES_PROTOCOL_MINOR), () => undefined);
+    void host.daemon().then((d) => {
+      const minor = d.protocol?.[1] ?? 0;
+      setOldDaemon(minor < FILES_PROTOCOL_MINOR);
+      setOldProfiles(minor < CLAUDE_PROFILES_PROTOCOL_MINOR);
+      setOldProfileModels(minor < CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR);
+    }, () => undefined);
   }, [host, model]);
   if (!state) return null;
   const { settings, skills } = state;
   const change = (next: AgentSettings) => {
     setState({ settings: next, skills });
-    void host.setAgentSettings(next).then(setState, model.fail);
+    void host.setAgentSettings(next).then(
+      (saved) => {
+        setState(saved);
+        model.refreshAgents();
+      },
+      model.fail,
+    );
   };
   const disabled = settings.claude.disabled_skills ?? [];
   const setSkill = (name: string, on: boolean) =>
     change({ ...settings, claude: { ...settings.claude, disabled_skills: on ? disabled.filter((n) => n !== name) : [...disabled, name] } });
+  const profiles = settings.profiles ?? [];
+  const setProfiles = (next: ClaudeProfile[]) => change({ ...settings, profiles: next });
+  const updateProfile = (i: number, patch: Partial<ClaudeProfile>) => setProfiles(profiles.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const addProfile = () => {
+    let n = 1;
+    while (profiles.some((p) => p.name === `profile${n}`)) n += 1;
+    setProfiles([...profiles, blankProfile(`profile${n}`)]);
+  };
+  const removeProfile = (i: number) => setProfiles(profiles.filter((_, j) => j !== i));
   return (
     <>
       <Group title="화면">
@@ -360,6 +382,32 @@ function AgentSection() {
           팀을 만들라고 시키면 팀원 claude를 실행해요. 리더 칸의 [팀원 N]을 누르면 팀원 터미널을 볼 수 있어요.
         </Toggle>
       </Group>
+      {!oldProfiles && (
+        <Group
+          title="claude 프로파일"
+          note="별칭 명령(필수)으로 띄워요. 새 탭 메뉴에도 별칭이 보이고, 설정 폴더는 `~/.claude` 하나를 같이 써요."
+        >
+          {profiles.map((p, i) => (
+            <ProfileCard
+              key={`${i}:${p.name}`}
+              profile={p}
+              others={profiles.filter((_, j) => j !== i)}
+              canFetchModels={!oldProfileModels && typeof host.claudeProfileModels === "function"}
+              onFetchModels={() => host.claudeProfileModels!(p)}
+              onChange={(patch) => updateProfile(i, patch)}
+              onRemove={() => removeProfile(i)}
+            />
+          ))}
+          <div className="flex items-center gap-2 py-1">
+            <button className={button} onClick={addProfile}>
+              프로파일 추가
+            </button>
+            <span className="text-xs text-muted-foreground">
+              예: 이름 <Code>go</Code>, 별칭 <Code>qgo</Code> 또는 <Code>ocgo</Code>, base URL <Code>https://opencode.ai/inference/go/anthropic</Code>, 토큰 파일 <Code>~/.config/ocgo/api-key</Code>
+            </span>
+          </div>
+        </Group>
+      )}
       <Group title="thuminal 스킬" note="바꾸면 다음에 실행하는 claude부터 적용돼요. 이미 열린 셸에서 치는 claude도 마찬가지예요.">
         {skills.length === 0 ? (
           <Row title={<span className="text-muted-foreground">{oldDaemon ? "데몬이 이전 버전이라 고를 수 없어요. 데몬을 다시 시작하면 여기서 골라요." : "플러그인에 스킬이 없어요."}</span>} />
@@ -374,6 +422,200 @@ function AgentSection() {
         )}
       </Group>
     </>
+  );
+}
+
+function blankProfile(name: string): ClaudeProfile {
+  return {
+    name,
+    label: "",
+    alias: name,
+    command: "",
+    base_url: "",
+    model: "",
+    auth_token: "",
+    auth_token_file: "",
+    statusline: "",
+    models_url: "",
+    models: [],
+    env: {},
+    args: [],
+  };
+}
+
+function envText(env: Record<string, string>): string {
+  return Object.entries(env ?? {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
+
+function parseEnv(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const i = trimmed.indexOf("=");
+    if (i <= 0) continue;
+    out[trimmed.slice(0, i).trim()] = trimmed.slice(i + 1);
+  }
+  return out;
+}
+
+function argsText(args: string[]): string {
+  return (args ?? []).join("\n");
+}
+
+function parseArgs(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
+/** claude 프로파일 하나 편집. 글자 칸은 포커스를 잃을 때 저장한다 (타자마다 데몬을 부르지 않게) */
+function ProfileCard({
+  profile,
+  others,
+  canFetchModels,
+  onFetchModels,
+  onChange,
+  onRemove,
+}: {
+  profile: ClaudeProfile;
+  others: ClaudeProfile[];
+  canFetchModels: boolean;
+  onFetchModels: () => Promise<ClaudeProfileModel[]>;
+  onChange: (patch: Partial<ClaudeProfile>) => void;
+  onRemove: () => void;
+}) {
+  const [fetching, setFetching] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const models = profile.models ?? [];
+  const fetchModels = async () => {
+    setFetching(true);
+    setFetchError(null);
+    try {
+      const list = await onFetchModels();
+      onChange({ models: list, ...(profile.model.trim() || !list.length ? {} : { model: list[0].id }) });
+    } catch (e) {
+      setFetchError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setFetching(false);
+    }
+  };
+  const nameOk = validProfileName(profile.name);
+  const alias = profile.alias.trim();
+  const aliasOk = validProfileAlias(alias) && !others.some((p) => p.alias.trim() === alias);
+  const field = (label: string, key: keyof ClaudeProfile, placeholder: string, mono = true) => (
+    <label className="flex min-w-0 flex-col gap-1 text-xs">
+      <span className="text-muted-foreground">{label}</span>
+      <input
+        className={cn(input, mono && "font-mono")}
+        defaultValue={String(profile[key] ?? "")}
+        placeholder={placeholder}
+        spellCheck={false}
+        onBlur={(e) => {
+          if (e.target.value !== String(profile[key] ?? "")) onChange({ [key]: e.target.value });
+        }}
+        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      />
+    </label>
+  );
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-3">
+      <div className="flex items-center gap-2">
+        <span className="shrink-0 text-xs text-muted-foreground">프로파일 이름</span>
+        <input
+          className={cn(input, "w-36 font-mono", !nameOk && "border-destructive")}
+          defaultValue={profile.name}
+          placeholder="go"
+          spellCheck={false}
+          onBlur={(e) => {
+            const name = e.target.value.trim();
+            if (name !== profile.name) onChange({ name });
+          }}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        />
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{alias ? `명령: ${alias}` : ""}</span>
+        <span className="truncate text-xs text-muted-foreground">
+          {!nameOk ? "이름은 영문·숫자·-·_ 로 32자까지" : others.some((p) => p.name === profile.name) ? "같은 이름이 이미 있어요" : ""}
+        </span>
+        <button className={button} onClick={onRemove}>
+          삭제
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {field("표시 이름", "label", "새 탭 메뉴에 보일 이름", false)}
+        {field("별칭 명령 (필수)", "alias", "qlaude")}
+        {field("실행 명령", "command", "claude (대신 실행할 래퍼)", true)}
+        {field("base URL", "base_url", "https://… (ANTHROPIC_BASE_URL)", true)}
+        {field("모델", "model", "모델 id (비우면 그대로)", true)}
+        {field("API 토큰", "auth_token", "비우면 토큰 파일을 읽음", true)}
+        {field("토큰 파일", "auth_token_file", "예: ~/.config/ocgo/api-key (토큰 비웠을 때)", true)}
+        {field("상태줄 명령", "statusline", "비우면 ~/.claude/settings.json", true)}
+        {field("모델 목록 URL (선택)", "models_url", "비우면 base URL 에서 추측", true)}
+      </div>
+      {!aliasOk && <p className="text-xs text-destructive">별칭 명령은 필수예요. 글자나 밑줄로 시작하고 claude · agy 가 아니면서 다른 프로파일과 겹치면 안 돼요.</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={button} disabled={!canFetchModels || fetching} onClick={fetchModels}>
+          {fetching ? "모델 불러오는 중…" : "모델 불러오기"}
+        </button>
+        {models.length > 0 && (
+          <button className={button} onClick={() => onChange({ models: [] })}>
+            목록 지우기
+          </button>
+        )}
+        <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+          {!canFetchModels
+            ? "데몬을 다시 시작하면 공급자 모델 목록을 불러올 수 있어요."
+            : models.length > 0
+              ? `모델 ${models.length}개. /model 에 기본 4종 대신 이 목록이 보여요`
+              : "모델 목록을 불러오면 /model 에 기본 Fable·Opus·Sonnet·Haiku 대신 그 모델들만 보여요"}
+        </span>
+      </div>
+      {fetchError && <p className="text-xs text-destructive">모델 목록을 불러오지 못했어요: {fetchError}</p>}
+      {models.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-muted-foreground">불러온 모델 {models.length}개 보기</summary>
+          <ul className="mt-1 max-h-36 overflow-y-auto rounded border p-1 font-mono text-2xs thm-scroll">
+            {models.map((m) => (
+              <li key={m.id} className="truncate" title={m.description || m.name || m.id}>
+                {m.name || m.id}
+                <span className="text-muted-foreground"> ({m.id})</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="text-muted-foreground">추가 인자 (한 줄에 하나)</span>
+          <textarea
+            className={cn(input, "h-auto min-h-14 resize-y py-1 font-mono leading-5")}
+            defaultValue={argsText(profile.args)}
+            placeholder={"--mcp-config /path/mcp.json\n--disallowedTools WebSearch"}
+            spellCheck={false}
+            onBlur={(e) => {
+              const next = parseArgs(e.target.value);
+              if (JSON.stringify(next) !== JSON.stringify(profile.args ?? [])) onChange({ args: next });
+            }}
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="text-muted-foreground">환경 변수 (KEY=VALUE, 한 줄에 하나)</span>
+          <textarea
+            className={cn(input, "h-auto min-h-14 resize-y py-1 font-mono leading-5")}
+            defaultValue={envText(profile.env)}
+            placeholder={"CLAUDE_CODE_MAX_CONTEXT_TOKENS=470000"}
+            spellCheck={false}
+            onBlur={(e) => {
+              const next = parseEnv(e.target.value);
+              if (JSON.stringify(next) !== JSON.stringify(profile.env ?? {})) onChange({ env: next });
+            }}
+          />
+        </label>
+      </div>
+    </div>
   );
 }
 

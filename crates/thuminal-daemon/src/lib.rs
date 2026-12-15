@@ -17,6 +17,7 @@ pub mod manager;
 pub mod orca;
 pub mod persist;
 pub mod procs;
+pub mod profile_models;
 pub mod push;
 pub mod remote;
 pub mod repo_icon;

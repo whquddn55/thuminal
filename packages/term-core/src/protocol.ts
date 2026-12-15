@@ -33,6 +33,8 @@ export type AgentState = "idle" | "working" | "needs_attention" | "failed";
 
 export interface AgentInfo {
   kind: string;
+  /** claude 프로파일 이름. 기본 claude 이면 null */
+  profile?: string | null;
   session_id: string | null;
   transcript: string | null;
   state: AgentState;
@@ -276,6 +278,11 @@ export const EXEC_PROTOCOL_MINOR = 15;
  * 옛 데몬은 agy 기록을 claude 기록으로 읽어 빈 대화를 주므로 agy 칸은 원본으로만 본다
  */
 export const AGY_CHAT_PROTOCOL_MINOR = 16;
+
+/** 이 부 버전부터 데몬이 claude 프로파일 (`AgentSettings.profiles`, `AgentInfo.profile`)을 지원한다 */
+export const CLAUDE_PROFILES_PROTOCOL_MINOR = 18;
+/** 이 부 버전부터 데몬이 프로파일 공급자의 모델 목록을 불러 준다 (`claude_profile_models`) */
+export const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR = 19;
 
 /** `exec` 결과 (Rust `ExecResult`). 출력은 하나마다 4MB 까지 */
 export interface ExecResult {
@@ -618,6 +625,48 @@ export interface AgentSettings {
     /** thuminal claude 플러그인에서 끈 스킬 이름들 (옛 데몬은 보내지 않는다) */
     disabled_skills?: string[];
   };
+  /** 별칭 명령(예: `qlaude`)으로 고르는 claude 프로파일들 (데몬 부 판 `CLAUDE_PROFILES_PROTOCOL_MINOR` 부터) */
+  profiles?: ClaudeProfile[];
+}
+
+/** claude 프로파일 하나. 설정 폴더는 격리하지 않고 `~/.claude` 를 같이 쓴다 */
+export interface ClaudeProfile {
+  /** 프로파일 내부 이름. 실행기 파일 이름(`shell/profiles/<name>`)에 쓴다 */
+  name: string;
+  /** 새 탭 메뉴 · 설정에 보일 이름. 비면 name */
+  label: string;
+  /** 셸에 정의하는 별칭 명령 (예: `qlaude`). 비면 이 프로파일은 쓸 수 없다 */
+  alias: string;
+  /** claude 대신 실행할 명령 (예: `qlaude`, `glaude`). 비면 `claude` */
+  command: string;
+  /** `ANTHROPIC_BASE_URL` */
+  base_url: string;
+  /** 기본 모델. 정하면 모델 env 들을 채운다 (env 가 덮는다) */
+  model: string;
+  /** `ANTHROPIC_AUTH_TOKEN` 으로 넣을 값. 비면 `auth_token_file` 에서 읽는다 */
+  auth_token: string;
+  /** `ANTHROPIC_AUTH_TOKEN` 을 읽을 파일 */
+  auth_token_file: string;
+  /** 이 프로파일의 상태줄 명령. 비면 사용자 `settings.json` 의 `statusLine.command` */
+  statusline: string;
+  /** 모델 목록을 받을 주소. 비면 `base_url` 에서 추측한다 */
+  models_url?: string;
+  /** 공급자에서 불러온 모델 목록. 있으면 기본 4종 대신 이 목록만 `/model` 에 띄운다 */
+  models?: ClaudeProfileModel[];
+  /** 추가 환경 변수 */
+  env: Record<string, string>;
+  /** claude 에 넘길 추가 인자 */
+  args: string[];
+}
+
+/** 프로파일이 공급자에서 불러온 모델 하나 (`/model` 목록 줄) */
+export interface ClaudeProfileModel {
+  /** 공급자에 보내는 모델 id */
+  id: string;
+  /** 화면에 보일 이름. 비면 id */
+  name?: string;
+  /** 짧은 설명 */
+  description?: string;
 }
 
 /** thuminal claude 플러그인의 스킬 하나 (`skills/<name>/SKILL.md`) */

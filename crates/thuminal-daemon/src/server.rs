@@ -235,6 +235,7 @@ impl Server {
             Request::ReportAgent {
                 session,
                 kind,
+                profile,
                 event,
                 agent_session_id,
                 transcript,
@@ -248,6 +249,7 @@ impl Server {
             } => {
                 let report = crate::manager::AgentReport {
                     kind,
+                    profile,
                     event,
                     agent_session_id,
                     transcript,
@@ -418,6 +420,10 @@ impl Server {
                 .await
                 .map(|models| Response::ClaudeModels { models })
                 .map_err(|e| ErrorBody { code: ErrorCode::Internal, message: e.to_string() }),
+            Request::ClaudeProfileModels { profile } => match crate::profile_models::fetch(&profile).await {
+                Ok(models) => Ok(Response::ClaudeProfileModels { models }),
+                Err(message) => Err(ErrorBody { code: ErrorCode::InvalidRequest, message }),
+            },
             Request::AgentImage { session, id, thumb } => {
                 let m = m.clone();
                 tokio::task::spawn_blocking(move || m.agent_image(session, &id, thumb))
@@ -679,6 +685,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::AgentChat { .. } => "agent_chat",
         Request::ReportAgentUsage { .. } => "report_agent_usage",
         Request::ClaudeModels => "claude_models",
+        Request::ClaudeProfileModels { .. } => "claude_profile_models",
         Request::AgentSessions { .. } => "agent_sessions",
         Request::ClaudeCommands { .. } => "claude_commands",
         Request::GetChatDraft { .. } => "get_chat_draft",
@@ -727,6 +734,7 @@ fn is_slow(r: &Request) -> bool {
             | Request::AgentImage { .. }
             | Request::AgentChat { .. }
             | Request::ClaudeModels
+            | Request::ClaudeProfileModels { .. }
             | Request::AgentSessions { .. }
             | Request::ClaudeCommands { .. }
     )

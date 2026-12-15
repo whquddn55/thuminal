@@ -8,6 +8,8 @@ import type {
   ChatDraftWire,
   ClaudeCommand,
   ClaudeModel,
+  ClaudeProfile,
+  ClaudeProfileModel,
   AgentImage,
   AgentSettings,
   PluginSkill,
@@ -377,6 +379,8 @@ export interface HostApi {
   /** 에이전트를 띄울 때 붙일 옵션 (데몬이 들고 있다) */
   getAgentSettings(): Promise<AgentSettingsState>;
   setAgentSettings(settings: AgentSettings): Promise<AgentSettingsState>;
+  /** 프로파일 공급자의 모델 목록 API(`/v1/models` 등)를 불러 정규화한다. 데몬 부 판 `CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR` 부터 */
+  claudeProfileModels?(profile: ClaudeProfile): Promise<ClaudeProfileModel[]>;
   /** 사용자 로그인 셸 PATH 에 있는 명령만 돌려준다 (설치된 에이전트 찾기) */
   findCommands(names: string[]): Promise<string[]>;
   /**
