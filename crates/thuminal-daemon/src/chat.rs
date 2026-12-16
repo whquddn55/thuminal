@@ -782,7 +782,7 @@ mod tests {
 
         // 같은 경로에 기록이 다시 쓰여 길어져도(앞 대화가 다시 붙은 것) 지문이 다르면 처음부터 읽는다
         let rewritten: Vec<u8> = (0..8)
-            .map(|n| line(json!({"type":"user","uuid":format!("r{n}"),"message":{"content":format!("다시 쓴 글 {n}")}})))
+            .flat_map(|n| line(json!({"type":"user","uuid":format!("r{n}"),"message":{"content":format!("다시 쓴 글 {n}")}})))
             .collect();
         assert!(rewritten.len() as u64 > d.offset, "크기만 보면 이어 읽을 수 있는 경우");
         std::fs::write(&path, &rewritten).unwrap();
