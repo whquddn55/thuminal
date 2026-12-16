@@ -44,7 +44,7 @@ import {
 import type { AppUpdate, UpdateProgress } from "@thuminal/term-core";
 import { AGENTS } from "./agents";
 import { bootFinish, bootTrack } from "./boot";
-import { pageKey, setPage } from "./browser-state";
+import { pageKey, pageStore, setPage } from "./browser-state";
 import { DEFAULT_GROUP_NAME, moveRepo, NEW_GROUP_NAME, normalizeGroups, removeGroup, shiftGroup } from "./groups";
 import { activeTab, focusedPane, paneOfSession, panesOf, sameDoc, sessionsOf } from "./layout";
 import type { Services } from "./services";
@@ -52,6 +52,7 @@ import type { LinkTarget } from "./links";
 import { logNotice, markNoticesRead } from "./notice-log";
 import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatReconnected, chatRemoved, chatSupported, chatViewStore, setAgentView } from "./chat/chat-state";
 import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySettings, saveNotifySettings, teammatePending } from "./notifications";
+import { tabTitle } from "./tab-title";
 import { TerminalController } from "./terminal-controller";
 import type { ResolvedLink } from "./terminal-link-hover";
 import {
@@ -174,6 +175,8 @@ export interface AppState {
   claudeProfiles: ClaudeProfile[];
   /** 세션마다 마지막으로 본 때 (ms)와 그 세션의 만든 때. 키는 `<호스트>|<세션>` (로컬은 세션 번호). 다시 켜도 남는다 */
   seenSessions: Record<string, SeenSession>;
+  /** 터미널 알림(OSC 9 · 777)처럼 세션 정보에 남지 않는 알릴 일. 본 때가 아니라 보았는지로 지운다 */
+  sessionPings: Record<string, SeenSession>;
   /** 옛 버전의 워크스페이스별 마지막으로 본 때. 세션 기록이 없을 때만 쓴다 */
   seen: Record<string, number>;
   /** 최근에 고른 곳의 `placeKey` (앞이 가장 최근). ⌘J 빈 검색이 이 순서로 보인다 */
@@ -235,6 +238,7 @@ const FLOATING_KEY = "thuminal.floating";
 const SIDEBAR_KEY = "thuminal.sidebarWidth";
 const SEEN_KEY = "thuminal.seen";
 const SEEN_SESSIONS_KEY = "thuminal.seenSessions";
+const SESSION_PINGS_KEY = "thuminal.sessionPings";
 const SIDEBAR_OPEN_KEY = "thuminal.sidebarOpen";
 const RECENT_KEY = "thuminal.recent";
 const RIGHT_WIDTH_KEY = "thuminal.rightWidth";
@@ -266,6 +270,7 @@ export const WINDOW_KEYS = [
   "sidebarWidth",
   "sidebarOpen",
   "seenSessions",
+  "sessionPings",
   "seen",
   "recent",
   "notify",
@@ -360,6 +365,7 @@ export class AppModel {
       agents: [],
       claudeProfiles: [],
       seenSessions: loadJson<Record<string, SeenSession>>(SEEN_SESSIONS_KEY, {}),
+      sessionPings: loadJson<Record<string, SeenSession>>(SESSION_PINGS_KEY, {}),
       seen: loadJson<Record<string, number>>(SEEN_KEY, {}),
       recent: JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[],
       creating: [],
@@ -536,9 +542,15 @@ export class AppModel {
           }
         })
       : undefined;
-    // 창이 다시 앞에 오면 보이는 칸의 알림을 읽은 것으로 한다
-    const onFocus = () => this.syncNoticesRead();
-    if (this.isRoot) window.addEventListener("focus", onFocus);
+    // 창이 다시 앞에 오면 보이는 칸을 본 것으로 친다 (탭 안 읽음 · 알림 목록 · 사이드바가 같은 기준을 쓴다)
+    const onFocus = () => {
+      this.markVisibleSeen();
+      this.syncNoticesRead();
+    };
+    if (this.isRoot) {
+      window.addEventListener("focus", onFocus);
+      document.addEventListener("visibilitychange", onFocus);
+    }
     const offHosts = this.isRoot ? host.hosts?.onChange((list) => this.syncHosts(list)) : undefined;
     this.unsubscribe = () => {
       offFloatSeen?.();
@@ -548,6 +560,7 @@ export class AppModel {
       offBadge();
       offHosts?.();
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
     };
     // 테마는 데몬 답을 기다리지 않고 입힌다 (엔진 기본색도 터미널이 붙기 전에 맞춘다)
     void this.applyTheme();
@@ -687,7 +700,7 @@ export class AppModel {
       t(host.listWorktrees()),
       t(host.getLayout()),
     ]);
-    const seenSessions = this.reconcileSeenSessions(sessions, layouts);
+    const { seenSessions, sessionPings } = this.reconcileSessionSeen(sessions, layouts);
     this.set({
       sessions: Object.fromEntries(sessions.map((s) => [s.id, s])),
       repos,
@@ -695,20 +708,25 @@ export class AppModel {
       worktrees,
       layouts: Object.fromEntries(layouts.map((l) => [l.workspace, l])),
       seenSessions,
+      sessionPings,
     });
     localStorage.setItem(SEEN_SESSIONS_KEY, JSON.stringify(this.root.get().seenSessions));
+    localStorage.setItem(SESSION_PINGS_KEY, JSON.stringify(this.root.get().sessionPings));
   }
 
   /**
    * 데몬 세션 목록에 맞춰 이 호스트의 세션별 읽음 기록을 옮기고 버린다.
    * 되살아난 세션(restored_from)은 이전 번호의 기록을 이어받고, 번호만 다시 쓰인 다른 세션은 만든 때(created_at)가 달라 버린다
    */
-  private reconcileSeenSessions(sessions: SessionInfo[], layouts: WorkspaceLayout[]): Record<string, SeenSession> {
+  private reconcileSessionSeen(sessions: SessionInfo[], layouts: WorkspaceLayout[]): { seenSessions: Record<string, SeenSession>; sessionPings: Record<string, SeenSession> } {
     const cur = this.root.get().seenSessions;
+    const pings = this.root.get().sessionPings;
     const legacy = this.root.get().seen;
     const next: Record<string, SeenSession> = {};
+    const nextPings: Record<string, SeenSession> = {};
     const mine = (k: string) => (this.hostKey ? k.startsWith(`${this.hostKey}|`) : !k.includes("|"));
     for (const [k, v] of Object.entries(cur)) if (!mine(k)) next[k] = v;
+    for (const [k, v] of Object.entries(pings)) if (!mine(k)) nextPings[k] = v;
     for (const s of sessions) {
       const key = sessionSeenKey(this.hostKey, s.id);
       let at = 0;
@@ -724,8 +742,15 @@ export class AppModel {
         if (ws) at = legacy[this.placeKey(ws)] ?? 0;
       }
       if (at > 0) next[key] = { at, created: s.created_at };
+      let ping: SeenSession | undefined = pings[key];
+      if (!ping || ping.created !== s.created_at) ping = undefined;
+      if (s.restored_from !== null) {
+        const old = pings[sessionSeenKey(this.hostKey, s.restored_from)];
+        if (old && (!ping || old.at > ping.at)) ping = old;
+      }
+      if (ping) nextPings[key] = ping;
     }
-    return next;
+    return { seenSessions: next, sessionPings: nextPings };
   }
 
   private async refreshWorkspace() {
@@ -865,9 +890,14 @@ export class AppModel {
       case "terminal_colors_changed":
         // 다른 창이나 CLI 가 바꿨다. 화면 테마는 앱 설정이 정하므로 따로 하지 않는다
         return;
-      case "session_notification":
-        this.notifySession(e.session, { kind: "bell", subtitle: e.title || "터미널 알림", body: e.body });
+      case "session_notification": {
+        // OSC 9 · 777 알림은 세션 정보(bell_at · agent)에 남지 않으므로 따로 안 읽음 표시를 남긴다.
+        // 띄운 알림 기록 · 탭 종 · 사이드바가 모두 이 세션의 읽음 상태 하나를 본다
+        const n = { kind: "bell" as const, subtitle: e.title || "터미널 알림", body: e.body };
+        if (!this.watching(e.session)) this.pingSession(e.session);
+        this.notifySession(e.session, n);
         return;
+      }
       case "workspace_changed":
         void this.refreshWorkspace().then(
           () => void this.refreshStatus(),
@@ -1101,9 +1131,13 @@ export class AppModel {
     return this.unreadAt(ws, s) > 0;
   }
 
-  /** 지금 화면에 보이는 탭들의 세션. 메인 면은 메인에 뜬 호스트의 고른 워크스페이스, 플로팅은 플로팅 패널이 비추는 호스트다 */
-  private visibleSessionIds(s: AppState = this.get()): Set<SessionId> {
+  /**
+   * 지금 실제로 보고 있는 탭들의 세션. 메인 면은 메인에 뜬 호스트의 고른 워크스페이스, 플로팅은 플로팅 패널이 비추는 호스트다.
+   * 창이 뒤에 있거나 숨었으면 아무것도 보고 있지 않다 (그때 보낸 운영체제 알림이 탭 · 알림 목록 · 사이드바에서 모두 안 읽음으로 남는다)
+   */
+  private watchedSessionIds(s: AppState = this.get()): Set<SessionId> {
     const ids = new Set<SessionId>();
+    if (!document.hasFocus() || document.visibilityState === "hidden") return ids;
     const add = (tab: Tab | null) => {
       if (!tab) return;
       for (const p of panesOf(tab.root)) if (p.type === "terminal") ids.add(p.session);
@@ -1124,37 +1158,96 @@ export class AppModel {
     return at;
   }
 
-  /** 세션 하나의 안 읽은 일 가운데 가장 늦은 때. 마지막으로 본 때보다 늦은 것만 센다 */
+  /** 세션 하나의 안 읽은 일 가운데 가장 늦은 때. 마지막으로 본 때보다 늦은 것과 아직 보지 않은 터미널 알림(ping)을 센다 */
   private sessionUnreadAt(id: SessionId, s: AppState): number {
     const x = s.sessions[id];
     if (!x) return 0;
-    const rec = s.seenSessions[sessionSeenKey(this.hostKey, id)];
+    const key = sessionSeenKey(this.hostKey, id);
+    const rec = s.seenSessions[key];
     // 세션 번호만 다시 쓰인 다른 세션이면 만든 때가 달라 기록을 쓰지 않는다
     const seen = rec && rec.created === x.created_at ? rec.at : 0;
     const at = this.sessionActivityAt(x, s);
-    return at > seen ? at : 0;
+    let unread = at > seen ? at : 0;
+    const ping = s.sessionPings[key];
+    if (ping && ping.created === x.created_at && ping.at > unread) unread = ping.at;
+    return unread;
   }
 
-  /** 안 읽은 일 가운데 가장 늦은 때 (ms). 지금 보이는 탭의 세션은 빼고 본다 */
+  /** 세션 하나가 안 읽음인지 (지금 보고 있는 칸이면 읽음) */
+  sessionUnread(id: SessionId, s: AppState = this.get()): boolean {
+    if (this.watchedSessionIds(s).has(id)) return false;
+    return this.sessionUnreadAt(id, s) > 0;
+  }
+
+  /** 안 읽은 일 가운데 가장 늦은 때 (ms). 지금 보고 있는 탭의 세션은 빼고 본다 */
   unreadAt(ws: WorkspaceId, s: AppState = this.get()): number {
-    const visible = this.visibleSessionIds(s);
+    const watched = this.watchedSessionIds(s);
     let at = 0;
     for (const id of sessionsOf(s.layouts[ws])) {
-      if (visible.has(id)) continue;
+      if (watched.has(id)) continue;
       const t = this.sessionUnreadAt(id, s);
       if (t > at) at = t;
     }
     return at;
   }
 
-  /** 탭 하나에 안 읽은 일이 있는지. 지금 보이는 탭의 세션은 세지 않는다 */
+  /** 탭 하나에 안 읽은 일이 있는지. 지금 보고 있는 탭의 세션은 세지 않는다 */
   unreadTab(_ws: WorkspaceId, tab: Tab, s: AppState = this.get()): boolean {
-    const visible = this.visibleSessionIds(s);
+    const watched = this.watchedSessionIds(s);
     for (const p of panesOf(tab.root)) {
-      if (p.type !== "terminal" || visible.has(p.session)) continue;
+      if (p.type !== "terminal" || watched.has(p.session)) continue;
       if (this.sessionUnreadAt(p.session, s) > 0) return true;
     }
     return false;
+  }
+
+  /** 안 읽은 탭 목록 (한 탭에 여러 세션이 안 읽음이면 가장 늦은 것 하나). 사이드바 "안 읽음" 묶음이 워크트리 통째가 아니라 탭마다 보인다 */
+  unreadTabs(s: AppState = this.get()): { ws: WorkspaceId; tab: Tab; session: SessionId; at: number }[] {
+    const watched = this.watchedSessionIds(s);
+    const list: { ws: WorkspaceId; tab: Tab; session: SessionId; at: number }[] = [];
+    for (const [ws, layout] of Object.entries(s.layouts)) {
+      for (const tab of layout.tabs) {
+        let hit: { session: SessionId; at: number } | null = null;
+        for (const p of panesOf(tab.root)) {
+          if (p.type !== "terminal" || watched.has(p.session)) continue;
+          const at = this.sessionUnreadAt(p.session, s);
+          if (at > 0 && (!hit || at > hit.at)) hit = { session: p.session, at };
+        }
+        if (hit) list.push({ ws, tab, session: hit.session, at: hit.at });
+      }
+    }
+    return list;
+  }
+
+  /** 그 워크스페이스에서 안 읽은 탭의 세션들 (안 읽음 묶음의 워크트리 카드가 그 세션만 그린다) */
+  unreadTabSessions(ws: WorkspaceId, s: AppState = this.get()): SessionId[] {
+    return this.unreadTabs(s)
+      .filter((x) => x.ws === ws)
+      .map((x) => x.session);
+  }
+
+  /** 워크스페이스 안 안 읽은 탭 수 */
+  unreadTabCount(ws: WorkspaceId, s: AppState = this.get()): number {
+    const watched = this.watchedSessionIds(s);
+    const layout = s.layouts[ws];
+    if (!layout) return 0;
+    let n = 0;
+    for (const tab of layout.tabs) {
+      const unread = panesOf(tab.root).some((p) => p.type === "terminal" && !watched.has(p.session) && this.sessionUnreadAt(p.session, s) > 0);
+      if (unread) n++;
+    }
+    return n;
+  }
+
+  /** 터미널 알림(OSC 9 · 777)처럼 세션 정보에 남지 않는 알릴 일을 안 읽음으로 남긴다 */
+  private pingSession(id: SessionId) {
+    const s = this.get();
+    const x = s.sessions[id];
+    if (!x) return;
+    const key = sessionSeenKey(this.hostKey, id);
+    const next = { ...this.root.get().sessionPings, [key]: { at: Date.now(), created: x.created_at } };
+    this.set({ sessionPings: next });
+    localStorage.setItem(SESSION_PINGS_KEY, JSON.stringify(this.root.get().sessionPings));
   }
 
   /** 세션들을 지금 본 것으로 친다. 화면 시계(원격이면 그 컴퓨터 시계와 다를 수 있다) 대신 데몬이 준 알림 시각까지만 올린다 */
@@ -1165,29 +1258,45 @@ export class AppModel {
       const x = s.sessions[id];
       if (x) at = Math.max(at, x.bell_at ?? 0, x.agent?.turn_ended_at ?? 0, x.agent?.updated_at ?? 0);
     }
-    if (at === 0) return;
-    const next = { ...this.root.get().seenSessions };
+    const rootState = this.root.get();
+    const nextSeen = { ...rootState.seenSessions };
+    const nextPings = { ...rootState.sessionPings };
     let changed = false;
+    let pingChanged = false;
     for (const id of ids) {
       const x = s.sessions[id];
       if (!x) continue;
       const key = sessionSeenKey(this.hostKey, id);
-      const prev = next[key];
-      const same = prev && prev.created === x.created_at ? prev.at : 0;
-      const val = Math.max(same, at);
-      if (!prev || prev.created !== x.created_at || prev.at !== val) {
-        next[key] = { at: val, created: x.created_at };
-        changed = true;
+      const ping = nextPings[key];
+      if (ping && ping.created === x.created_at) {
+        delete nextPings[key];
+        pingChanged = true;
+      }
+      if (at > 0) {
+        const prev = nextSeen[key];
+        const same = prev && prev.created === x.created_at ? prev.at : 0;
+        const val = Math.max(same, at);
+        if (!prev || prev.created !== x.created_at || prev.at !== val) {
+          nextSeen[key] = { at: val, created: x.created_at };
+          changed = true;
+        }
       }
     }
-    if (!changed) return;
-    this.set({ seenSessions: next });
-    localStorage.setItem(SEEN_SESSIONS_KEY, JSON.stringify(this.root.get().seenSessions));
+    if (changed || pingChanged) {
+      this.set({
+        ...(changed ? { seenSessions: nextSeen } : {}),
+        ...(pingChanged ? { sessionPings: nextPings } : {}),
+      });
+      if (changed) localStorage.setItem(SEEN_SESSIONS_KEY, JSON.stringify(this.root.get().seenSessions));
+      if (pingChanged) localStorage.setItem(SESSION_PINGS_KEY, JSON.stringify(this.root.get().sessionPings));
+    }
+    // 알림 목록의 읽음도 같은 세션 기준으로 맞춘다 (LNB 위 알림 단추와 탭 종이 어긋나지 않게)
+    markNoticesRead((e) => e.kind !== "test" && e.host === this.hostKey && ids.includes(e.session));
   }
 
-  /** 지금 보이는 면의 활성 탭 세션들을 읽음으로 처리한다 (탭이나 워크스페이스를 옮기기 전후에 부른다) */
+  /** 지금 보고 있는 면의 활성 탭 세션들을 읽음으로 처리한다 (탭이나 워크스페이스를 옮기기 전후에 부른다) */
   private markVisibleSeen(s: AppState = this.get()) {
-    const ids = [...this.visibleSessionIds(s)];
+    const ids = [...this.watchedSessionIds(s)];
     if (ids.length) this.markSessionsSeen(ids, s);
   }
 
@@ -1199,13 +1308,26 @@ export class AppModel {
     this.markSessionsSeen(ids, s);
   }
 
-  /** 지금 보이는 탭에 새 이벤트가 왔으면 바로 읽음으로 둔다 (나중에 다른 탭으로 옮겨도 이 탭이 안 읽음으로 남지 않게) */
+  /** 지금 보고 있는 탭에 새 이벤트가 왔으면 바로 읽음으로 둔다 (나중에 다른 탭으로 옮겨도 이 탭이 안 읽음으로 남지 않게) */
   private markVisibleSession(id: SessionId) {
-    if (this.visibleSessionIds(this.get()).has(id)) this.markSessionsSeen([id]);
+    if (this.watchedSessionIds(this.get()).has(id)) this.markSessionsSeen([id]);
   }
 
   /** 상태 칸을 눌러 워크스페이스 전체를 읽음으로 돌린다 */
   markRead = (ws: WorkspaceId) => this.markSessionsSeen(sessionsOf(this.get().layouts[ws]));
+
+  /** 한 세션(탭)만 읽음으로 돌린다 */
+  markSessionRead = (session: SessionId) => this.markSessionsSeen([session]);
+
+  /** 모든 호스트의 안 읽은 탭과 알림 목록을 한 번에 읽음으로 돌린다 */
+  markAllRead = () => {
+    for (const m of this.root.models()) {
+      const s = m.get();
+      const ids = Object.values(s.layouts).flatMap((l) => sessionsOf(l));
+      if (ids.length) m.markSessionsSeen(ids, s);
+    }
+    markNoticesRead();
+  };
 
   /** 워크트리 방문 기록의 `placeKey` (⌘⌥← → 로 오간다. root 가 든다). 기록 안에서 옮겨 다닐 때는 쌓지 않는다 */
   private history: string[] = [];
@@ -1319,22 +1441,16 @@ export class AppModel {
     const prefix = name ? `${name} · ` : "";
     if (ws === FLOATING_WORKSPACE) return `${prefix}플로팅 터미널`;
     if (ws === OTHER_WORKSPACE) return `${prefix}워크트리 밖 터미널`;
-    const w = this.get().worktrees.find((x) => x.path === ws);
-    return prefix + (w ? worktreeTitle(w) : baseName(ws));
+    const state = this.get();
+    const w = state.worktrees.find((x) => x.path === ws);
+    if (!w) return prefix + baseName(ws);
+    const repo = state.repos.find((r) => r.id === w.repo)?.name;
+    return `${prefix}${repo ? `${repo} · ` : ""}${worktreeTitle(w)}`;
   }
 
-  /** 지금 그 칸을 보고 있는지: 앱이 앞에 있고, 그 면(메인 · 플로팅 패널)에 키보드가 있고, 그 칸이 보이는 탭에 있다 */
+  /** 지금 그 칸을 보고 있는지: 탭 안 읽음 · 알림 목록 · 사이드바가 모두 이 함수 하나의 기준을 쓴다 */
   private watching(session: SessionId): boolean {
-    if (!document.hasFocus()) return false;
-    const s = this.get();
-    const at = paneOfSession(Object.values(s.layouts), session);
-    if (!at) return false;
-    const ws = at.layout.workspace;
-    // 플로팅 패널이 떠 있어도 메인에서 일하는 중이면 그 칸을 보고 있는 것이 아니다 (원격 컴퓨터 플로팅도 마찬가지)
-    if (s.focusArea !== (ws === FLOATING_WORKSPACE ? "floating" : "main")) return false;
-    // 플로팅 워크스페이스는 (원격 컴퓨터 것도) 플로팅 패널이 그 호스트를 비추고 있을 때만 보인다
-    const shown = ws === FLOATING_WORKSPACE ? this.floatingShown(s) : ws === s.active && s.activeHost === this.hostKey;
-    return shown && activeTab(at.layout)?.id === at.tab.id;
+    return this.watchedSessionIds(this.get()).has(session);
   }
 
   private notifySession(session: SessionId, n: Notice): boolean {
@@ -1346,8 +1462,14 @@ export class AppModel {
     if (!at) return false;
     const id = this.root.noticeId(this.hostKey, session);
     const title = this.workspaceTitle(at.layout.workspace);
-    void notify({ title, subtitle: n.subtitle, body: n.body, session: id, sound: s.notify.sound }).then(
-      () => logNotice({ at: Date.now(), host: this.hostKey, session, kind: n.kind, title, subtitle: n.subtitle, body: n.body }),
+    const tab = tabTitle(at.tab, s.sessions, pageStore.getState(), this.hostKey);
+    const shownTitle = tab && tab !== title ? `${title} · ${tab}` : title;
+    void notify({ title: shownTitle, subtitle: n.subtitle, body: n.body, session: id, sound: s.notify.sound }).then(
+      () => {
+        // 알림을 띄우는 사이에 그 탭을 봤으면 이미 읽은 알림으로 남긴다
+        const read = this.sessionUnreadAt(session, this.get()) === 0;
+        logNotice({ at: Date.now(), host: this.hostKey, session, kind: n.kind, title, tab, subtitle: n.subtitle, body: n.body, read });
+      },
       () => undefined,
     );
     return true;
@@ -1416,6 +1538,8 @@ export class AppModel {
       if (!this.floatingShown(s)) void this.openFloating();
     } else if (ws !== s.active || s.activeHost !== this.hostKey) this.select(ws);
     if (activeTab(at.layout)?.id !== at.tab.id) this.selectTab(at.tab.id);
+    // 알림 · 안 읽음 목록에서 골라 그 탭을 여는 것은 본 것으로 친다
+    this.markSessionsSeen([session]);
     this.focusPane(at.pane.id);
   };
 

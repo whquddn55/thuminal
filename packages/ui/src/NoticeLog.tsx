@@ -31,9 +31,11 @@ export function NoticeButton() {
   const unread = useNoticeLog(unreadNotices);
   const go = (e: NoticeEntry) => {
     if (e.kind === "test") return;
-    markNoticesRead((x) => x === e);
     if (model.root.revealNotice(e.host, e.session)) setOpen(false);
-    else model.notice("그 칸은 이미 닫혔어요");
+    else {
+      markNoticesRead((x) => x === e);
+      model.notice("그 칸은 이미 닫혔어요");
+    }
   };
   const text = "rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground";
 
@@ -61,7 +63,7 @@ export function NoticeButton() {
             시험 알림
           </button>
           {unread > 0 && (
-            <button className={text} onClick={() => markNoticesRead()}>
+            <button className={text} onClick={() => model.root.markAllRead()}>
               모두 읽음
             </button>
           )}
@@ -84,10 +86,13 @@ export function NoticeButton() {
                 <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", DOT[e.kind])} />
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-1.5 text-xs">
-                    <span className={cn("min-w-0 truncate", e.read || e.kind === "test" ? "font-normal" : "font-semibold")}>{e.title}</span>
+                    <span className={cn("min-w-0 truncate", e.read || e.kind === "test" ? "font-normal" : "font-semibold")}>{e.tab || e.title}</span>
                     <span className="ml-auto shrink-0 text-2xs tabular-nums text-muted-foreground">{when(e.at)}</span>
                   </span>
-                  <span className="block truncate text-xs text-muted-foreground">{e.subtitle}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {e.tab ? `${e.title} · ` : ""}
+                    {e.subtitle}
+                  </span>
                   {e.body && <span className="line-clamp-2 text-2xs text-muted-foreground/80">{e.body}</span>}
                 </span>
               </button>

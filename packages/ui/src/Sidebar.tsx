@@ -37,7 +37,9 @@ import {
   type RemoteHost,
   type RepoGroup,
   type RepoInfo,
+  type SessionId,
   type SessionInfo,
+  type Tab,
   type WorkspaceId,
   type WorktreeGroup,
   type WorktreeInfo,
@@ -72,7 +74,7 @@ import { agentLabel } from "./agent-title";
 import { NoticeButton } from "./NoticeLog";
 import { GroupSection } from "./GroupSection";
 import { groupKey, NEW_GROUP_NAME, normalizeGroups } from "./groups";
-import { paneOfSession, sessionsOf } from "./layout";
+import { sessionsOf } from "./layout";
 import { descendantsOf, lineageCounts, lineageKey, loadCollapsed, toggleCollapsed, worktreeForest } from "./lineage";
 import { cn } from "./lib/utils";
 import { IS_MAC, keyLabel, primaryMod } from "./platform";
@@ -420,24 +422,17 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
   );
 }
 
-/** 모든 호스트의 안 읽은 워크스페이스 (늦게 온 차례). 어느 호스트 상태가 바뀌어도 목록이 달라질 때만 다시 그린다 */
-function useUnreadPlaces(): { m: AppModel; ws: string; at: number }[] {
+/** 모든 호스트의 안 읽은 탭 (늦게 온 차례). 어느 호스트 상태가 바뀌어도 목록이 달라질 때만 다시 그린다 */
+function useUnreadTabs(): { m: AppModel; ws: WorkspaceId; tab: Tab; session: SessionId; at: number }[] {
   const root = useModel().root;
   const hosts = useApp((s) => s.remoteHosts);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const list = () =>
     root
       .models()
-      .flatMap((m) => {
-        const s = m.get();
-        return Object.keys(s.layouts)
-          .flatMap((ws) => {
-            const at = m.unreadAt(ws, s);
-            return at ? [{ m, ws, at }] : [];
-          });
-      })
+      .flatMap((m) => m.unreadTabs(m.get()).map((x) => ({ m, ...x })))
       .sort((a, b) => b.at - a.at);
-  const key = (l: ReturnType<typeof list>) => l.map((p) => `${p.m.hostKey}|${p.ws}`).join("\n");
+  const key = (l: ReturnType<typeof list>) => l.map((p) => `${p.m.hostKey}|${p.ws}|${p.tab.id}|${p.session}`).join("\n");
   useEffect(() => {
     let last = key(list());
     const check = () => {
@@ -451,46 +446,86 @@ function useUnreadPlaces(): { m: AppModel; ws: string; at: number }[] {
   return list();
 }
 
-/** 안 읽은 워크트리를 맨 위에 모은다 (설정 · 알림 "안 읽음 묶음"). 제자리 카드도 그대로 둔다. 놓치지 않게 접을 수 없다 */
+/** 안 읽음 묶음의 워크트리 카드. 기존 WorktreeCard 를 그대로 쓰고 안 읽은 탭의 세션만 그린다 */
+function UnreadWorktreeCard({ ws, host }: { ws: WorkspaceId; host?: string }) {
+  const worktrees = useApp((s) => s.worktrees);
+  const w = worktrees.find((x) => x.path === ws);
+  if (w) return <WorktreeCard w={w} host={host} unreadOnly />;
+  const title = ws === FLOATING_WORKSPACE ? "플로팅 터미널" : ws === OTHER_WORKSPACE ? "워크트리 밖 터미널" : ws;
+  return <WorkspaceCard ws={ws} title={title} subtitle="" host={host} unreadOnly />;
+}
+
+/** 안 읽은 탭을 맨 위에 모은다 (설정 · 알림 "안 읽음 묶음"). 프로젝트 목록과 같은 Group · WorktreeCard · AgentRow 를 그대로 쓴다 */
 function UnreadGroup({ localName }: { localName: string }) {
   const on = useApp((s) => s.notify.pinUnread);
-  const places = useUnreadPlaces();
+  const tabs = useUnreadTabs();
   const hosts = useApp((s) => s.remoteHosts);
-  const cards = places.flatMap(({ m, ws }) => {
-    const s = m.get();
-    // 원격 컴퓨터가 있으면 어느 컴퓨터 것인지 뱃지로 붙인다 (내 컴퓨터는 사이드바 머리와 같은 이름). 둘째 줄은 프로젝트 이름
-    const host = !hosts.length ? undefined : m.hostKey ? hosts.find((h) => h.id === m.hostKey)?.name : localName;
-    const w = s.worktrees.find((x) => x.path === ws);
-    // 플로팅은 워크트리 카드가 아니라 [열기] 로 플로팅 패널을 띄우는 줄이다
-    const card = ws === FLOATING_WORKSPACE ? (
-      <FloatingRow host={host} />
-    ) : w ? (
-      <WorktreeCard w={w} host={host} subtitle={s.repos.find((r) => r.id === w.repo)?.name} />
-    ) : ws === OTHER_WORKSPACE ? (
-      <WorkspaceCard ws={OTHER_WORKSPACE} host={host} title="워크트리 밖 터미널" subtitle="홈 폴더 등" />
-    ) : null;
-    return card
-      ? [
-          <ModelContext.Provider key={`${m.hostKey}|${ws}`} value={m}>
-            <div data-host={m.hostKey}>{card}</div>
-          </ModelContext.Provider>,
-        ]
-      : [];
+  if (!on || !tabs.length) return null;
+  type Entry = { m: AppModel; ws: WorkspaceId; tab: Tab; session: SessionId; at: number; pkey: string; wkey: string };
+  const entries: Entry[] = tabs.map((item) => {
+    const state = item.m.get();
+    const w = state.worktrees.find((x) => x.path === item.ws);
+    return { ...item, pkey: `${item.m.hostKey}|${w ? `repo:${w.repo}` : `ws:${item.ws}`}`, wkey: `${item.m.hostKey}|${item.ws}` };
   });
-  if (!on || !cards.length) return null;
-  // 다른 묶음과 갈리게 알림 색 테두리 · 바탕을 깔고 머리에 개수를 단다 (알림 단추 개수와 같은 모양)
+  const projects: { key: string; m: AppModel; ws: WorkspaceId; host?: string; branches: { key: string; ws: WorkspaceId }[] }[] = [];
+  for (const e of entries) {
+    let p = projects.find((x) => x.key === e.pkey);
+    if (!p) {
+      // 원격 컴퓨터가 있으면 어느 컴퓨터 것인지 붙인다 (내 컴퓨터는 사이드바 머리와 같은 이름)
+      const host = !hosts.length ? undefined : e.m.hostKey ? hosts.find((h) => h.id === e.m.hostKey)?.name : localName;
+      p = { key: e.pkey, m: e.m, ws: e.ws, host, branches: [] };
+      projects.push(p);
+    }
+    if (!p.branches.some((b) => b.key === e.wkey)) p.branches.push({ key: e.wkey, ws: e.ws });
+  }
+  // 다른 묶음과 갈리게 알림 색 테두리 · 바탕을 깔고 머리에 개수를 단다 (탭 수를 센다)
   return (
     <section className="mx-1 mt-1 mb-2 rounded-lg border border-agent-attention/50 bg-agent-attention/10">
       <div className="flex h-7 items-center gap-2 pr-2 pl-2 text-agent-attention">
         <BellIcon weight="fill" className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-4">안 읽음</span>
-        <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-agent-attention px-1 text-[10px] leading-none font-semibold text-white tabular-nums">{cards.length}</span>
+        <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-agent-attention px-1 text-[10px] leading-none font-semibold text-white tabular-nums">{tabs.length}</span>
       </div>
-      <div className="pb-1">{cards}</div>
+      <div className="flex flex-col pb-1.5">
+        {projects.map((p) => {
+          const state = p.m.get();
+          const first = p.branches[0];
+          const w = first ? state.worktrees.find((x) => x.path === first.ws) : undefined;
+          const repo = w ? state.repos.find((r) => r.id === w.repo) : undefined;
+          const special = p.ws === FLOATING_WORKSPACE ? "플로팅 터미널" : p.ws === OTHER_WORKSPACE ? "워크트리 밖 터미널" : p.ws.split(/[\\/]/).filter(Boolean).pop() || "워크트리";
+          return (
+            <ModelContext.Provider key={p.key} value={p.m}>
+              <div data-host={p.m.hostKey}>
+                <Group
+                  static
+                  nested
+                  label={repo?.name ?? special}
+                  title={repo?.path}
+                  icon={
+                    w && repo ? (
+                      <RepoMark repo={w.repo} name={repo.name} />
+                    ) : (
+                      <span className="flex size-5 items-center justify-center text-muted-foreground">
+                        {p.ws === FLOATING_WORKSPACE ? <SquaresFourIcon className="size-3.5" /> : <TerminalWindowIcon className="size-3.5" />}
+                      </span>
+                    )
+                  }
+                  count={p.branches.length}
+                  collapsed={false}
+                  onToggle={() => undefined}
+                >
+                  {p.branches.map((b) => (
+                    <UnreadWorktreeCard key={b.key} ws={b.ws} host={p.host} />
+                  ))}
+                </Group>
+              </div>
+            </ModelContext.Provider>
+          );
+        })}
+      </div>
     </section>
   );
 }
-
 /** 메인 워크트리를 맨 위로 */
 const mainFirst = (list: WorktreeInfo[]) => [...list].sort((a, b) => Number(b.is_main) - Number(a.is_main));
 
@@ -614,6 +649,7 @@ function Group({
   menu,
   drag,
   nested,
+  static: staticHeader,
   children,
 }: {
   label: string;
@@ -629,6 +665,8 @@ function Group({
   drag?: { repo: string; group: string; index: number };
   /** 워크스페이스 안에 든다: 스크롤하면 워크스페이스 머리 밑에 쌓여 붙는다 */
   nested?: boolean;
+  /** 안 읽음 묶음처럼 접거나 끌지 않는 머리 (모양은 같은 프로젝트 머리로 둔다) */
+  static?: boolean;
   children: React.ReactNode;
 }) {
   const model = useModel();
@@ -639,30 +677,31 @@ function Group({
   return (
     <div className={cn("pt-2 pb-1 first:pt-1", dragging && "opacity-50")}>
       <div
-        role="button"
-        tabIndex={0}
+        role={staticHeader ? undefined : "button"}
+        tabIndex={staticHeader ? undefined : 0}
         title={title}
         data-drop-project={drag?.repo}
         data-group={drag?.group}
         data-index={drag?.index}
         className={cn(
-          "group sticky z-[2] flex h-7 cursor-pointer items-center gap-2 bg-sidebar pr-1 pl-2",
-          nested ? "top-7" : "top-0",
+          "group flex h-7 items-center gap-2 pr-1 pl-2",
+          !staticHeader && "sticky z-[2] cursor-pointer bg-sidebar",
+          !staticHeader && (nested ? "top-7" : "top-0"),
           line === "before" && "shadow-[inset_0_2px_0_var(--color-drop)]",
           line === "after" && "shadow-[inset_0_-2px_0_var(--color-drop)]",
         )}
         // 끌 수 있는 머리는 움직이지 않고 뗐을 때만 접고 편다 (beginDrag 가 부른다)
-        onClick={drag ? undefined : onToggle}
-        onPointerDown={drag ? (e) => beginDrag(e, model, { kind: "project", repo: drag.repo, title: label }, onToggle) : undefined}
+        onClick={staticHeader || drag ? undefined : onToggle}
+        onPointerDown={staticHeader || !drag ? undefined : (e) => beginDrag(e, model, { kind: "project", repo: drag.repo, title: label }, onToggle)}
       >
         <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">{icon}</span>
         <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-4">{label}</span>
         {count !== undefined && (
-          <span className={cn("pr-1.5 text-[11px] tabular-nums text-muted-foreground/70 group-hover:hidden", menuOpen && "hidden")}>{count}</span>
+          <span className={cn("pr-1.5 text-[11px] tabular-nums text-muted-foreground/70", !staticHeader && "group-hover:hidden", menuOpen && "hidden")}>{count}</span>
         )}
         {/* 올렸을 때만 자리를 차지한다 (안 보일 때도 자리를 잡으면 개수가 가운데로 밀린다) */}
         <span
-          className={cn("hidden items-center gap-0.5 group-hover:flex", menuOpen && "flex")}
+          className={cn("hidden items-center gap-0.5 group-hover:flex", menuOpen && "flex", staticHeader && "!hidden")}
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -762,7 +801,7 @@ function LineageToggle({ paths, count, open, onToggle }: { paths: string[]; coun
   );
 }
 
-function WorktreeCard({ w, subtitle, host }: { w: WorktreeInfo; subtitle?: string; host?: string }) {
+function WorktreeCard({ w, subtitle, host, unreadOnly }: { w: WorktreeInfo; subtitle?: string; host?: string; unreadOnly?: boolean }) {
   const model = useModel();
   const remote = !!model.services.host.isRemote;
   const [renaming, setRenaming] = useState(false);
@@ -787,6 +826,7 @@ function WorktreeCard({ w, subtitle, host }: { w: WorktreeInfo; subtitle?: strin
             title={title}
             subtitle={subtitle ?? w.branch ?? "(detached)"}
             host={host}
+            unreadOnly={unreadOnly}
             // 고정 칸에 간 워크트리는 든 그룹 색 점을 단다
             extra={w.pinned && mineGroup ? <span className="size-2 shrink-0 rounded-full" style={{ background: groupColorVar(mineGroup.color) }} title={`그룹: ${mineGroup.name}`} /> : undefined}
             badge={w.is_main ? "기본" : undefined}
@@ -887,12 +927,15 @@ function WorkspaceCard({
   onKeyDown,
   extra,
   host,
+  unreadOnly,
 }: {
   ws: WorkspaceId;
   /** 제목 줄 끝에 붙일 것 (고정 칸 카드의 그룹 색 점) */
   extra?: React.ReactNode;
   /** 둘째 줄 앞에 붙일 컴퓨터 이름 ("안 읽음" 묶음에서 어느 컴퓨터 것인지) */
   host?: string;
+  /** 안 읽은 탭의 세션만 그린다 (안 읽음 묶음에서 쓴다) */
+  unreadOnly?: boolean;
   title: string;
   subtitle: string;
   badge?: string;
@@ -906,12 +949,16 @@ function WorkspaceCard({
   const model = useModel();
   const now = useNow();
   const active = useApp((s) => s.active === ws && s.activeHost === model.hostKey);
-  const unread = useApp((s) => model.unread(ws, s));
-  const sessions = useWorkspaceSessions(ws);
+  const unreadTabs = useApp((s) => model.unreadTabCount(ws, s));
+  const unread = unreadTabs > 0;
+  const workspaceSessions = useWorkspaceSessions(ws);
+  const unreadSessions = useApp(useShallow((st: AppState) => model.unreadTabSessions(ws, st)));
+  const sessions = unreadOnly ? workspaceSessions.filter((s) => unreadSessions.includes(s.id)) : workspaceSessions;
   const all = useApp((s) => s.sessions);
   const dropHere = useDrag((d) => d.target?.kind === "workspace" && d.target.workspace === ws);
   const status = statusOf(withTeams(sessions, all));
   const agents = sessions.filter((s) => s.agent);
+  const plain = sessions.filter((s) => !s.agent);
   const card = useRef<HTMLDivElement>(null);
   // 고른 워크트리가 목록 밖에 있으면 (알림 누르기 · ⌘1~9 로 옮겨 갔다) 보이는 데까지 스크롤한다
   useEffect(() => {
@@ -938,26 +985,24 @@ function WorkspaceCard({
         <div className="flex shrink-0 items-start justify-center pt-[2px]">
           <Tooltip>
             <TooltipTrigger asChild>
-              <span
-                className="group/unread relative flex size-4 items-center justify-center rounded hover:bg-accent/80"
-                onClick={(e) => {
-                  // 안 읽음이면 눌러서 읽음으로 돌린다 (그 워크트리로 가지 않는다)
-                  if (!unread) return;
-                  e.stopPropagation();
-                  model.markRead(ws);
-                }}
-              >
-                {unread ? (
-                  <BellSimpleRingingIcon weight="fill" className="size-[13px] text-amber-500 drop-shadow-sm" />
-                ) : (
-                  <>
-                    <StatusIndicator status={status} className="transition-opacity group-hover/unread:opacity-0" />
-                    <BellIcon className="absolute size-3 text-muted-foreground/40 opacity-0 transition-opacity group-hover/unread:opacity-100" />
-                  </>
-                )}
-              </span>
+              {unread ? (
+                <button
+                  className="flex size-4 items-center justify-center rounded text-amber-500 hover:bg-accent/80"
+                  aria-label={`안 읽은 탭 ${unreadTabs}개 모두 읽음`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    model.markRead(ws);
+                  }}
+                >
+                  <BellSimpleRingingIcon weight="fill" className="size-[13px]" />
+                </button>
+              ) : (
+                <span className="flex size-4 items-center justify-center rounded">
+                  <StatusIndicator status={status} />
+                </span>
+              )}
             </TooltipTrigger>
-            <TooltipContent side="right">{unread ? "새 출력이 있어요" : STATUS_LABEL[status]}</TooltipContent>
+            <TooltipContent side="right">{unread ? `안 읽은 탭 ${unreadTabs}개 · 눌러서 모두 읽음` : STATUS_LABEL[status]}</TooltipContent>
           </Tooltip>
         </div>
         {/* overflow-hidden 을 두지 않는다: 에이전트 줄은 왼쪽으로 내밀어 그려 상태 아이콘이 반쪽으로 잘린다. 줄임은 줄마다 truncate 가 한다 */}
@@ -1006,10 +1051,13 @@ function WorkspaceCard({
             <span className="min-w-0 truncate text-[11px] leading-none text-muted-foreground">{subtitle}</span>
             {isWorktreeWorkspace(ws) && <WorktreePorts worktree={ws} />}
           </div>
-          {agents.length > 0 && (
+          {(agents.length > 0 || plain.length > 0) && (
             <div className="-ml-2 flex w-[calc(100%+0.5rem)] flex-col gap-0.5">
               {agents.map((s) => (
                 <AgentRow key={s.id} s={s} now={now} mates={teammatesOf(all, s.id)} />
+              ))}
+              {plain.map((s) => (
+                <UnreadPlainRow key={s.id} s={s} now={now} />
               ))}
             </div>
           )}
@@ -1025,6 +1073,7 @@ function WorkspaceCard({
  */
 function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?: SessionInfo[] }) {
   const model = useModel();
+  const unread = useApp((st) => model.sessionUnread(s.id, st));
   const agent = s.agent!;
   const lead = agentLabel(s) || agent.kind;
   // 팀원이 일하거나 묻고 있으면 리더 줄도 그렇게 보인다 (리더는 팀원을 기다리며 idle 인 때가 많다)
@@ -1051,14 +1100,17 @@ function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?:
       title={[agent.prompt, agent.last_assistant_message].filter(Boolean).join("\n\n") || undefined}
       onClick={(e) => {
         e.stopPropagation();
-        const hit = paneOfSession(Object.values(model.get().layouts), s.id);
-        if (!hit) return;
-        if (hit.layout.workspace !== FLOATING_WORKSPACE) model.select(hit.layout.workspace);
-        model.focusPane(hit.pane.id);
+        model.revealSession(s.id);
       }}
     >
       <SessionPorts sessions={[s.id]}>
-        <StatusIndicator status={status} className="size-2.5" />
+        {unread ? (
+          <span className="flex shrink-0 items-center text-amber-500" title="새 알림">
+            <BellSimpleRingingIcon weight="fill" className="size-3" />
+          </span>
+        ) : (
+          <StatusIndicator status={status} className="size-2.5" />
+        )}
         <AgentIcon kind={agent.kind} className="size-[13px]" />
       </SessionPorts>
       <span className="min-w-0 flex-1 truncate">
@@ -1066,6 +1118,31 @@ function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?:
         {trail && <span className="text-muted-foreground/60"> - {trail}</span>}
       </span>
       {agent.model && <span className="max-w-20 shrink-0 truncate font-mono text-[10px] text-muted-foreground/70">{agent.model}</span>}
+      <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/60">{ago(when, now)}</span>
+    </div>
+  );
+}
+
+/** 안 읽음 묶음에서 에이전트가 없는 탭(벨만 울린 터미널 등)을 에이전트 줄과 같은 모양으로 그린다 */
+function UnreadPlainRow({ s, now }: { s: SessionInfo; now: number }) {
+  const model = useModel();
+  const when = s.last_output_at || s.created_at;
+  return (
+    <div
+      className="thm-agent-row flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-[11px] leading-none text-muted-foreground"
+      title={s.title}
+      onClick={(e) => {
+        e.stopPropagation();
+        model.revealSession(s.id);
+      }}
+    >
+      <SessionPorts sessions={[s.id]}>
+        <span className="flex shrink-0 items-center text-amber-500" title="새 알림">
+          <BellSimpleRingingIcon weight="fill" className="size-3" />
+        </span>
+        <TerminalWindowIcon className="size-3.5 shrink-0" />
+      </SessionPorts>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground/90">{s.title || `세션 ${s.id}`}</span>
       <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/60">{ago(when, now)}</span>
     </div>
   );

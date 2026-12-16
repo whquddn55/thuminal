@@ -19,9 +19,9 @@ import {
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
-import { baseName, isWorktreeWorkspace, type Pane, type PaneNode, type Renderer, type SessionInfo, type Tab, type WorkspaceId } from "@thuminal/term-core";
+import { isWorktreeWorkspace, type Pane, type PaneNode, type Renderer, type SessionId, type SessionInfo, type Tab, type WorkspaceId } from "@thuminal/term-core";
 
-import { type PageState, pageKey, pageStore } from "./browser-state";
+import { pageStore } from "./browser-state";
 import { BrowserPane } from "./BrowserPane";
 import { AgentIcon } from "./agent-icons";
 import { Button } from "./components/ui/button";
@@ -40,6 +40,7 @@ import { SizeTakenOverlay } from "./size-overlay";
 import { SessionPorts } from "./ports-ui";
 import { type DocActions, type DocSpec, DocView } from "./viewers";
 import { shortcutLabel } from "./shortcuts";
+import { paneTitle, tabTitle } from "./tab-title";
 
 type Surface = "main" | "floating";
 
@@ -76,29 +77,6 @@ export function TerminalSurface({ surface, className, children }: { surface: Sur
   );
 }
 
-/** 탭 제목: 사용자가 붙인 이름 > 포커스 칸 내용 */
-function tabTitle(tab: Tab, sessions: Record<number, SessionInfo>, pages: Record<string, PageState>, host: string): string {
-  if (tab.title) return tab.title;
-  const p = panesOf(tab.root).find((x) => x.id === tab.focused) ?? panesOf(tab.root)[0];
-  return p ? paneTitle(p, sessions, pages, host) : "";
-}
-
-/** 칸 제목. host 는 칸이 든 호스트 (브라우저 칸 페이지를 찾을 때 쓴다) */
-function paneTitle(p: Pane, sessions: Record<number, SessionInfo>, pages: Record<string, PageState>, host: string): string {
-  if (p.type === "doc" && p.doc.kind === "browser") {
-    const page = pages[pageKey(host, p.id)];
-    if (page?.title) return page.title;
-    const url = page?.url || p.doc.url || "";
-    try {
-      return new URL(url).host || url || "새 탭";
-    } catch {
-      return url || "새 탭";
-    }
-  }
-  if (p.type === "doc") return p.doc.file ? baseName(p.doc.file) : "문서";
-  return sessions[p.session]?.title ?? `세션 ${p.session}`;
-}
-
 /** 탭에서 가장 급한 에이전트 상태 (에이전트가 없으면 null) */
 function tabAgent(tab: Tab, sessions: Record<number, SessionInfo>) {
   const list = panesOf(tab.root).flatMap((p) => (p.type === "terminal" && sessions[p.session]?.agent ? [sessions[p.session]] : []));
@@ -107,16 +85,42 @@ function tabAgent(tab: Tab, sessions: Record<number, SessionInfo>) {
   return list.length ? statusOf([...list, ...mates]) : null;
 }
 
-/** 탭 하나의 새 알림 표시. 지금 보이는 탭이 아니고 안 읽은 알림이 있으면 종을 단다 */
-function TabUnread({ ws, tab }: { ws: WorkspaceId; tab: Tab }) {
+/** 탭 앞 아이콘. 안 읽은 알림이 있으면 상태 아이콘 대신 종을 보여 준다 */
+function TabIcon({ ws, tab, agent, panes, terms }: { ws: WorkspaceId; tab: Tab; agent: ReturnType<typeof tabAgent>; panes: Pane[]; terms: SessionId[] }) {
   const model = useModel();
   const unread = useApp((s) => model.unreadTab(ws, tab, s));
-  if (!unread) return null;
-  return (
-    <span className="flex shrink-0 items-center text-amber-500" title="새 알림">
-      <BellSimpleRingingIcon weight="fill" className="size-3" />
-    </span>
-  );
+  if (unread) {
+    return (
+      <span className="flex shrink-0 items-center text-amber-500" title="새 알림">
+        <BellSimpleRingingIcon weight="fill" className="size-3" />
+      </span>
+    );
+  }
+  if (agent) {
+    return (
+      <SessionPorts sessions={terms}>
+        <StatusIndicator status={agent} className="size-2.5" />
+      </SessionPorts>
+    );
+  }
+  if (panes[0]?.type === "terminal") {
+    return (
+      <SessionPorts sessions={terms} marked>
+        <TerminalWindowIcon className="size-3.5 shrink-0" />
+      </SessionPorts>
+    );
+  }
+  if (panes[0]?.type === "doc") {
+    const kind = panes[0].doc.kind;
+    return kind === "browser" ? (
+      <GlobeIcon className="size-3.5 shrink-0" />
+    ) : kind === "diff" ? (
+      <GitDiffIcon className="size-3.5 shrink-0" />
+    ) : (
+      <FileTextIcon className="size-3.5 shrink-0" />
+    );
+  }
+  return null;
 }
 
 /** 탭 줄. windowDrag 면 빈 곳을 끌어 앱 창을 옮긴다 (메인 제목 줄) */
@@ -166,24 +170,7 @@ export function TabBar({ ws, className, windowDrag, children }: { ws: WorkspaceI
                 }}
               >
                 <span className="text-[10px] tabular-nums text-muted-foreground/70">{i + 1}</span>
-                {agent ? (
-                  <SessionPorts sessions={terms}>
-                    <StatusIndicator status={agent} className="size-2.5" />
-                  </SessionPorts>
-                ) : panes[0]?.type === "terminal" ? (
-                  <SessionPorts sessions={terms} marked>
-                    <TerminalWindowIcon className="size-3.5 shrink-0" />
-                  </SessionPorts>
-                ) : panes[0]?.type === "doc" ? (
-                  panes[0].doc.kind === "browser" ? (
-                    <GlobeIcon className="size-3.5 shrink-0" />
-                  ) : panes[0].doc.kind === "diff" ? (
-                    <GitDiffIcon className="size-3.5 shrink-0" />
-                  ) : (
-                    <FileTextIcon className="size-3.5 shrink-0" />
-                  )
-                ) : null}
-                <TabUnread ws={ws} tab={t} />
+                <TabIcon ws={ws} tab={t} agent={agent} panes={panes} terms={terms} />
                 {renaming === t.id ? (
                   <input
                     autoFocus

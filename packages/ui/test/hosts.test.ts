@@ -10,6 +10,15 @@ import type * as Store from "../src/store";
 
 const storage = new Map<string, string>();
 let sidebar: { host: string; ws: string }[] = [];
+let focused = true;
+const windowListeners = new Map<string, Set<() => void>>();
+const documentListeners = new Map<string, Set<() => void>>();
+
+function addListener(map: Map<string, Set<() => void>>, type: string, cb: () => void) {
+  let set = map.get(type);
+  if (!set) map.set(type, (set = new Set()));
+  set.add(cb);
+}
 
 Object.assign(globalThis, {
   localStorage: {
@@ -19,22 +28,39 @@ Object.assign(globalThis, {
   },
   window: Object.assign(globalThis, {
     matchMedia: () => ({ matches: false, addEventListener: () => undefined }),
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
+    addEventListener: (type: string, cb: () => void) => addListener(windowListeners, type, cb),
+    removeEventListener: (type: string, cb: () => void) => windowListeners.get(type)?.delete(cb),
   }),
   document: {
     documentElement: { classList: { toggle: () => undefined }, style: { setProperty: () => undefined } },
-    hasFocus: () => false,
+    visibilityState: "visible",
+    hasFocus: () => focused,
+    addEventListener: (type: string, cb: () => void) => addListener(documentListeners, type, cb),
+    removeEventListener: (type: string, cb: () => void) => documentListeners.get(type)?.delete(cb),
     // 사이드바 워크트리 카드 (⌘1~9 가 DOM 차례를 읽는다)
     querySelectorAll: () =>
       sidebar.map((c) => ({ dataset: { dropWorkspace: c.ws }, closest: () => ({ dataset: { host: c.host } }) })),
   },
 });
 
+/** 창 포커스가 바뀐 것을 화면에 알린다 */
+function setFocus(on: boolean) {
+  focused = on;
+  for (const cb of windowListeners.get("focus") ?? []) cb();
+  for (const cb of documentListeners.get("visibilitychange") ?? []) cb();
+}
+
 let S: typeof Store;
+let N: typeof import("../src/notice-log");
 beforeAll(async () => {
   S = await import("../src/store");
+  N = await import("../src/notice-log");
 });
+
+/** 알림 기록 (localStorage 에 남은 것) */
+function noticeEntries(): { host: string; session: number; tab?: string; read?: boolean }[] {
+  return JSON.parse(storage.get("thuminal.noticeLog") ?? "[]");
+}
 
 // ---- 가짜 데몬 ----
 
@@ -170,6 +196,10 @@ async function setupTabs() {
 beforeEach(() => {
   storage.clear();
   sidebar = [];
+  focused = true;
+  windowListeners.clear();
+  documentListeners.clear();
+  N.clearNotices();
 });
 
 describe("호스트 모델", () => {
@@ -376,6 +406,87 @@ describe("호스트 모델", () => {
     setHosts([]);
     expect(root.hostModel(HOST)).toBeUndefined();
     expect(root.get().activeHost).toBe("");
+  });
+
+  it("알림: 알림 단추와 탭 종이 같은 읽음 상태를 본다 (탭 이름 · 읽음 동기화)", async () => {
+    const { root, local, layout3 } = await setupTabs();
+    const at = Date.now() + 1000;
+    const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
+    local.emit({ type: "session_updated", session: session(2, { agent }) });
+    await flush();
+    expect(root.unreadTab(WT, layout3.tabs[1])).toBe(true);
+    expect(noticeEntries()).toHaveLength(1);
+    expect(noticeEntries()[0]).toMatchObject({ session: 2, tab: "s2", read: false });
+    // B 탭을 열면 탭 종과 알림 단추가 함께 읽음이 된다
+    local.emit({ type: "layout_changed", layout: { ...layout3, active_tab: 102 } });
+    await flush();
+    expect(root.unreadTab(WT, layout3.tabs[1])).toBe(false);
+    expect(noticeEntries().every((e) => e.read)).toBe(true);
+  });
+
+  it("알림: 창이 뒤에 있으면 활성 탭 알림도 안 읽음이고, 창이 앞에 오면 함께 읽음이 된다", async () => {
+    const { root, local, notify, layout3 } = await setupTabs();
+    focused = false;
+    const at = Date.now() + 1000;
+    const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
+    local.emit({ type: "session_updated", session: session(1, { agent }) });
+    await flush();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(root.unreadTab(WT, layout3.tabs[0])).toBe(true);
+    expect(root.unread(WT)).toBe(true);
+    expect(noticeEntries().filter((e) => !e.read)).toHaveLength(1);
+    setFocus(true);
+    await flush();
+    expect(root.unreadTab(WT, layout3.tabs[0])).toBe(false);
+    expect(root.unread(WT)).toBe(false);
+    expect(noticeEntries().every((e) => e.read)).toBe(true);
+  });
+
+  it("알림: OSC 터미널 알림도 탭 종 · 알림 단추가 함께 안 읽음이고 탭을 열면 지워진다", async () => {
+    const { root, local, notify, layout3 } = await setupTabs();
+    local.emit({ type: "session_notification", session: 2, title: "빌드 끝", body: "됐어요" });
+    await flush();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(root.unreadTab(WT, layout3.tabs[1])).toBe(true);
+    expect(root.unreadTabs().map((x) => x.session)).toEqual([2]);
+    expect(root.unreadTabCount(WT)).toBe(1);
+    expect(noticeEntries()).toHaveLength(1);
+    expect(noticeEntries()[0]).toMatchObject({ session: 2, tab: "s2", read: false });
+    local.emit({ type: "layout_changed", layout: { ...layout3, active_tab: 102 } });
+    await flush();
+    expect(root.unreadTab(WT, layout3.tabs[1])).toBe(false);
+    expect(root.unread(WT)).toBe(false);
+    expect(noticeEntries().every((e) => e.read)).toBe(true);
+  });
+
+  it("안 읽음 목록: 워크트리 통째가 아니라 알림이 온 탭마다 하나씩이다", async () => {
+    const { root, local } = await setupTabs();
+    const at = Date.now() + 1000;
+    const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
+    local.emit({ type: "session_updated", session: session(2, { agent }) });
+    local.emit({ type: "session_updated", session: session(3, { agent: { ...agent, updated_at: at + 1, turn_ended_at: at + 1 } }) });
+    await flush();
+    expect(root.unreadTabs().map((x) => ({ tab: x.tab.id, session: x.session }))).toEqual([
+      { tab: 102, session: 2 },
+      { tab: 103, session: 3 },
+    ]);
+    expect(root.unreadTabCount(WT)).toBe(2);
+  });
+
+  it("알림: 읽지 않은 탭의 알림은 하나만 남고, 모두 읽기로 탭 · 기록을 함께 지운다", async () => {
+    const { root, local } = await setupTabs();
+    const first = Date.now() + 1000;
+    const done = (at: number) => ({ kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at });
+    local.emit({ type: "session_updated", session: session(2, { agent: done(first) }) });
+    await flush();
+    local.emit({ type: "session_updated", session: session(2, { agent: done(first + 1000) }) });
+    await flush();
+    expect(noticeEntries().filter((e) => !e.read)).toHaveLength(1);
+    expect(noticeEntries()[0]).toMatchObject({ session: 2, tab: "s2" });
+    root.markAllRead();
+    await flush();
+    expect(root.unreadTabs()).toEqual([]);
+    expect(noticeEntries().every((e) => e.read)).toBe(true);
   });
 
   it("단축키가 다룰 모델: 메인 면 호스트, 플로팅에 키보드가 있으면 로컬", async () => {
