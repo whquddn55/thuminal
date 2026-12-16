@@ -1273,7 +1273,7 @@ pub struct AgentSettings {
     pub profiles: Vec<ClaudeProfile>,
 }
 
-/// claude 프로파일 하나. 실행기가 공통 claude 플래그는 그대로 두고 이 프로파일의 env · args · command 만 얹는다.
+/// claude 프로파일 하나. 실행기가 공통 claude 플래그는 그대로 두고 이 프로파일의 env · args 만 얹는다.
 /// 기본 프로파일은 목록에 두지 않는다 (`claude`, `claude --resume` 그대로)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -1284,8 +1284,6 @@ pub struct ClaudeProfile {
     pub label: String,
     /// 셸에 정의하는 별칭 명령 (예: `qlaude`). 다른 명령처럼 칠 수 있는 이름이며 비면 이 프로파일은 쓸 수 없다
     pub alias: String,
-    /// claude 대신 실행할 명령 (예: `qlaude`, `glaude`). 비면 `claude`
-    pub command: String,
     /// `ANTHROPIC_BASE_URL`
     pub base_url: String,
     /// 기본 모델. 정하면 `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_*_MODEL` 을 채운다 (env 가 덮는다)

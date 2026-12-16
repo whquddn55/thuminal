@@ -16,7 +16,7 @@ import { looksLikeUrl, toUrl } from "./browser-url";
 import { baseName, dirName, matchFiles } from "./file-match";
 import { panesOf } from "./layout";
 import { cn } from "./lib/utils";
-import { type Dialog, profileCommandName, useApp, useModel, validProfileAlias, validProfileName } from "./store";
+import { type Dialog, useApp, useModel, validProfileAlias, validProfileName } from "./store";
 import { shortcutLabel } from "./shortcuts";
 
 interface Option {
@@ -47,13 +47,13 @@ export function NewTabMenu({ ws }: { ws: WorkspaceId }) {
   const sessions = useApp((s) => s.sessions);
   const inWorktree = isWorktreeWorkspace(ws);
   const installed = AGENTS.filter((a) => agents.includes(a.cmd));
-  // 별칭 명령으로 띄우는 프로파일들. 실행 명령이 PATH 에 있어야 보인다 (기본 claude 포함)
+  // 별칭 명령으로 띄우는 프로파일들. claude 가 PATH 에 있어야 보인다
   const profiles = allProfiles.filter(
     (p, i) =>
       validProfileName(p.name) &&
       validProfileAlias(p.alias.trim()) &&
       allProfiles.findIndex((q) => q.alias.trim() === p.alias.trim()) === i &&
-      (agents.includes(profileCommandName(p)) || /[\\/]/.test(p.command.trim())),
+      agents.includes("claude"),
   );
   // ⌘⌥T 가 띄우는 에이전트 (App.tsx 와 같다)
   const defaultAgent = agents[0] ?? "claude";

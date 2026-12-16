@@ -24,3 +24,5 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 18: claude 프로파일 (`AgentSettings.profiles`, `AgentInfo.profile`, `ReportAgent.profile`)
 /// 19: 프로파일 공급자 모델 목록 (`claude_profile_models` 요청)
 pub const PROTOCOL_MINOR: u32 = 19;
+/// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
+pub const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR: u32 = 19;

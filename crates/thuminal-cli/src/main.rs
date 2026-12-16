@@ -8,6 +8,7 @@ mod agy;
 mod attach;
 mod guard;
 mod layout;
+mod profile;
 mod remote;
 mod workspace;
 
@@ -128,6 +129,9 @@ enum AgentCmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// claude 프로파일 보기 · 등록 · 고치기 · 지우기 · 모델 불러오기
+    #[command(subcommand)]
+    Profile(profile::ProfileCmd),
     /// 세션 에이전트의 대화를 글로 찍는다 (대화 보기와 같은 내용)
     Chat {
         /// 세션 (12, s12, 칸 p7, `.`)
@@ -809,6 +813,7 @@ async fn run(cli: Cli) -> Res<ExitCode> {
                 println!("{text}");
             }
         }
+        Command::Agent(AgentCmd::Profile(cmd)) => profile::run(&connect().await?, cmd).await?,
         Command::Agent(AgentCmd::Chat { session, tail, json }) => agent_chat(&connect().await?, &session, tail, json).await?,
         Command::Daemon(DaemonCmd::Stop | DaemonCmd::Restart) if remote::host().is_some() => {
             return Err("다른 컴퓨터의 데몬은 내리지 않는다 (그 컴퓨터 세션이 모두 끝난다)".into());

@@ -71,14 +71,6 @@ import { IS_MAC } from "./platform";
 
 export { FLOATING_WORKSPACE, OTHER_WORKSPACE };
 
-/** 프로파일 실행 명령의 파일 이름 (기본은 claude) */
-export function profileCommandName(p: ClaudeProfile): string {
-  const cmd = (p.command ?? "").trim();
-  if (!cmd) return "claude";
-  const base = cmd.split(/[\\/]/).pop() ?? cmd;
-  return base.replace(/\.(exe|cmd)$/i, "");
-}
-
 /** 프로파일 이름 · 별칭으로 쓸 수 있는지 (데몬 `valid_profile_name` 과 같다) */
 export function validProfileName(s: string): boolean {
   return !!s && s.length <= 32 && !s.startsWith("-") && /^[A-Za-z0-9_-]+$/.test(s);
@@ -611,8 +603,7 @@ export class AppModel {
     void settings.then((state) => {
       const profiles = state?.settings.profiles ?? [];
       this.set({ claudeProfiles: profiles });
-      const commands = [...new Set([...names, ...profiles.map((p) => profileCommandName(p)).filter(Boolean)])];
-      void host.findCommands(commands).then(
+      void host.findCommands(names).then(
         (agents) => this.set({ agents }),
         () => undefined,
       );

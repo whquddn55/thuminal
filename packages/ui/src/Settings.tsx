@@ -430,7 +430,6 @@ function blankProfile(name: string): ClaudeProfile {
     name,
     label: "",
     alias: name,
-    command: "",
     base_url: "",
     model: "",
     auth_token: "",
@@ -547,7 +546,6 @@ function ProfileCard({
       <div className="grid grid-cols-2 gap-2">
         {field("표시 이름", "label", "새 탭 메뉴에 보일 이름", false)}
         {field("별칭 명령 (필수)", "alias", "qlaude")}
-        {field("실행 명령", "command", "claude (대신 실행할 래퍼)", true)}
         {field("base URL", "base_url", "https://… (ANTHROPIC_BASE_URL)", true)}
         {field("모델", "model", "모델 id (비우면 그대로)", true)}
         {field("API 토큰", "auth_token", "비우면 토큰 파일을 읽음", true)}

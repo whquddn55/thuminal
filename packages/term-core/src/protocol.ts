@@ -637,8 +637,6 @@ export interface ClaudeProfile {
   label: string;
   /** 셸에 정의하는 별칭 명령 (예: `qlaude`). 비면 이 프로파일은 쓸 수 없다 */
   alias: string;
-  /** claude 대신 실행할 명령 (예: `qlaude`, `glaude`). 비면 `claude` */
-  command: string;
   /** `ANTHROPIC_BASE_URL` */
   base_url: string;
   /** 기본 모델. 정하면 모델 env 들을 채운다 (env 가 덮는다) */

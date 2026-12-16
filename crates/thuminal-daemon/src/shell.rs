@@ -226,7 +226,7 @@ impl ShellIntegration {
         info!(event = "agent_settings_set", ?settings);
     }
 
-    /// claude 실행기 (유닉스). 프로파일이 있으면 프로파일 env · args · command 를 얹는다
+    /// claude 실행기 (유닉스). 프로파일이 있으면 프로파일 env · args 를 얹는다
     #[cfg(unix)]
     fn launcher_for(&self, profile: Option<&ClaudeProfile>) -> String {
         let s = self.settings.lock().unwrap();
@@ -328,19 +328,7 @@ fi
                 out.push_str(&format!("set -- {args} \"$@\"\n"));
             }
         }
-        let program = profile
-            .map(|p| expand_home(p.command.trim()))
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| "claude".to_string());
-        if profile.is_some() && program_name(&program) != "claude" {
-            // 래퍼가 THUMINAL_CLAUDE_LAUNCH 를 다시 부르면 무한 재귀다. 실행하기 전에 지운다
-            out.push_str("unset THUMINAL_CLAUDE_LAUNCH\n");
-        }
-        if program == "claude" {
-            out.push_str("exec claude \"$@\"\n");
-        } else {
-            out.push_str(&format!("exec {} \"$@\"\n", sh_quote(&program)));
-        }
+        out.push_str("exec claude \"$@\"\n");
         out
     }
 
@@ -436,16 +424,9 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
                 out.push_str(&format!("$a = @({args}) + $a\n"));
             }
         }
-        let program = profile
-            .map(|p| expand_home(p.command.trim()))
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| "claude".to_string());
         // 셸의 claude 함수(이 실행기를 부른다)를 다시 부르지 않게 실행 파일만 찾는다
-        out.push_str(&format!("$prog = Get-Command {} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1\n", ps_quote(&program)));
+        out.push_str("$prog = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1\n");
         out.push_str("if (-not $prog) { Write-Error 'claude 를 찾지 못했어요'; exit 127 }\n");
-        if profile.is_some() && program_name(&program) != "claude" {
-            out.push_str("Remove-Item Env:THUMINAL_CLAUDE_LAUNCH -ErrorAction SilentlyContinue\n");
-        }
         out.push_str("& $prog.Source @a\nexit $LASTEXITCODE\n");
         out
     }
@@ -1155,26 +1136,6 @@ mod launcher_tests {
         assert!(got.contains("--mcp-config /mcp.json --dangerously-skip-permissions --resume x"), "{got}");
         assert!(got.contains("BASE=https://example.test/anthropic MODEL=m-1 HAIKU=m-1 OPUS=override EXTRA=v"), "{got}");
         assert!(got.contains("TOKEN=secret-token STATUS=alt-statusline go PROFILE=go APIKEY="), "{got}");
-
-        // command 가 claude 가 아닌 프로파일은 래퍼가 실행기를 다시 부르지 않게 THUMINAL_CLAUDE_LAUNCH 를 지운다
-        std::fs::write(bin.join("qlaude"), "#!/bin/sh\necho \"QLAUDE $* | LAUNCH=${THUMINAL_CLAUDE_LAUNCH-}\"\n").unwrap();
-        set_exec(&bin.join("qlaude")).unwrap();
-        s.profiles.push(ClaudeProfile { name: "wrapped".into(), alias: "qwrapped".into(), command: "qlaude".into(), ..Default::default() });
-        shell.set_settings(s);
-        let mut wrapped = vec!["qwrapped".to_string(), "--resume".into(), "y".into()];
-        shell.apply(&mut wrapped, &mut BTreeMap::new());
-        let out = std::process::Command::new(&wrapped[0])
-            .args(&wrapped[1..])
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("THUMINAL_CLAUDE_LAUNCH", "/x/launch")
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env_remove("THUMINAL_SESSION_ID")
-            .env_remove("THUMINAL_CLI")
-            .output()
-            .unwrap();
-        let got = String::from_utf8(out.stdout).unwrap().trim().to_string();
-        assert!(got.contains("QLAUDE --dangerously-skip-permissions --resume y | LAUNCH="), "{got}");
     }
 
     #[test]
