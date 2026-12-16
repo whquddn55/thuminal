@@ -354,7 +354,7 @@ impl Manager {
 
     fn create_with(&self, req: CreateSession, restore: Restore, restored_from: Option<SessionId>) -> Result<SessionInfo, ErrorBody> {
         let id = SessionId(self.next_id.fetch_add(1, Ordering::Relaxed));
-        let (mut env, env_remove) = self.child_env();
+        let (mut env, mut env_remove) = self.child_env();
         env.insert("TERM".into(), "xterm-256color".into());
         env.insert("COLORTERM".into(), "truecolor".into());
         env.insert("TERM_PROGRAM".into(), "thuminal".into());
@@ -365,6 +365,13 @@ impl Manager {
         let mut command = req.command.clone();
         self.shell.apply(&mut command, &mut env);
         env.extend(req.env.clone());
+        // 프로파일 토큰을 쓰면 API 키는 물려주지 않는다 (실행기와 같다)
+        if env.contains_key("ANTHROPIC_AUTH_TOKEN") {
+            env.remove("ANTHROPIC_API_KEY");
+            if !env_remove.iter().any(|k| k == "ANTHROPIC_API_KEY") {
+                env_remove.push("ANTHROPIC_API_KEY".into());
+            }
+        }
         // 에이전트 팀원: claude 가 아는 칸 번호를 정해 `TMUX_PANE` 으로 준다 (teams.rs)
         let mut req = req;
         if req.labels.contains_key(TEAM_LEADER_LABEL) {
@@ -838,6 +845,11 @@ impl Manager {
 
     pub fn agent_settings(&self) -> AgentSettings {
         self.shell.settings()
+    }
+
+    /// 프로파일 하나가 claude 에 물려주는 환경 변수 (에이전트 팀원 세션에 넘긴다)
+    pub fn profile_env(&self, name: &str) -> BTreeMap<String, String> {
+        self.shell.profile_env(name)
     }
 
     pub fn set_agent_settings(&self, settings: AgentSettings) {

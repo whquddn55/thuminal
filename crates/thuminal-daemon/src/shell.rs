@@ -214,6 +214,59 @@ impl ShellIntegration {
         self.settings.lock().unwrap().clone()
     }
 
+    /// 프로파일이 claude 에 물려주는 환경 변수 (실행기가 export 하는 값과 같다). 팀원 세션을 띄울 때 리더 프로필 환경을 넘긴다
+    pub fn profile_env(&self, name: &str) -> BTreeMap<String, String> {
+        let settings = self.settings();
+        let Some(p) = settings.profiles.iter().find(|p| p.name == name && valid_profile_name(&p.name)) else {
+            return BTreeMap::new();
+        };
+        let mut env = BTreeMap::new();
+        env.insert("THUMINAL_AGENT_PROFILE".into(), p.name.clone());
+        let statusline = p.statusline.trim();
+        if !statusline.is_empty() {
+            env.insert("THUMINAL_STATUSLINE_COMMAND".into(), statusline.to_string());
+        }
+        if let Some(url) = profile_usage_url(p) {
+            env.insert("THUMINAL_USAGE_URL".into(), url);
+        }
+        if !p.base_url.trim().is_empty() {
+            env.insert("ANTHROPIC_BASE_URL".into(), p.base_url.trim().to_string());
+        }
+        let model = effective_model(p);
+        if !model.is_empty() {
+            for key in [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "CLAUDE_CODE_SUBAGENT_MODEL",
+            ] {
+                env.insert(key.into(), model.to_string());
+            }
+        }
+        for (k, v) in &p.env {
+            if valid_env_key(k) {
+                env.insert(k.clone(), v.clone());
+            }
+        }
+        let token = p.auth_token.trim();
+        if !token.is_empty() {
+            env.insert("ANTHROPIC_AUTH_TOKEN".into(), token.to_string());
+        } else {
+            let token_file = expand_home(p.auth_token_file.trim());
+            if !token_file.is_empty()
+                && let Ok(body) = std::fs::read_to_string(&token_file)
+            {
+                let token = body.trim();
+                if !token.is_empty() {
+                    env.insert("ANTHROPIC_AUTH_TOKEN".into(), token.to_string());
+                }
+            }
+        }
+        env
+    }
+
     /// 설정을 저장하고 claude 실행기를 다시 쓴다
     pub fn set_settings(&self, settings: AgentSettings) {
         *self.settings.lock().unwrap() = settings.clone();
@@ -1113,6 +1166,18 @@ mod launcher_tests {
         shell.set_settings(s.clone());
         let launcher = home.path().join("shell/profiles/go");
         assert!(launcher.is_file());
+        // 팀원 세션에도 같은 프로필 환경을 넘긴다
+        let penv = shell.profile_env("go");
+        assert_eq!(penv.get("THUMINAL_AGENT_PROFILE").map(String::as_str), Some("go"));
+        assert_eq!(penv.get("THUMINAL_STATUSLINE_COMMAND").map(String::as_str), Some("alt-statusline go"));
+        assert_eq!(penv.get("THUMINAL_USAGE_URL").map(String::as_str), Some("https://example.test/usage"));
+        assert_eq!(penv.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("https://example.test/anthropic"));
+        assert_eq!(penv.get("ANTHROPIC_MODEL").map(String::as_str), Some("m-1"));
+        assert_eq!(penv.get("ANTHROPIC_DEFAULT_OPUS_MODEL").map(String::as_str), Some("override"));
+        assert_eq!(penv.get("CLAUDE_CODE_SUBAGENT_MODEL").map(String::as_str), Some("m-1"));
+        assert_eq!(penv.get("EXTRA").map(String::as_str), Some("v"));
+        assert_eq!(penv.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("secret-token"));
+        assert!(shell.profile_env("missing").is_empty());
         let funcs = std::fs::read_to_string(home.path().join("shell/claude-functions")).unwrap();
         assert!(funcs.contains("function qgo"), "{funcs}");
         assert!(!funcs.contains("shift"), "claude 서브커맨드 떼기 로직이 없어야 한다: {funcs}");

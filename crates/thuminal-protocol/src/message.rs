@@ -927,7 +927,7 @@ pub enum Request {
         argv: Vec<String>,
         #[serde(default)]
         cwd: Option<String>,
-        /// 팀원에게 물려줄 부른 쪽 환경 (PATH, TMUX 등)
+        /// 팀원에게 물려줄 부른 쪽 환경 (PATH, TMUX, 프로필 자격증명 등)
         #[serde(default)]
         env: BTreeMap<String, String>,
     },

@@ -34,6 +34,7 @@ import {
   type OrcaSession,
   type Side,
   type Spawn,
+  type Tab,
   type WorkspaceId,
   type WorkspaceLayout,
   type WorktreeGroup,
@@ -132,6 +133,12 @@ export interface FloatingState {
   host: string;
 }
 
+/** 세션 하나를 마지막으로 본 기록. 세션 번호가 다시 쓰여도 다른 세션으로 오인하지 않게 만든 때를 같이 둔다 */
+export interface SeenSession {
+  at: number;
+  created: number;
+}
+
 export interface AppState {
   repos: RepoInfo[];
   /** 사이드바 워크스페이스(프로젝트 묶음), 데몬이 준 그대로. 그릴 때는 `normalizeGroups` 로 저장소 목록에 맞춘다 */
@@ -165,7 +172,9 @@ export interface AppState {
   agents: string[];
   /** 데몬 `agent-settings.json` 의 claude 프로파일들 (새 탭 메뉴에 보인다) */
   claudeProfiles: ClaudeProfile[];
-  /** 워크스페이스마다 마지막으로 본 때 (ms). 키는 `placeKey` (원격은 `<호스트>|<워크스페이스>`). 다시 켜도 남는다 */
+  /** 세션마다 마지막으로 본 때 (ms)와 그 세션의 만든 때. 키는 `<호스트>|<세션>` (로컬은 세션 번호). 다시 켜도 남는다 */
+  seenSessions: Record<string, SeenSession>;
+  /** 옛 버전의 워크스페이스별 마지막으로 본 때. 세션 기록이 없을 때만 쓴다 */
   seen: Record<string, number>;
   /** 최근에 고른 곳의 `placeKey` (앞이 가장 최근). ⌘J 빈 검색이 이 순서로 보인다 */
   recent: string[];
@@ -225,6 +234,7 @@ export const worktreeTitle = (w: WorktreeInfo) => w.name || w.branch || baseName
 const FLOATING_KEY = "thuminal.floating";
 const SIDEBAR_KEY = "thuminal.sidebarWidth";
 const SEEN_KEY = "thuminal.seen";
+const SEEN_SESSIONS_KEY = "thuminal.seenSessions";
 const SIDEBAR_OPEN_KEY = "thuminal.sidebarOpen";
 const RECENT_KEY = "thuminal.recent";
 const RIGHT_WIDTH_KEY = "thuminal.rightWidth";
@@ -255,6 +265,7 @@ export const WINDOW_KEYS = [
   "systemDark",
   "sidebarWidth",
   "sidebarOpen",
+  "seenSessions",
   "seen",
   "recent",
   "notify",
@@ -278,6 +289,11 @@ let nextToast = 1;
 /** 호스트 안 워크스페이스를 창 전체에서 가르는 키. 로컬은 워크스페이스 그대로, 원격은 `<호스트 id>|<워크스페이스>` */
 export function placeKey(host: string, ws: WorkspaceId): string {
   return host ? `${host}|${ws}` : ws;
+}
+
+/** 세션마다 읽은 때를 저장하는 키. 로컬은 세션 번호, 원격은 호스트를 앞에 붙인다 */
+export function sessionSeenKey(host: string, session: SessionId): string {
+  return host ? `${host}|${session}` : String(session);
 }
 
 /** `placeKey` 를 되돌린다. 원격 호스트 id 는 16진수라 로컬 경로(`/…`)·floating·other 와 겹치지 않는다 */
@@ -343,6 +359,7 @@ export class AppModel {
       sidebarOpen: localStorage.getItem(SIDEBAR_OPEN_KEY) !== "0",
       agents: [],
       claudeProfiles: [],
+      seenSessions: loadJson<Record<string, SeenSession>>(SEEN_SESSIONS_KEY, {}),
       seen: loadJson<Record<string, number>>(SEEN_KEY, {}),
       recent: JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[],
       creating: [],
@@ -510,10 +527,13 @@ export class AppModel {
     const offFloatSeen = this.isRoot
       ? this.store.subscribe((st, prev) => {
           if (st.floating.open === prev.floating.open && st.floating.host === prev.floating.host) return;
-          if (prev.floating.open) this.hostModel(prev.floating.host)?.markSeen(FLOATING_WORKSPACE);
-          if (st.floating.open) this.floatingModel().markSeen(FLOATING_WORKSPACE);
-          // 패널을 닫으면 키보드가 메인으로 돌아온다: 그 워크스페이스를 본 것으로 친다
-          else this.activeModel().markSeen();
+          if (prev.floating.open) this.hostModel(prev.floating.host)?.markActiveTabSeen(FLOATING_WORKSPACE);
+          if (st.floating.open) this.floatingModel().markActiveTabSeen(FLOATING_WORKSPACE);
+          // 패널을 닫으면 키보드가 메인으로 돌아온다: 그 호스트의 고른 워크스페이스 활성 탭을 본 것으로 친다
+          else {
+            const main = this.activeModel();
+            main.markActiveTabSeen(main.get().active);
+          }
         })
       : undefined;
     // 창이 다시 앞에 오면 보이는 칸의 알림을 읽은 것으로 한다
@@ -562,11 +582,15 @@ export class AppModel {
       this.timers.push(window.setInterval(() => void this.checkUpdate(), 6 * 60 * 60 * 1000));
     }
     if (this.isRoot) {
-      this.markSeen();
+      this.markVisibleSeen();
       if (this.get().zoom.ui !== 1) void host.setUiZoom?.(this.get().zoom.ui).catch(() => undefined);
     }
-    // 0.1.26 앞 버전은 플로팅 워크스페이스의 읽은 때를 남기지 않았다. 없으면 지금으로 한다 (지난 턴 끝이 계속 안 읽음으로 남지 않게)
-    if (!(this.placeKey(FLOATING_WORKSPACE) in this.get().seen)) this.markSeen(FLOATING_WORKSPACE);
+    // 0.1.26 앞 버전은 플로팅 워크스페이스의 읽은 때를 남기지 않았다. 없으면 한 번만 지금으로 남기고 보이는 탭을 읽는다
+    if (!(this.placeKey(FLOATING_WORKSPACE) in this.get().seen)) {
+      this.set((s) => ({ seen: { ...s.seen, [this.placeKey(FLOATING_WORKSPACE)]: Date.now() } }));
+      localStorage.setItem(SEEN_KEY, JSON.stringify(this.root.get().seen));
+      this.markActiveTabSeen(FLOATING_WORKSPACE);
+    }
     if (this.loaded) this.findAgents();
     if (opts.gitStatus === false) return;
     void this.refreshStatus();
@@ -663,13 +687,45 @@ export class AppModel {
       t(host.listWorktrees()),
       t(host.getLayout()),
     ]);
+    const seenSessions = this.reconcileSeenSessions(sessions, layouts);
     this.set({
       sessions: Object.fromEntries(sessions.map((s) => [s.id, s])),
       repos,
       groups,
       worktrees,
       layouts: Object.fromEntries(layouts.map((l) => [l.workspace, l])),
+      seenSessions,
     });
+    localStorage.setItem(SEEN_SESSIONS_KEY, JSON.stringify(this.root.get().seenSessions));
+  }
+
+  /**
+   * 데몬 세션 목록에 맞춰 이 호스트의 세션별 읽음 기록을 옮기고 버린다.
+   * 되살아난 세션(restored_from)은 이전 번호의 기록을 이어받고, 번호만 다시 쓰인 다른 세션은 만든 때(created_at)가 달라 버린다
+   */
+  private reconcileSeenSessions(sessions: SessionInfo[], layouts: WorkspaceLayout[]): Record<string, SeenSession> {
+    const cur = this.root.get().seenSessions;
+    const legacy = this.root.get().seen;
+    const next: Record<string, SeenSession> = {};
+    const mine = (k: string) => (this.hostKey ? k.startsWith(`${this.hostKey}|`) : !k.includes("|"));
+    for (const [k, v] of Object.entries(cur)) if (!mine(k)) next[k] = v;
+    for (const s of sessions) {
+      const key = sessionSeenKey(this.hostKey, s.id);
+      let at = 0;
+      const same = cur[key];
+      if (same && same.created === s.created_at) at = same.at;
+      if (s.restored_from !== null) {
+        const old = cur[sessionSeenKey(this.hostKey, s.restored_from)];
+        if (old) at = Math.max(at, old.at);
+      }
+      if (at === 0) {
+        // 옛 버전의 워크스페이스별 읽은 때를 한 번만 세션 기록으로 옮긴다
+        const ws = paneOfSession(layouts, s.id)?.layout.workspace;
+        if (ws) at = legacy[this.placeKey(ws)] ?? 0;
+      }
+      if (at > 0) next[key] = { at, created: s.created_at };
+    }
+    return next;
   }
 
   private async refreshWorkspace() {
@@ -760,6 +816,8 @@ export class AppModel {
         this.set((s) => ({ sessions: { ...s.sessions, [e.session.id]: e.session } }));
         // 다른 화면(폰 등)이 크기를 바꿨는지 컨트롤러가 알게 한다 (칸에 덮개를 띄우고, [세션 가져오기] 로만 되돌린다)
         this.controllers.get(e.session.id)?.noteSize(e.session.cols, e.session.rows);
+        // 지금 보고 있는 탭의 세션이면 바로 읽음으로 둔다
+        if (e.type === "session_updated") this.markVisibleSession(e.session.id);
         const mates = e.type === "session_updated" ? teammatesOf(this.get().sessions, e.session.id) : [];
         const n = e.type === "session_updated" ? noticeFor(prev, e.session, { teammates: mates, lastDoneAt: this.teamDoneAt.get(e.session.id), now: Date.now() }) : null;
         // 실제로 띄운 완료 알림만 기억한다 (보고 있거나 알림이 꺼져 있으면 다음 턴에 다시 알린다)
@@ -791,7 +849,9 @@ export class AppModel {
         chatChanged(this.hostKey, e.session);
         return;
       case "layout_changed":
+        this.markVisibleSeen();
         this.set((s) => ({ layouts: { ...s.layouts, [e.layout.workspace]: e.layout } }));
+        this.markVisibleSeen();
         this.reapBrowsers();
         return;
       case "layout_removed":
@@ -1041,36 +1101,111 @@ export class AppModel {
     return this.unreadAt(ws, s) > 0;
   }
 
-  /** 안 읽은 일 가운데 가장 늦은 때 (ms). 읽었거나 지금 그 면에서 보고 있으면 0 */
+  /** 지금 화면에 보이는 탭들의 세션. 메인 면은 메인에 뜬 호스트의 고른 워크스페이스, 플로팅은 플로팅 패널이 비추는 호스트다 */
+  private visibleSessionIds(s: AppState = this.get()): Set<SessionId> {
+    const ids = new Set<SessionId>();
+    const add = (tab: Tab | null) => {
+      if (!tab) return;
+      for (const p of panesOf(tab.root)) if (p.type === "terminal") ids.add(p.session);
+    };
+    if (s.activeHost === this.hostKey && s.focusArea === "main") add(activeTab(s.layouts[s.active]));
+    if (s.floating.open && this.floatingModel() === this && s.focusArea === "floating") add(activeTab(s.layouts[FLOATING_WORKSPACE]));
+    return ids;
+  }
+
+  /** 세션 하나의 알릴 일이 생긴 때. 팀 리더가 팀원을 기다리는 동안의 중간 턴은 빼고 본다 */
+  private sessionActivityAt(x: SessionInfo, s: AppState): number {
+    const a = x.agent;
+    const mates = teammatesOf(s.sessions, x.id);
+    const teamBusy = mates.length > 0 && mates.some((m) => teammatePending(m));
+    const ended = a?.interrupted || teamBusy ? 0 : (a?.turn_ended_at ?? 0);
+    let at = 0;
+    for (const t of [x.bell_at ?? 0, ended, a?.state === "needs_attention" ? a.updated_at : 0]) if (t > at) at = t;
+    return at;
+  }
+
+  /** 세션 하나의 안 읽은 일 가운데 가장 늦은 때. 마지막으로 본 때보다 늦은 것만 센다 */
+  private sessionUnreadAt(id: SessionId, s: AppState): number {
+    const x = s.sessions[id];
+    if (!x) return 0;
+    const rec = s.seenSessions[sessionSeenKey(this.hostKey, id)];
+    // 세션 번호만 다시 쓰인 다른 세션이면 만든 때가 달라 기록을 쓰지 않는다
+    const seen = rec && rec.created === x.created_at ? rec.at : 0;
+    const at = this.sessionActivityAt(x, s);
+    return at > seen ? at : 0;
+  }
+
+  /** 안 읽은 일 가운데 가장 늦은 때 (ms). 지금 보이는 탭의 세션은 빼고 본다 */
   unreadAt(ws: WorkspaceId, s: AppState = this.get()): number {
-    // 그 면에 키보드가 있어야 보고 있는 것으로 친다 (플로팅 패널이 떠 있어도 메인에서 일하는 중이면 안 읽음이다)
-    const shown =
-      ws === FLOATING_WORKSPACE
-        ? s.floating.open && this.floatingModel() === this && s.focusArea === "floating"
-        : ws === s.active && s.activeHost === this.hostKey && s.focusArea === "main";
-    if (shown) return 0;
-    const seen = s.seen[this.placeKey(ws)] ?? 0;
+    const visible = this.visibleSessionIds(s);
     let at = 0;
     for (const id of sessionsOf(s.layouts[ws])) {
-      const x = s.sessions[id];
-      if (!x) continue;
-      const a = x.agent;
-      // 팀 리더가 팀원을 기다리는 동안의 중간 턴은 안 읽음으로 만들지 않는다 (알림 규칙과 같다)
-      const mates = teammatesOf(s.sessions, id);
-      const teamBusy = mates.length > 0 && mates.some((m) => teammatePending(m));
-      const ended = a?.interrupted || teamBusy ? 0 : (a?.turn_ended_at ?? 0);
-      for (const t of [x.bell_at ?? 0, ended, a?.state === "needs_attention" ? a.updated_at : 0]) if (t > seen && t > at) at = t;
+      if (visible.has(id)) continue;
+      const t = this.sessionUnreadAt(id, s);
+      if (t > at) at = t;
     }
     return at;
   }
 
-  private markSeen(ws: WorkspaceId = this.get().active) {
-    this.set((s) => ({ seen: { ...s.seen, [this.placeKey(ws)]: Date.now() } }));
-    localStorage.setItem(SEEN_KEY, JSON.stringify(this.get().seen));
+  /** 탭 하나에 안 읽은 일이 있는지. 지금 보이는 탭의 세션은 세지 않는다 */
+  unreadTab(_ws: WorkspaceId, tab: Tab, s: AppState = this.get()): boolean {
+    const visible = this.visibleSessionIds(s);
+    for (const p of panesOf(tab.root)) {
+      if (p.type !== "terminal" || visible.has(p.session)) continue;
+      if (this.sessionUnreadAt(p.session, s) > 0) return true;
+    }
+    return false;
   }
 
-  /** 상태 칸을 눌러 읽음으로 돌린다 */
-  markRead = (ws: WorkspaceId) => this.markSeen(ws);
+  /** 세션들을 지금 본 것으로 친다. 화면 시계(원격이면 그 컴퓨터 시계와 다를 수 있다) 대신 데몬이 준 알림 시각까지만 올린다 */
+  private markSessionsSeen(ids: SessionId[], s: AppState = this.get()) {
+    if (!ids.length) return;
+    let at = 0;
+    for (const id of ids) {
+      const x = s.sessions[id];
+      if (x) at = Math.max(at, x.bell_at ?? 0, x.agent?.turn_ended_at ?? 0, x.agent?.updated_at ?? 0);
+    }
+    if (at === 0) return;
+    const next = { ...this.root.get().seenSessions };
+    let changed = false;
+    for (const id of ids) {
+      const x = s.sessions[id];
+      if (!x) continue;
+      const key = sessionSeenKey(this.hostKey, id);
+      const prev = next[key];
+      const same = prev && prev.created === x.created_at ? prev.at : 0;
+      const val = Math.max(same, at);
+      if (!prev || prev.created !== x.created_at || prev.at !== val) {
+        next[key] = { at: val, created: x.created_at };
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this.set({ seenSessions: next });
+    localStorage.setItem(SEEN_SESSIONS_KEY, JSON.stringify(this.root.get().seenSessions));
+  }
+
+  /** 지금 보이는 면의 활성 탭 세션들을 읽음으로 처리한다 (탭이나 워크스페이스를 옮기기 전후에 부른다) */
+  private markVisibleSeen(s: AppState = this.get()) {
+    const ids = [...this.visibleSessionIds(s)];
+    if (ids.length) this.markSessionsSeen(ids, s);
+  }
+
+  /** 워크스페이스의 활성 탭 세션들을 읽음으로 처리한다 (플로팅 패널을 열고 닫을 때 등) */
+  private markActiveTabSeen(ws: WorkspaceId, s: AppState = this.get()) {
+    const tab = activeTab(s.layouts[ws]);
+    if (!tab) return;
+    const ids = panesOf(tab.root).flatMap((p) => (p.type === "terminal" ? [p.session] : []));
+    this.markSessionsSeen(ids, s);
+  }
+
+  /** 지금 보이는 탭에 새 이벤트가 왔으면 바로 읽음으로 둔다 (나중에 다른 탭으로 옮겨도 이 탭이 안 읽음으로 남지 않게) */
+  private markVisibleSession(id: SessionId) {
+    if (this.visibleSessionIds(this.get()).has(id)) this.markSessionsSeen([id]);
+  }
+
+  /** 상태 칸을 눌러 워크스페이스 전체를 읽음으로 돌린다 */
+  markRead = (ws: WorkspaceId) => this.markSessionsSeen(sessionsOf(this.get().layouts[ws]));
 
   /** 워크트리 방문 기록의 `placeKey` (⌘⌥← → 로 오간다. root 가 든다). 기록 안에서 옮겨 다닐 때는 쌓지 않는다 */
   private history: string[] = [];
@@ -1091,12 +1226,13 @@ export class AppModel {
       root.history = [...root.history.slice(0, root.historyAt + 1), key].slice(-50);
       root.historyAt = root.history.length - 1;
     }
-    // 떠나는 곳을 읽음으로 (다른 호스트에서 올 수도 있다)
-    before.markSeen();
+    // 떠나는 곳의 보이는 탭을 읽음으로 (다른 호스트에서 올 수도 있다)
+    before.markVisibleSeen();
     const recent = [key, ...this.get().recent.filter((x) => x !== key)].slice(0, 30);
     localStorage.setItem(RECENT_KEY, JSON.stringify(recent));
     this.set({ active: ws, activeHost: this.hostKey, focusArea: "main", recent });
-    this.markSeen();
+    // 새로 고른 워크스페이스의 활성 탭만 읽음으로 둔다. 다른 탭의 안 읽음은 남는다
+    this.markVisibleSeen();
     void this.refreshStatus(ws);
   };
 
@@ -1160,11 +1296,13 @@ export class AppModel {
   /** 창을 연다. 창 안 동작은 이 모델(호스트)이 맡는다 */
   setDialog = (d: Dialog) => this.set({ dialog: d, dialogHost: this.hostKey });
   setFocusArea = (a: AppState["focusArea"]) => {
-    if (this.get().focusArea === a) return;
+    const s = this.get();
+    if (s.focusArea === a) return;
+    const before = s.focusArea === "floating" ? this.root.floatingModel() : this.root.activeModel();
+    before.markVisibleSeen();
     this.set({ focusArea: a });
-    // 그 면으로 옮기면 그 면의 워크스페이스를 본 것으로 친다 (사이드바 "안 읽음" 이 남지 않게)
-    if (a === "floating") this.root.floatingModel().markSeen(FLOATING_WORKSPACE);
-    else this.root.activeModel().markSeen();
+    const next = a === "floating" ? this.root.floatingModel() : this.root.activeModel();
+    next.markVisibleSeen();
   };
 
   // ---- 알림 ----
@@ -1329,8 +1467,11 @@ export class AppModel {
 
   async op(op: LayoutOp): Promise<number[]> {
     try {
+      // 탭을 바꾸기 전에 보이던 탭을 읽음으로 둔다
+      this.markVisibleSeen();
       const r = await this.services.host.layout(op);
       this.set((s) => ({ layouts: { ...s.layouts, ...Object.fromEntries(r.layouts.map((l) => [l.workspace, l])) } }));
+      this.markVisibleSeen();
       this.reapBrowsers();
       return r.created;
     } catch (e) {

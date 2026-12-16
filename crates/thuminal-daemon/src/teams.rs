@@ -403,8 +403,23 @@ impl Teams {
     /// 팀원 세션을 띄우고 claude 가 아는 칸 번호를 돌려준다. `replace` 가 있으면 그 칸 번호·이름·색을 이어받는다
     fn spawn_mate(&self, team: &Team, replace: Option<&SessionInfo>, near: &SessionInfo, a: &Args, call: &Call) -> Result<String, String> {
         let command = a.rest.join(" ");
-        let mut env: BTreeMap<String, String> =
-            call.env.iter().filter(|(k, _)| matches!(k.as_str(), "PATH" | "TMUX" | "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        // 리더가 프로파일(claude 프로파일)로 떴으면 팀원도 그 프로필의 자격증명 · 모델 · 환경을 써야 한다.
+        // 팀원은 실행기를 거치지 않고 claude 를 바로 띄우므로 여기서 물려준다
+        let mut env = BTreeMap::new();
+        let profile = team
+            .leader
+            .agent
+            .as_ref()
+            .and_then(|a| a.profile.as_deref())
+            .or_else(|| call.env.get("THUMINAL_AGENT_PROFILE").map(String::as_str));
+        if let Some(name) = profile {
+            env.extend(self.manager.profile_env(name));
+        }
+        for (k, v) in &call.env {
+            if inherited_env_key(k) {
+                env.insert(k.clone(), v.clone());
+            }
+        }
         for kv in a.values.get(&'e').into_iter().flatten() {
             if let Some((k, v)) = kv.split_once('=') {
                 env.insert(k.into(), v.into());
@@ -440,6 +455,20 @@ impl Teams {
         info!(event = "teammate_spawned", leader = team.leader.id.0, session = info.id.0, pane, respawn = replace.is_some());
         Ok(pane)
     }
+}
+
+/// 부른 쪽 환경에서 팀원에게 물려줄 것. 프로필 자격증명 · 모델과 팀 실행에 필요한 값만 넘기고
+/// `THUMINAL_SESSION_ID` · `TMUX_PANE` 처럼 팀원 것이어야 할 값은 넘기지 않는다
+fn inherited_env_key(k: &str) -> bool {
+    matches!(
+        k,
+        "PATH"
+            | "TMUX"
+            | "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
+            | "THUMINAL_AGENT_PROFILE"
+            | "THUMINAL_STATUSLINE_COMMAND"
+            | "THUMINAL_USAGE_URL"
+    ) || k.starts_with("ANTHROPIC_")
 }
 
 /// 팀원 명령을 돌릴 sh. claude 는 팀원 명령을 sh 문법으로 만든다 (`cd '…' && env … claude …`)
@@ -494,6 +523,16 @@ mod tests {
         let b = Args::parse(&v(&["-p", "-t", "%9", "window-style", "bg=default,fg=colour208"]), "t");
         assert_eq!(b.rest, v(&["window-style", "bg=default,fg=colour208"]));
         assert_eq!(fg_color(&b.rest[1]).as_deref(), Some("colour208"));
+    }
+
+    #[test]
+    fn inherits_profile_env_but_not_session_identity() {
+        assert!(inherited_env_key("PATH"));
+        assert!(inherited_env_key("ANTHROPIC_AUTH_TOKEN"));
+        assert!(inherited_env_key("ANTHROPIC_MODEL"));
+        assert!(inherited_env_key("THUMINAL_AGENT_PROFILE"));
+        assert!(!inherited_env_key("THUMINAL_SESSION_ID"));
+        assert!(!inherited_env_key("TMUX_PANE"));
     }
 
     #[test]

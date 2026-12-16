@@ -132,6 +132,51 @@ function useNav(): [Screen, (s: Screen) => void, () => void] {
   return [screen, go, back];
 }
 
+/** 폰 화면 공통 메뉴. 터미널 메뉴는 앞에 자기 항목(before)을 둔다 */
+function AppMenu({
+  go,
+  onForget,
+  label,
+  before,
+}: {
+  go: (s: Screen) => void;
+  onForget: () => void;
+  label: string;
+  before?: React.ReactNode;
+}) {
+  const inApp = appBridge() !== null;
+  return (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <button className="flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground active:bg-accent" aria-label={label}>
+          <DotsThreeVerticalIcon weight="bold" className="size-5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-44">
+        {before}
+        {before && <DropdownMenuSeparator />}
+        <DropdownMenuItem onSelect={() => go({ kind: "settings" })}>설정</DropdownMenuItem>
+        {inApp && <DropdownMenuItem onSelect={() => go({ kind: "settings", page: "about" })}>업데이트 확인</DropdownMenuItem>}
+        <DropdownMenuItem onSelect={() => location.reload()}>새로 고침</DropdownMenuItem>
+        {inApp && <DropdownMenuItem onSelect={() => appBridge()?.changeServer()}>컴퓨터 목록</DropdownMenuItem>}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          className="text-destructive"
+          onSelect={() =>
+            confirm(
+              inApp
+                ? "이 컴퓨터를 목록에서 지울까요? 다시 쓰려면 그 컴퓨터 설정 → 원격 접속의 접속 주소로 다시 넣어야 해요."
+                : "이 브라우저의 접속 정보를 지울까요? 다시 쓰려면 데스크톱 설정 → 원격 접속의 접속 주소로 다시 열어야 해요.",
+            ) && onForget()
+          }
+        >
+          {inApp ? "목록에서 지우기" : "접속 정보 지우기"}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForget: () => void; openSession?: SessionId }) {
   const [screen, go, back] = useNav();
   useShareTheme();
@@ -158,33 +203,7 @@ function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForg
     if (gone) back();
   }, [gone]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const menu = (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <button className="flex size-9 items-center justify-center rounded-md text-muted-foreground active:bg-accent" aria-label="메뉴">
-          <DotsThreeVerticalIcon weight="bold" className="size-5" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-44">
-        <DropdownMenuItem onSelect={() => go({ kind: "settings" })}>설정</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => location.reload()}>새로 고침</DropdownMenuItem>
-        {appBridge() && <DropdownMenuItem onSelect={() => appBridge()?.changeServer()}>컴퓨터 목록</DropdownMenuItem>}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          className="text-destructive"
-          onSelect={() =>
-            confirm(
-              appBridge()
-                ? "이 컴퓨터를 목록에서 지울까요? 다시 쓰려면 그 컴퓨터 설정 → 원격 접속의 접속 주소로 다시 넣어야 해요."
-                : "이 브라우저의 접속 정보를 지울까요? 다시 쓰려면 데스크톱 설정 → 원격 접속의 접속 주소로 다시 열어야 해요.",
-            ) && onForget()
-          }
-        >
-          {appBridge() ? "목록에서 지우기" : "접속 정보 지우기"}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+  const menu = <AppMenu go={go} onForget={onForget} label="메뉴" />;
 
   return (
     <div className="fixed inset-0 flex flex-col bg-background text-foreground select-none" style={{ paddingTop: "env(safe-area-inset-top)" }}>
@@ -204,8 +223,8 @@ function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForg
       )}
       {screen.kind === "home" && <Home go={go} menu={menu} />}
       {screen.kind === "ws" && <WorkspaceScreen ws={screen.ws} go={go} back={back} menu={menu} />}
-      {screen.kind === "term" && <TerminalScreen key={screen.session} ws={screen.ws} session={screen.session} go={go} back={back} />}
-      {screen.kind === "web" && <WebScreen key={screen.pane} ws={screen.ws} pane={screen.pane} back={back} />}
+      {screen.kind === "term" && <TerminalScreen key={screen.session} ws={screen.ws} session={screen.session} go={go} back={back} onForget={onForget} />}
+      {screen.kind === "web" && <WebScreen key={screen.pane} ws={screen.ws} pane={screen.pane} back={back} menu={menu} />}
       {screen.kind === "settings" && <SettingsScreen page={screen.page} go={(page) => go({ kind: "settings", page })} back={back} />}
     </div>
   );
@@ -222,12 +241,12 @@ function browsersOf(layout: { tabs: { root: Parameters<typeof panesOf>[0] }[] } 
 }
 
 /** 브라우저 칸 하나를 폰 화면 가득 (데몬 대리 주소를 iframe 으로, BrowserPane `FramePane`) */
-function WebScreen({ ws, pane, back }: { ws: WorkspaceId; pane: number; back: () => void }) {
+function WebScreen({ ws, pane, back, menu }: { ws: WorkspaceId; pane: number; back: () => void; menu: React.ReactNode }) {
   const worktrees = useApp((s) => s.worktrees);
   const url = useApp((s) => browsersOf(s.layouts[ws]).find((w) => w.id === pane)?.url);
   return (
     <>
-      <Header title="브라우저" sub={wsTitle(ws, worktrees)} back={back} />
+      <Header title="브라우저" sub={wsTitle(ws, worktrees)} back={back} right={menu} />
       <div className="relative min-h-0 flex-1">
         {url ? <FramePane paneId={pane} url={url} focused /> : <p className="p-6 text-center text-[13px] text-muted-foreground">칸이 닫혔어요</p>}
       </div>
@@ -681,7 +700,7 @@ function copyByCommand(text: string) {
 }
 
 /** 터미널 화면. claude 세션은 기본으로 대화 보기로 그리고, 머리 줄 단추로 원본(터미널)과 오간다. 팀원은 원본이 기본이다 */
-function TerminalScreen(props: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void }) {
+function TerminalScreen(props: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void; onForget: () => void }) {
   const model = useModel();
   const s = useApp((st) => st.sessions[props.session]);
   const mate = !!s?.labels[TEAM_LEADER_LABEL];
@@ -695,7 +714,7 @@ const viewButton = "flex h-9 items-center gap-1 rounded-md px-2 text-[13px] text
  * 대화 보기. 터미널에 붙지 않아 세션 크기를 가져오지 않는다 (데스크톱 칸이 폰 크기로 줄지 않는다).
  * 화면 키보드가 올라와도 입력 줄이 보이게 보이는 높이(`visualViewport`)를 따르는 것은 바깥 틀이 한다
  */
-function ChatScreen({ ws, session, go, back }: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void }) {
+function ChatScreen({ ws, session, go, back, onForget }: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void; onForget: () => void }) {
   const model = useModel();
   const s = useApp((st) => st.sessions[session]);
   const worktrees = useApp((st) => st.worktrees);
@@ -719,6 +738,7 @@ function ChatScreen({ ws, session, go, back }: { ws: WorkspaceId; session: Sessi
               <TerminalWindowIcon className="size-5" />
               원본
             </button>
+            <AppMenu go={go} onForget={onForget} label="메뉴" />
           </>
         }
       />
@@ -729,7 +749,7 @@ function ChatScreen({ ws, session, go, back }: { ws: WorkspaceId; session: Sessi
   );
 }
 
-function RawTerminalScreen({ ws, session, go, back, canChat }: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void; canChat: boolean }) {
+function RawTerminalScreen({ ws, session, go, back, canChat, onForget }: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void; canChat: boolean; onForget: () => void }) {
   const model = useModel();
   const s = useApp((st) => st.sessions[session]);
   const worktrees = useApp((st) => st.worktrees);
@@ -814,26 +834,26 @@ function RawTerminalScreen({ ws, session, go, back, canChat }: { ws: WorkspaceId
                 대화
               </button>
             )}
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger asChild>
-                <button className="flex size-9 items-center justify-center rounded-md text-muted-foreground active:bg-accent" aria-label="터미널 메뉴">
-                  <DotsThreeVerticalIcon weight="bold" className="size-5" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-44">
-                <DropdownMenuItem onSelect={(e) => (e.preventDefault(), changeFont(1))}>글자 크게 ({fontSize})</DropdownMenuItem>
-                <DropdownMenuItem onSelect={(e) => (e.preventDefault(), changeFont(-1))}>글자 작게</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => c.claimSize()}>폰 크기에 맞추기</DropdownMenuItem>
-                {siblings.length > 1 && <DropdownMenuSeparator />}
-                {siblings
-                  .filter((id) => id !== session)
-                  .map((id) => (
-                    <DropdownMenuItem key={id} onSelect={() => go({ kind: "term", ws, session: id })}>
-                      {sessionLabel(model.get().sessions[id])}
-                    </DropdownMenuItem>
-                  ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <AppMenu
+              go={go}
+              onForget={onForget}
+              label="터미널 메뉴"
+              before={
+                <>
+                  <DropdownMenuItem onSelect={(e) => (e.preventDefault(), changeFont(1))}>글자 크게 ({fontSize})</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={(e) => (e.preventDefault(), changeFont(-1))}>글자 작게</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => c.claimSize()}>폰 크기에 맞추기</DropdownMenuItem>
+                  {siblings.length > 1 && <DropdownMenuSeparator />}
+                  {siblings
+                    .filter((id) => id !== session)
+                    .map((id) => (
+                      <DropdownMenuItem key={id} onSelect={() => go({ kind: "term", ws, session: id })}>
+                        {sessionLabel(model.get().sessions[id])}
+                      </DropdownMenuItem>
+                    ))}
+                </>
+              }
+            />
           </>
         }
       />

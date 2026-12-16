@@ -7,6 +7,7 @@
 import {
   ArrowsInSimpleIcon,
   ArrowsOutSimpleIcon,
+  BellSimpleRingingIcon,
   FileTextIcon,
   GlobeIcon,
   GitDiffIcon,
@@ -106,6 +107,18 @@ function tabAgent(tab: Tab, sessions: Record<number, SessionInfo>) {
   return list.length ? statusOf([...list, ...mates]) : null;
 }
 
+/** 탭 하나의 새 알림 표시. 지금 보이는 탭이 아니고 안 읽은 알림이 있으면 종을 단다 */
+function TabUnread({ ws, tab }: { ws: WorkspaceId; tab: Tab }) {
+  const model = useModel();
+  const unread = useApp((s) => model.unreadTab(ws, tab, s));
+  if (!unread) return null;
+  return (
+    <span className="flex shrink-0 items-center text-amber-500" title="새 알림">
+      <BellSimpleRingingIcon weight="fill" className="size-3" />
+    </span>
+  );
+}
+
 /** 탭 줄. windowDrag 면 빈 곳을 끌어 앱 창을 옮긴다 (메인 제목 줄) */
 export function TabBar({ ws, className, windowDrag, children }: { ws: WorkspaceId; className?: string; windowDrag?: boolean; children?: React.ReactNode }) {
   const drag = windowDrag ? { "data-tauri-drag-region": true } : {};
@@ -170,6 +183,7 @@ export function TabBar({ ws, className, windowDrag, children }: { ws: WorkspaceI
                     <FileTextIcon className="size-3.5 shrink-0" />
                   )
                 ) : null}
+                <TabUnread ws={ws} tab={t} />
                 {renaming === t.id ? (
                   <input
                     autoFocus

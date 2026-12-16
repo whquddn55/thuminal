@@ -924,10 +924,16 @@ async fn tmux(argv: Vec<String>) -> ExitCode {
         eprintln!("thuminal tmux: thuminal 세션 밖이다");
         return ExitCode::from(1);
     };
-    let env = ["PATH", "TMUX", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"]
+    let mut env: BTreeMap<String, String> = ["PATH", "TMUX", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "THUMINAL_AGENT_PROFILE", "THUMINAL_STATUSLINE_COMMAND", "THUMINAL_USAGE_URL"]
         .iter()
         .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
         .collect();
+    for (k, v) in std::env::vars_os() {
+        let (Some(k), Some(v)) = (k.to_str(), v.to_str()) else { continue };
+        if k.starts_with("ANTHROPIC_") {
+            env.insert(k.to_string(), v.to_string());
+        }
+    }
     let request = thuminal_protocol::Request::Tmux {
         session: SessionId(session),
         pane: std::env::var("TMUX_PANE").ok(),
