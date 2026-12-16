@@ -278,11 +278,15 @@ export const EXEC_PROTOCOL_MINOR = 15;
  * 옛 데몬은 agy 기록을 claude 기록으로 읽어 빈 대화를 주므로 agy 칸은 원본으로만 본다
  */
 export const AGY_CHAT_PROTOCOL_MINOR = 16;
+/** 이 부 버전부터 데몬이 `AgentChat` 응답에 기록 지문(`stamp`)을 실어 보내고, 이어 읽을 때 그것으로 기록이 다시 쓰였는지 본다 */
+export const CHAT_STAMP_PROTOCOL_MINOR = 20;
 
 /** 이 부 버전부터 데몬이 claude 프로파일 (`AgentSettings.profiles`, `AgentInfo.profile`)을 지원한다 */
 export const CLAUDE_PROFILES_PROTOCOL_MINOR = 18;
 /** 이 부 버전부터 데몬이 프로파일 공급자의 모델 목록을 불러 준다 (`claude_profile_models`) */
 export const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR = 19;
+/** 이 부 버전부터 데몬이 프로파일 공급자 사용량 조회 주소(`ClaudeProfile.usage_url`)를 실행기에 넘긴다 */
+export const CLAUDE_PROFILE_USAGE_PROTOCOL_MINOR = 21;
 
 /** `exec` 결과 (Rust `ExecResult`). 출력은 하나마다 4MB 까지 */
 export interface ExecResult {
@@ -434,6 +438,8 @@ export interface AgentChat {
   /** 처음부터 읽었는데 tail 보다 많아 앞쪽을 뺐다 */
   more: boolean;
   items: ChatItem[];
+  /** 이 지점까지 읽은 내용의 지문 (부 버전 `CHAT_STAMP_PROTOCOL_MINOR` 부터). 다음 요청에 돌려준다. 옛 데몬은 보내지 않는다 */
+  stamp?: string;
   /** 읽은 줄에서 알아낸 모델 · 생각 강도 · 컨텍스트 (옛 빌드는 보내지 않는다) */
   status?: ChatStatus;
 }
@@ -649,6 +655,8 @@ export interface ClaudeProfile {
   statusline: string;
   /** 모델 목록을 받을 주소. 비면 `base_url` 에서 추측한다 */
   models_url?: string;
+  /** 공급자 사용량 조회 주소 (OpenCode Go 는 `.../inference/go/v1/usage`). 비면 OpenCode Go 주소를 추측한다 */
+  usage_url?: string;
   /** 공급자에서 불러온 모델 목록. 있으면 기본 4종 대신 이 목록만 `/model` 에 띄운다 */
   models?: ClaudeProfileModel[];
   /** 추가 환경 변수 */

@@ -677,11 +677,19 @@ impl Manager {
     }
 
     /// 세션 에이전트의 대화 기록을 대화 보기용 조각으로 읽는다 (블로킹 스레드에서 부른다)
-    pub fn agent_chat(&self, id: SessionId, transcript: Option<&str>, offset: u64, tail: u32, subagent: Option<&str>) -> Result<thuminal_protocol::AgentChat, ErrorBody> {
+    pub fn agent_chat(
+        &self,
+        id: SessionId,
+        transcript: Option<&str>,
+        offset: u64,
+        stamp: Option<&str>,
+        tail: u32,
+        subagent: Option<&str>,
+    ) -> Result<thuminal_protocol::AgentChat, ErrorBody> {
         let empty = || Ok(thuminal_protocol::AgentChat { reset: true, ..Default::default() });
         let agent = self.info(id)?.agent;
         let Some(path) = agent.as_ref().and_then(|a| a.transcript.clone()) else { return empty() };
-        let known = transcript.map(|t| (t, offset));
+        let known = transcript.map(|t| (t, offset, stamp.unwrap_or("")));
         if agent.is_some_and(|a| a.kind == AGY) {
             // agy 는 서브에이전트 기록을 따로 두지 않는다
             return if subagent.is_some() { empty() } else { crate::agy::read(&path, known, tail).map_err(internal) };

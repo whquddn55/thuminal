@@ -72,6 +72,9 @@ pub struct ProfileOpts {
     /// 모델 목록을 받을 주소 (비우면 base_url 에서 추측)
     #[arg(long)]
     models_url: Option<String>,
+    /// 공급자 사용량 조회 주소 (비우면 OpenCode Go base_url 에서 추측)
+    #[arg(long)]
+    usage_url: Option<String>,
     /// claude 에 넘길 추가 인자 (여러 번. 고칠 때 하나라도 주면 목록을 바꾼다)
     #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
     args: Vec<String>,
@@ -211,6 +214,9 @@ fn apply(p: &mut ClaudeProfile, opts: &ProfileOpts) -> Res<()> {
     if let Some(v) = &opts.models_url {
         p.models_url = v.trim().to_string();
     }
+    if let Some(v) = &opts.usage_url {
+        p.usage_url = v.trim().to_string();
+    }
     if !opts.args.is_empty() {
         p.args = opts.args.clone();
     }
@@ -293,6 +299,7 @@ mod tests {
             label: Some("OpenCode Go".into()),
             base_url: Some("https://example.test/anthropic".into()),
             auth_token: Some("tok".into()),
+            usage_url: Some("https://example.test/usage".into()),
             env: vec!["A=1".into(), "B=".into()],
             args: vec!["--mcp-config".into(), "/x.json".into()],
             ..Default::default()
@@ -311,6 +318,7 @@ mod tests {
             (p.base_url.as_str(), p.auth_token.as_str()),
             ("https://example.test/anthropic", "tok")
         );
+        assert_eq!(p.usage_url, "https://example.test/usage");
         assert_eq!(p.env.get("A").map(String::as_str), Some("1"));
         assert_eq!(p.env.get("B"), None);
         assert_eq!(p.args, ["--mcp-config", "/x.json"]);

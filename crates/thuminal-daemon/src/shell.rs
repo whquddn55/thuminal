@@ -243,6 +243,10 @@ impl ShellIntegration {
             } else {
                 out.push_str(&format!("export THUMINAL_STATUSLINE_COMMAND={}\n", sh_quote(statusline)));
             }
+            match profile_usage_url(p) {
+                Some(url) => out.push_str(&format!("export THUMINAL_USAGE_URL={}\n", sh_quote(&url))),
+                None => out.push_str("unset THUMINAL_USAGE_URL\n"),
+            }
             if !p.base_url.trim().is_empty() {
                 out.push_str(&format!("export ANTHROPIC_BASE_URL={}\n", sh_quote(p.base_url.trim())));
             }
@@ -277,7 +281,7 @@ impl ShellIntegration {
                 }
             }
         } else {
-            out.push_str("unset THUMINAL_AGENT_PROFILE THUMINAL_STATUSLINE_COMMAND\n");
+            out.push_str("unset THUMINAL_AGENT_PROFILE THUMINAL_STATUSLINE_COMMAND THUMINAL_USAGE_URL\n");
         }
         if s.claude.skip_permissions {
             out.push_str("set -- --dangerously-skip-permissions \"$@\"\n");
@@ -354,6 +358,10 @@ fi
             } else {
                 out.push_str(&format!("$env:THUMINAL_STATUSLINE_COMMAND = {}\n", ps_quote(statusline)));
             }
+            match profile_usage_url(p) {
+                Some(url) => out.push_str(&format!("$env:THUMINAL_USAGE_URL = {}\n", ps_quote(&url))),
+                None => out.push_str("Remove-Item Env:THUMINAL_USAGE_URL -ErrorAction SilentlyContinue\n"),
+            }
             if !p.base_url.trim().is_empty() {
                 out.push_str(&format!("$env:ANTHROPIC_BASE_URL = {}\n", ps_quote(p.base_url.trim())));
             }
@@ -391,7 +399,7 @@ fi
                 }
             }
         } else {
-            out.push_str("Remove-Item Env:THUMINAL_AGENT_PROFILE -ErrorAction SilentlyContinue\nRemove-Item Env:THUMINAL_STATUSLINE_COMMAND -ErrorAction SilentlyContinue\n");
+            out.push_str("Remove-Item Env:THUMINAL_AGENT_PROFILE -ErrorAction SilentlyContinue\nRemove-Item Env:THUMINAL_STATUSLINE_COMMAND -ErrorAction SilentlyContinue\nRemove-Item Env:THUMINAL_USAGE_URL -ErrorAction SilentlyContinue\n");
         }
         if s.claude.skip_permissions {
             out.push_str("$a = @('--dangerously-skip-permissions') + $a\n");
@@ -813,6 +821,18 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
     }
 }
 
+/// 프로파일의 사용량 조회 주소. `usage_url` 이 비면 OpenCode Go 의 anthropic base URL 에서 추측한다.
+/// 다른 공급자는 `usage_url` 을 직접 적어야 한다
+fn profile_usage_url(p: &ClaudeProfile) -> Option<String> {
+    let explicit = p.usage_url.trim();
+    if !explicit.is_empty() {
+        return Some(explicit.to_string());
+    }
+    let base = p.base_url.trim().trim_end_matches('/');
+    let root = base.strip_suffix("/anthropic")?;
+    root.ends_with("/inference/go").then(|| format!("{root}/v1/usage"))
+}
+
 /// 프로파일의 기본 모델. `model` 이 비면 불러온 모델 목록의 첫 id
 fn effective_model(p: &ClaudeProfile) -> &str {
     let model = p.model.trim();
@@ -1085,6 +1105,7 @@ mod launcher_tests {
             model: "m-1".into(),
             auth_token_file: token.to_string_lossy().into_owned(),
             statusline: "alt-statusline go".into(),
+            usage_url: "https://example.test/usage".into(),
             args: vec!["--mcp-config".into(), "/mcp.json".into()],
             env: BTreeMap::from([("EXTRA".to_string(), "v".to_string()), ("ANTHROPIC_DEFAULT_OPUS_MODEL".to_string(), "override".to_string())]),
             ..Default::default()
@@ -1113,7 +1134,7 @@ mod launcher_tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(
             bin.join("claude"),
-            "#!/bin/sh\necho \"$* | BASE=${ANTHROPIC_BASE_URL-} MODEL=${ANTHROPIC_MODEL-} HAIKU=${ANTHROPIC_DEFAULT_HAIKU_MODEL-} OPUS=${ANTHROPIC_DEFAULT_OPUS_MODEL-} EXTRA=${EXTRA-} TOKEN=${ANTHROPIC_AUTH_TOKEN-} STATUS=${THUMINAL_STATUSLINE_COMMAND-} PROFILE=${THUMINAL_AGENT_PROFILE-} APIKEY=${ANTHROPIC_API_KEY-}\"\n",
+            "#!/bin/sh\necho \"$* | BASE=${ANTHROPIC_BASE_URL-} MODEL=${ANTHROPIC_MODEL-} HAIKU=${ANTHROPIC_DEFAULT_HAIKU_MODEL-} OPUS=${ANTHROPIC_DEFAULT_OPUS_MODEL-} EXTRA=${EXTRA-} TOKEN=${ANTHROPIC_AUTH_TOKEN-} STATUS=${THUMINAL_STATUSLINE_COMMAND-} PROFILE=${THUMINAL_AGENT_PROFILE-} USAGE=${THUMINAL_USAGE_URL-} APIKEY=${ANTHROPIC_API_KEY-}\"\n",
         )
         .unwrap();
         set_exec(&bin.join("claude")).unwrap();
@@ -1130,12 +1151,23 @@ mod launcher_tests {
             .env_remove("ANTHROPIC_AUTH_TOKEN")
             .env_remove("THUMINAL_STATUSLINE_COMMAND")
             .env_remove("THUMINAL_AGENT_PROFILE")
+            .env_remove("THUMINAL_USAGE_URL")
             .output()
             .unwrap();
         let got = String::from_utf8(out.stdout).unwrap().trim().to_string();
         assert!(got.contains("--mcp-config /mcp.json --dangerously-skip-permissions --resume x"), "{got}");
         assert!(got.contains("BASE=https://example.test/anthropic MODEL=m-1 HAIKU=m-1 OPUS=override EXTRA=v"), "{got}");
-        assert!(got.contains("TOKEN=secret-token STATUS=alt-statusline go PROFILE=go APIKEY="), "{got}");
+        assert!(got.contains("TOKEN=secret-token STATUS=alt-statusline go PROFILE=go USAGE=https://example.test/usage APIKEY="), "{got}");
+    }
+
+    #[test]
+    fn profile_usage_url_guesses_opencode_go() {
+        let go = ClaudeProfile { base_url: "https://opencode.ai/inference/go/anthropic".into(), ..Default::default() };
+        assert_eq!(profile_usage_url(&go).as_deref(), Some("https://opencode.ai/inference/go/v1/usage"));
+        let explicit = ClaudeProfile { base_url: "https://example.test/anthropic".into(), usage_url: "https://example.test/usage".into(), ..Default::default() };
+        assert_eq!(profile_usage_url(&explicit).as_deref(), Some("https://example.test/usage"));
+        let other = ClaudeProfile { base_url: "https://example.test/anthropic".into(), ..Default::default() };
+        assert_eq!(profile_usage_url(&other), None);
     }
 
     #[test]

@@ -67,7 +67,7 @@ import {
 } from "./terminal-font";
 import { applyTheme, loadThemeSettings, saveThemeSettings, type ThemeSettings } from "./theme";
 import { effectiveGroup, repoGroups, shiftWorktreeGroup } from "./worktree-groups";
-import { IS_MAC } from "./platform";
+import { IS_MAC, IS_WINDOWS } from "./platform";
 
 export { FLOATING_WORKSPACE, OTHER_WORKSPACE };
 
@@ -570,9 +570,16 @@ export class AppModel {
     if (this.loaded) this.findAgents();
     if (opts.gitStatus === false) return;
     void this.refreshStatus();
-    // git 상태: 지금 워크트리는 2초, 모두는 10초마다 (워크트리가 수십 개면 한 바퀴에 몇 초 걸린다). 원격은 붙어 있을 때만
-    this.timers.push(window.setInterval(() => this.shown() && void this.refreshStatus(this.get().active), 2000));
-    this.timers.push(window.setInterval(() => this.hostState() === "connected" && void this.refreshStatus(), 10000));
+    if (IS_WINDOWS) {
+      // Windows: git 을 띄울 때마다 커널 자원이 새는 문제가 있어 폴링을 크게 줄인다.
+      // 보이는 창에서 지금 워크트리만 5초(포커스가 없으면 20초), 모두는 60초마다, 숨긴 창은 묻지 않는다
+      this.timers.push(window.setInterval(() => this.pollStatusActive(), 5000));
+      this.timers.push(window.setInterval(() => this.pollStatusAll(), 60000));
+    } else {
+      // git 상태: 지금 워크트리는 2초, 모두는 10초마다 (워크트리가 수십 개면 한 바퀴에 몇 초 걸린다). 원격은 붙어 있을 때만
+      this.timers.push(window.setInterval(() => this.shown() && void this.refreshStatus(this.get().active), 2000));
+      this.timers.push(window.setInterval(() => this.hostState() === "connected" && void this.refreshStatus(), 10000));
+    }
   }
 
   /** 이 모델이 메인 면에 보이고 붙어 있는지 */
@@ -702,6 +709,24 @@ export class AppModel {
   /** git 상태를 다시 읽는다. `only` 를 주면 그 워크트리만 */
   /** git 상태를 읽고 있는 워크트리. 앞 요청이 끝나기 전에는 다시 묻지 않는다 */
   private statusInFlight = new Set<string>();
+  /** Windows 폴링에서 마지막으로 git 상태를 읽은 때 (ms) */
+  private statusPolledAt = 0;
+
+  /** Windows: 보이는 창의 지금 워크트리 상태를 본다. 포커스가 없을 때는 더 띄엄띄엄 묻는다 */
+  private pollStatusActive() {
+    if (!this.shown() || document.visibilityState === "hidden") return;
+    const gap = document.hasFocus() ? 5000 : 20000;
+    if (Date.now() - this.statusPolledAt < gap - 100) return;
+    this.statusPolledAt = Date.now();
+    void this.refreshStatus(this.get().active);
+  }
+
+  /** Windows: 모든 워크트리 상태를 드물게 읽는다 (숨긴 창에서는 묻지 않는다) */
+  private pollStatusAll() {
+    if (this.hostState() !== "connected" || document.visibilityState === "hidden") return;
+    this.statusPolledAt = Date.now();
+    void this.refreshStatus();
+  }
 
   async refreshStatus(only?: string) {
     const { worktrees } = this.get();
@@ -711,6 +736,7 @@ export class AppModel {
     const queue = [...targets];
     const worker = async () => {
       for (let w = queue.shift(); w; w = queue.shift()) {
+        if (this.statusInFlight.has(w.path)) continue;
         this.statusInFlight.add(w.path);
         try {
           const st = await this.services.host.git.status(w.path);

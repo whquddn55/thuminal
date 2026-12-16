@@ -12,6 +12,30 @@ export type LinkTarget =
   /** 다루지 않는 주소 (javascript: 같은 것, 빈 주소) */
   | { type: "ignore" };
 
+/**
+ * 사용자가 직접 친 전체 경로나 `file://` 주소. 워크트리 기준 경로(`docs/a.md`)는 null 이다.
+ * 마크다운 열기 팔레트에서 워크스페이스 밖 파일도 열 때 쓴다 (`~` 는 데몬이 풀어 준다)
+ */
+export function typedFilePath(input: string): string | null {
+  let s = input.trim();
+  if (!s) return null;
+  if (s.length >= 2 && ((s[0] === '"' && s.at(-1) === '"') || (s[0] === "'" && s.at(-1) === "'"))) s = s.slice(1, -1).trim();
+  if (!s) return null;
+  if (/^file:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      let path = decodeURIComponent(u.pathname);
+      if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+      if (u.host) path = `//${u.host}${path}`;
+      return path || null;
+    } catch {
+      return null;
+    }
+  }
+  if (s === "~" || s.startsWith("~/") || s.startsWith("~\\") || isAbsolutePath(s)) return s;
+  return null;
+}
+
 /** Markdown 파일인지 (미리보기를 기본으로 보여 준다) */
 export function isMarkdownFile(file: string): boolean {
   return /\.(md|markdown)$/i.test(file);

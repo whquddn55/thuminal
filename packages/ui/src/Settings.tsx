@@ -436,6 +436,7 @@ function blankProfile(name: string): ClaudeProfile {
     auth_token_file: "",
     statusline: "",
     models_url: "",
+    usage_url: "",
     models: [],
     env: {},
     args: [],
@@ -552,6 +553,7 @@ function ProfileCard({
         {field("토큰 파일", "auth_token_file", "예: ~/.config/ocgo/api-key (토큰 비웠을 때)", true)}
         {field("상태줄 명령", "statusline", "비우면 ~/.claude/settings.json", true)}
         {field("모델 목록 URL (선택)", "models_url", "비우면 base URL 에서 추측", true)}
+        {field("사용량 조회 URL (선택)", "usage_url", "비우면 OpenCode Go 를 추측", true)}
       </div>
       {!aliasOk && <p className="text-xs text-destructive">별칭 명령은 필수예요. 글자나 밑줄로 시작하고 claude · agy 가 아니면서 다른 프로파일과 겹치면 안 돼요.</p>}
       <div className="flex flex-wrap items-center gap-2">

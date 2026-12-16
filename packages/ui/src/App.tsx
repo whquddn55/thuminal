@@ -1,8 +1,6 @@
 import { ArrowCircleUpIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo } from "react";
 
-import { isWorktreeWorkspace } from "@thuminal/term-core";
-
 import { BrowserBase, useBrowserLayer } from "./browser-layer";
 import { Button } from "./components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
@@ -110,8 +108,7 @@ function runAction(root: AppModel, model: AppModel, id: string, digit: number): 
     case "searchPanel":
       return model.setPanel("search");
     case "openMarkdown":
-      // 지금 워크트리의 Markdown 파일 열기 (Orca 와 같다)
-      if (!isWorktreeWorkspace(s.active)) return false;
+      // 지금 워크트리의 Markdown 파일(또는 전체 경로) 열기 (Orca 와 같다)
       return model.setDialog({ kind: "open-markdown" });
     case "floating":
       return void root.toggleFloating();

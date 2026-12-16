@@ -18,7 +18,9 @@ type Lists = BTreeMap<String, Vec<String>>;
 
 pub async fn watch(server: Arc<Server>) {
     let mut seen: Option<Lists> = None;
-    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    // Windows 에서는 git 을 덜 띄우려고 간격을 늘린다 (다른 OS 는 10초 그대로)
+    let secs = if cfg!(windows) { 30 } else { 10 };
+    let mut tick = tokio::time::interval(Duration::from_secs(secs));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;

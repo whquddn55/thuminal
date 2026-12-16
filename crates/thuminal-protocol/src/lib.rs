@@ -23,6 +23,8 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 17: 붙인 파일(그림 말고)을 데몬 임시 폴더에 쓰는 `save_paste_file` 요청
 /// 18: claude 프로파일 (`AgentSettings.profiles`, `AgentInfo.profile`, `ReportAgent.profile`)
 /// 19: 프로파일 공급자 모델 목록 (`claude_profile_models` 요청)
-pub const PROTOCOL_MINOR: u32 = 19;
+/// 20: 대화 기록 이어 읽기 검증용 `stamp` (`AgentChat` 요청 · 응답)
+/// 21: 프로파일 공급자 사용량 조회 주소 (`ClaudeProfile.usage_url`)
+pub const PROTOCOL_MINOR: u32 = 21;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
 pub const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR: u32 = 19;

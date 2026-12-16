@@ -192,11 +192,13 @@ const norm = (s: string) => s.replace(/\[Image #\d+\]/g, "").replace(/\s+/g, " "
 export class ChatFeed {
   private snap: ChatSnapshot = EMPTY;
   private listeners = new Set<() => void>();
-  private known: { transcript: string; offset: number } | null = null;
+  private known: { transcript: string; offset: number; stamp: string } | null = null;
   private tail = TAIL;
   private busy = false;
   private dirty = false;
   private stale = true;
+  /** reset · loadAll 마다 올린다. 진행 중이던 응답이 그 뒤에 도착하면 버리고 다시 읽는다 */
+  private epoch = 0;
   private nextPending = 1;
   /** 되돌렸지만 아직 기록에 나타나지 않은 글 (나타나면 감춘다) */
   private retracting: { key: string; until: number }[] = [];
@@ -230,6 +232,7 @@ export class ChatFeed {
   /** 데몬에 다시 붙었다: 처음부터 다시 읽는다 */
   reset() {
     this.known = null;
+    this.epoch++;
     this.changed();
   }
 
@@ -237,6 +240,7 @@ export class ChatFeed {
   loadAll() {
     this.tail = 0;
     this.known = null;
+    this.epoch++;
     void this.pull();
   }
 
@@ -250,18 +254,32 @@ export class ChatFeed {
     try {
       do {
         this.dirty = false;
+        const epoch = this.epoch;
         const chat = await this.host.agentChat(this.session, this.known, this.tail, this.subagent);
-        this.known = chat.transcript ? { transcript: chat.transcript, offset: chat.offset } : null;
-        const items = chat.reset ? chat.items : chat.items.length ? [...this.snap.items, ...chat.items] : this.snap.items;
+        // 기다리는 사이 reset · loadAll 이 왔다. 이 응답은 버리고 새 자리로 다시 읽는다
+        if (epoch !== this.epoch) {
+          this.dirty = true;
+          continue;
+        }
+        this.known = chat.transcript ? { transcript: chat.transcript, offset: chat.offset, stamp: chat.stamp ?? "" } : null;
+        // 이어 읽은 조각이 이미 가진 것과 겹치면 버린다 (기록이 같은 자리에서 겹쳐 읽힌 경우)
+        const seen = new Set(this.snap.items.map((i) => `${i.type}:${i.id}`));
+        const fresh = chat.reset ? chat.items : chat.items.filter((i) => {
+          const key = `${i.type}:${i.id}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        const items = chat.reset ? fresh : fresh.length ? [...this.snap.items, ...fresh] : this.snap.items;
         // 보낸 글이 기록에 나타났으면 대기 목록에서 뺀다
-        const arrived = chat.items.flatMap((i) => (i.type === "user" ? [norm(i.text)] : []));
+        const arrived = fresh.flatMap((i) => (i.type === "user" ? [norm(i.text)] : []));
         // claude 가 글을 감싸거나(붙여 넣은 글 꼬리표) 그림 표시를 붙이기도 해서 앞머리가 들어 있으면 같은 글로 본다
         const pending = arrived.length ? this.snap.pending.filter((p) => !arrived.some((t) => t.includes(norm(p.text).slice(0, 80)))) : this.snap.pending;
         release(this.snap.pending.filter((p) => !pending.includes(p)));
         // 되돌린 글이 이제야 기록에 나타났으면 감춘다
         let hidden = this.snap.hidden;
         this.retracting = this.retracting.filter((r) => r.until > Date.now());
-        for (const i of chat.items) {
+        for (const i of fresh) {
           const at = i.type === "user" ? this.retracting.findIndex((r) => r.key === flatText(i.text)) : -1;
           if (at < 0) continue;
           this.retracting.splice(at, 1);
@@ -473,9 +491,10 @@ const modelLists = new Map<string, Promise<ClaudeModel[]>>();
  * claude 가 고를 수 있는 모델 목록 (호스트마다 한 번 묻고, 못 얻었으면 다음에 다시 묻는다).
  * 데몬이 claude 를 한 번 실행해 받아 오므로 처음에는 몇 초 걸린다. 그동안과 옛 데몬에서는 빈 목록이다
  */
-export function useClaudeModels(host: HostApi, hostKey: string): ClaudeModel[] {
+export function useClaudeModels(host: HostApi, hostKey: string, enabled = true): ClaudeModel[] {
   const [models, setModels] = useState<ClaudeModel[]>([]);
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     let p = modelLists.get(hostKey);
     if (!p) {
@@ -487,6 +506,6 @@ export function useClaudeModels(host: HostApi, hostKey: string): ClaudeModel[] {
     return () => {
       alive = false;
     };
-  }, [host, hostKey]);
-  return models;
+  }, [host, hostKey, enabled]);
+  return enabled ? models : [];
 }

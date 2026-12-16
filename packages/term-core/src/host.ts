@@ -308,7 +308,7 @@ export interface HostApi {
    * 늘어난 부분만 온다. 아니면 처음부터 읽은 끝의 tail 개가 온다 (0 이면 모두). 옛 데몬은 오류를 낸다.
    * subagent(서브에이전트를 부른 도구 호출 id)를 주면 그 서브에이전트의 대화를 읽는다
    */
-  agentChat(session: SessionId, known: { transcript: string; offset: number } | null, tail: number, subagent?: string): Promise<AgentChat>;
+  agentChat(session: SessionId, known: { transcript: string; offset: number; stamp?: string } | null, tail: number, subagent?: string): Promise<AgentChat>;
   /**
    * 세션에 글 · 키를 넣는다 (`send_text` 요청). `input` 과 달리 이 연결에서 터미널로 붙지 않은 세션에도 들어간다.
    * 대화 보기가 쓴다 (터미널에 붙지 않고 그리므로 `input` 으로는 앱을 다시 켠 뒤의 칸에 닿지 않는다)

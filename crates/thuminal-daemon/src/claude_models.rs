@@ -78,6 +78,13 @@ fn command() -> Command {
 
 #[cfg(windows)]
 fn command() -> Command {
+    // 네이티브 claude.exe 가 PATH 에 있으면 cmd 를 거치지 않고 직접 띄운다 (2단 프로세스 생성을 피한다)
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    if let Some(exe) = dirs.into_iter().map(|d| d.join("claude.exe")).find(|p| p.is_file()) {
+        let mut c = Command::new(exe);
+        c.args(ARGS);
+        return c;
+    }
     let mut c = Command::new("cmd");
     c.args(["/C", "claude"]).args(ARGS);
     c

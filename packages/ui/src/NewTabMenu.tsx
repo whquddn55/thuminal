@@ -91,7 +91,7 @@ export function NewTabMenu({ ws }: { ws: WorkspaceId }) {
   const menu: Option[] = [
     { id: "terminal", label: "새 터미널", hint: "terminal shell", icon: <TerminalWindowIcon />, run: newTerminal },
     ...(browserOk ? [{ id: "browser", label: "새 브라우저 탭", hint: "browser web", icon: <GlobeIcon />, run: () => newBrowser() }] : []),
-    ...(inWorktree ? [{ id: "markdown", label: "Markdown 열기…", hint: "markdown md 문서", icon: <FileTextIcon />, run: openMarkdown }] : []),
+    { id: "markdown", label: "Markdown 열기…", hint: "markdown md 문서 경로", icon: <FileTextIcon />, run: openMarkdown },
     ...installed.map((a) => ({ id: `agent:${a.cmd}`, label: a.name, hint: `${a.label} ${a.cmd} 에이전트 agent`, icon: <AgentIcon kind={a.cmd} />, run: () => launch(a.cmd) })),
     ...profiles.map((p) => ({
       id: `claude-profile:${p.name}`,

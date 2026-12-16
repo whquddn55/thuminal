@@ -11,6 +11,8 @@
 //   플러그인 것이면 플러그인을 설치한 범위를 칸으로 보인다. 정의 파일(`where`)은 툴팁이다.
 // - 목록에 없는 명령(/config …)은 쳐서 보낼 수 있지만 claude 가 터미널 화면에 창을 띄운다. 그때는 원본에서 잇는다.
 
+import type { ClaudeProfileModel } from "@thuminal/term-core";
+
 export interface SlashChoice {
   value: string;
   desc: string;
@@ -60,6 +62,24 @@ export const SEED_MODELS: SlashChoice[] = [
   { value: "sonnet", desc: "" },
   { value: "haiku", desc: "" },
 ];
+
+/**
+ * 프로파일 공급자에서 불러온 모델 목록을 상태 줄 고르기 · `/model` 선택지로 바꾼다.
+ * 목록이 비어 있으면 프로파일 기본 모델 하나, 그것도 없으면 `default` 하나를 둔다
+ */
+export function profileModelChoices(models: ClaudeProfileModel[] | undefined, fallback = ""): SlashChoice[] {
+  const out: SlashChoice[] = [];
+  const seen = new Set<string>();
+  for (const m of models ?? []) {
+    const value = String(m.id ?? "").trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push({ value, desc: String(m.name ?? "").trim() || value });
+  }
+  if (out.length) return out;
+  const one = fallback.trim();
+  return one ? [{ value: one, desc: one }] : [{ value: "default", desc: "공급자 기본" }];
+}
 
 /** 생각 강도 값은 이름(low … max)이 곧 순서라 설명을 붙이지 않는다 */
 export const effortChoices = (levels: string[]): SlashChoice[] => levels.map((value) => ({ value, desc: "" }));

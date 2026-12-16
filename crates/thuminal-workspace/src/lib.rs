@@ -124,6 +124,9 @@ pub const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_WRITE: u64 = MAX_READ;
 
 /// 워크트리 확인을 다시 쓰는 시간. 영상은 조각마다 읽기 요청이 와서 그때마다 git 을 부르지 않게 한다
+#[cfg(windows)]
+const KNOWN_WORKTREE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(not(windows))]
 const KNOWN_WORKTREE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -759,8 +762,10 @@ impl Workspace {
     /// 절대 경로는 워크트리 밖 파일도 그대로 연다 (터미널 링크를 앱 안에서 열 때, 예: `~/.claude/plans/x.md`).
     /// 막지 않는 까닭: 이 요청을 보낼 수 있는 쪽(앱 · CLI · 토큰을 가진 원격 기기)은 이미 터미널로 어떤 파일이든 읽고 쓴다
     fn file_path(&self, worktree: &str, file: &str) -> Result<PathBuf, WorkspaceError> {
-        if Path::new(file).is_absolute() {
-            return dunce::canonicalize(file).map_err(|_| WorkspaceError::Invalid(format!("파일을 찾지 못했어요: {file}")));
+        let expanded = expand_tilde(file);
+        let path = expanded.as_deref().unwrap_or_else(|| Path::new(file));
+        if path.is_absolute() {
+            return dunce::canonicalize(path).map_err(|_| WorkspaceError::Invalid(format!("파일을 찾지 못했어요: {file}")));
         }
         let w = self.known_worktree(worktree)?;
         // `inside` 는 없는 경로도 돌려준다 (지운 파일의 diff). 파일 칸은 있는 파일만 연다
@@ -833,6 +838,15 @@ impl Workspace {
 fn modified_ms(p: &Path) -> Option<u64> {
     let t = std::fs::metadata(p).ok()?.modified().ok()?;
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+/// `~` · `~/…` · `~\…` 를 홈 폴더 기준 절대 경로로. `~` 로 시작하지 않으면 None
+fn expand_tilde(file: &str) -> Option<PathBuf> {
+    if file == "~" {
+        return thuminal_protocol::paths::user_home();
+    }
+    let rest = file.strip_prefix("~/").or_else(|| file.strip_prefix("~\\"))?;
+    Some(thuminal_protocol::paths::user_home()?.join(rest))
 }
 
 /// `rel` 이 `root` 밖으로 나가지 않는지 확인하고 절대 경로를 돌려준다
@@ -1134,6 +1148,8 @@ mod tests {
         assert!(ws.read_file("other", "plan.md").is_err(), "상대 경로는 워크트리가 있어야 한다");
         let missing = ws.read_file(&w, "Users/x/plan.md").unwrap_err().to_string();
         assert_eq!(missing, "파일을 찾지 못했어요: Users/x/plan.md", "없는 파일은 목록 파일 오류로 답하지 않는다");
+        assert!(expand_tilde("~/x").is_some_and(|p| p.ends_with("x")) || thuminal_protocol::paths::user_home().is_none());
+        assert!(expand_tilde("docs/a.md").is_none());
     }
 
     #[test]

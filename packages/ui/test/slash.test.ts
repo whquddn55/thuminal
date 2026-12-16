@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { claudeCommands, needsArg, slashItems, unknownCommand } from "../src/chat/slash";
+import { claudeCommands, needsArg, profileModelChoices, slashItems, unknownCommand } from "../src/chat/slash";
 
 describe("대화 보기 / 명령", () => {
   const past = [
@@ -39,6 +39,15 @@ describe("대화 보기 / 명령", () => {
 
   it("/exit 는 목록에 있고 바로 보낸다", () => {
     expect(slashItems("/exi", claudeCommands())?.map((i) => [i.text, i.send])).toEqual([["/exit", true]]);
+  });
+
+  it("프로파일 모델 목록은 상태 줄 고르기에 쓰고, 비면 기본 모델 하나를 둔다", () => {
+    expect(profileModelChoices([{ id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" }, { id: "x", name: "" }, { id: "x" }])).toEqual([
+      { value: "deepseek-v4.1-flash", desc: "DeepSeek V4.1 Flash" },
+      { value: "x", desc: "x" },
+    ]);
+    expect(profileModelChoices([], "deepseek-v4.1-flash")).toEqual([{ value: "deepseek-v4.1-flash", desc: "deepseek-v4.1-flash" }]);
+    expect(profileModelChoices([], "")).toEqual([{ value: "default", desc: "공급자 기본" }]);
   });
 });
 

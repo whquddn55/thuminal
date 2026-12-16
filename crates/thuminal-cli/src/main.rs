@@ -115,6 +115,9 @@ enum AgentCmd {
     /// claude.ai 사용량(`/api/oauth/usage`)을 받아 계정별 캐시에 적는다. 상태 줄이 캐시가 오래됐을 때 뒤에서 띄운다
     #[command(hide = true)]
     UsageFetch,
+    /// 프로파일 공급자 사용량(`THUMINAL_USAGE_URL`)을 받아 프로파일별 캐시에 적는다. 상태 줄이 뒤에서 띄운다
+    #[command(hide = true)]
+    UsageFetchProfile,
     /// claude Bash 훅 (PreToolUse). ssh · scp 처럼 다른 컴퓨터에 붙는 명령을 막고 `thuminal --host` 를 쓰라고 알린다.
     /// 훅 JSON 을 표준 입력으로 받는다
     #[command(hide = true)]
@@ -415,7 +418,7 @@ fn agent_request(session: SessionId, kind: String, profile: Option<String>, even
 async fn agent_chat(c: &Client, session: &str, tail: u32, json: bool) -> Result<(), Box<dyn std::error::Error>> {
     use thuminal_protocol::{ChatItem, Request, Response};
     let id = session_id(c, session).await?;
-    let Response::AgentChat { chat } = c.request(Request::AgentChat { session: id, transcript: None, offset: 0, tail, subagent: None }).await? else {
+    let Response::AgentChat { chat } = c.request(Request::AgentChat { session: id, transcript: None, offset: 0, tail, stamp: None, subagent: None }).await? else {
         return Err("데몬이 다른 답을 보냈어요".into());
     };
     if json {
@@ -489,20 +492,38 @@ fn read_json(path: &std::path::Path) -> serde_json::Value {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// 프로파일 env 로 넣은 컨텍스트 창 크기 (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`).
+/// 공급자 호환 서버는 상태 줄 JSON 에 context_window_size 를 주지 않을 때가 있어 이것으로 대신한다
+fn context_size_from_env() -> Option<u64> {
+    std::env::var("CLAUDE_CODE_MAX_CONTEXT_TOKENS").ok()?.trim().parse::<u64>().ok().filter(|&n| n > 0)
+}
+
 /// claude 가 상태 줄 명령에 주는 JSON 에서 데몬에 알릴 값을 뽑는다
 fn usage_from_statusline(v: &serde_json::Value, account: Option<String>) -> thuminal_protocol::AgentUsage {
+    usage_from_statusline_with_size(v, account, context_size_from_env())
+}
+
+fn usage_from_statusline_with_size(v: &serde_json::Value, account: Option<String>, env_size: Option<u64>) -> thuminal_protocol::AgentUsage {
     let text = |p: &str| v.pointer(p).and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
     let int = |p: &str| v.pointer(p).and_then(|x| x.as_u64().or_else(|| x.as_f64().map(|f| f.max(0.0) as u64)));
     let pct = |p: &str| v.pointer(p).and_then(|x| x.as_f64()).map(|f| f.clamp(0.0, 100.0).round() as u32);
     let cents = |p: &str| v.pointer(p).and_then(|x| x.as_f64()).map(|f| (f.max(0.0) * 100.0).round() as u64);
     let used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| int(&format!("/context_window/current_usage/{k}"))).sum::<u64>();
+    let context_pct = pct("/context_window/used_percentage");
+    let context_size = int("/context_window/context_window_size").filter(|&n| n > 0).or(env_size);
+    // 쓴 양이 없고 비율만 오면 창 크기로 되돌려 센다 (공급자 호환 서버의 상태 줄 JSON)
+    let context_tokens = (used > 0).then_some(used).or_else(|| {
+        let p = context_pct?;
+        let s = context_size?;
+        (p > 0).then(|| ((s as f64) * (p as f64) / 100.0).round() as u64).filter(|&n| n > 0)
+    });
     thuminal_protocol::AgentUsage {
         model_id: text("/model/id"),
         model_name: text("/model/display_name"),
         effort: text("/effort/level"),
-        context_tokens: (used > 0).then_some(used),
-        context_size: int("/context_window/context_window_size"),
-        context_pct: pct("/context_window/used_percentage"),
+        context_tokens,
+        context_size,
+        context_pct,
         five_hour_pct: pct("/rate_limits/five_hour/used_percentage"),
         five_hour_resets: int("/rate_limits/five_hour/resets_at"),
         seven_day_pct: pct("/rate_limits/seven_day/used_percentage"),
@@ -557,6 +578,138 @@ fn fill_spend_from_cache(usage: &mut thuminal_protocol::AgentUsage, account: &st
         }
     }
     spend_from_usage_api(&cache, usage);
+}
+
+/// 프로파일 공급자 사용량 캐시를 다시 받는 간격 (초)
+const PROFILE_USAGE_TTL: u64 = 60;
+
+/// 프로파일별 사용량 캐시 파일 (`<데이터 폴더>/usage-cache/profile-<이름>.json`)
+fn profile_usage_cache_path(profile: &str) -> std::path::PathBuf {
+    let name: String = profile.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+    Paths::default_home().home.join("usage-cache").join(format!("profile-{name}.json"))
+}
+
+/// `2026-11-21T15:00:00.000Z` 꼴 (UTC) 을 유닉스 초로
+fn parse_iso_secs(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let s = s.strip_suffix('Z').or_else(|| s.strip_suffix("+00:00"))?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let (hms, _) = time.split_once('.').unwrap_or((time, ""));
+    let mut t = hms.split(':').map(|x| x.parse::<i64>().ok());
+    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
+    // 그레고리력 날짜 → 1970-01-01 부터 날 수 (Howard Hinnant 의 days_from_civil)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(((days * 24 + hh) * 60 + mm) * 60 + ss).ok()
+}
+
+/// 프로파일 공급자 사용량 응답(또는 캐시)의 `rolling`(5시간) · `weekly`(7일) · `monthly`(월) 를 상태 줄 값에 넣는다
+fn apply_profile_usage(v: &serde_json::Value, usage: &mut thuminal_protocol::AgentUsage) {
+    let v = v.get("usage").unwrap_or(v);
+    let pct = |m: &serde_json::Value| m.get("percent").and_then(|x| x.as_f64()).map(|f| f.clamp(0.0, 100.0).round() as u32);
+    let resets = |m: &serde_json::Value| m.get("resetsAt").and_then(|x| x.as_str()).and_then(parse_iso_secs);
+    if let Some(m) = v.get("rolling") {
+        if let Some(p) = pct(m) {
+            usage.five_hour_pct = Some(p);
+        }
+        if let Some(r) = resets(m) {
+            usage.five_hour_resets = Some(r);
+        }
+    }
+    if let Some(m) = v.get("weekly") {
+        if let Some(p) = pct(m) {
+            usage.seven_day_pct = Some(p);
+        }
+        if let Some(r) = resets(m) {
+            usage.seven_day_resets = Some(r);
+        }
+    }
+    if let Some(m) = v.get("monthly") {
+        if let Some(p) = pct(m) {
+            usage.spend_pct = Some(p);
+        }
+        if let Some(r) = resets(m) {
+            usage.spend_resets = Some(r);
+        }
+        usage.spend_period = Some("monthly".into());
+    }
+}
+
+/// 프로파일 공급자 사용량 캐시를 상태 줄 값에 넣는다. 캐시가 없거나 오래됐으면 뒤에서 새로 받게 한다
+fn fill_profile_usage_from_cache(usage: &mut thuminal_protocol::AgentUsage, profile: &str, url: &str) {
+    let path = profile_usage_cache_path(profile);
+    let cache = read_json(&path);
+    let same_url = cache.get("url").and_then(|v| v.as_str()) == Some(url);
+    if same_url && let Some(u) = cache.get("usage") {
+        apply_profile_usage(u, usage);
+    }
+    let fetched = if same_url { cache.get("fetched").and_then(|v| v.as_u64()).unwrap_or(0) } else { 0 };
+    let tried = if same_url { cache.get("tried").and_then(|v| v.as_u64()).unwrap_or(0) } else { 0 };
+    let now = now_secs();
+    if now.saturating_sub(fetched) < PROFILE_USAGE_TTL || now.saturating_sub(tried) < PROFILE_USAGE_TTL {
+        return;
+    }
+    let mut c = cache.clone();
+    if !c.is_object() {
+        c = serde_json::json!({});
+    }
+    if !same_url {
+        if let Some(obj) = c.as_object_mut() {
+            obj.remove("usage");
+        }
+        c["fetched"] = 0.into();
+    }
+    c["tried"] = now.into();
+    c["url"] = url.into();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, c.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe)
+            .args(["agent", "usage-fetch-profile"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+/// 프로파일 공급자 사용량을 불러 캐시에 적는다. 토큰이 명령줄에 드러나지 않게 curl 설정을 표준 입력으로 넘긴다
+fn profile_usage_fetch() {
+    let Some(url) = std::env::var("THUMINAL_USAGE_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { return };
+    let Some(profile) = std::env::var("THUMINAL_AGENT_PROFILE").ok().filter(|s| !s.trim().is_empty()) else { return };
+    let Some(token) = std::env::var("ANTHROPIC_AUTH_TOKEN").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { return };
+    let clean = |s: &str| s.replace(['\\', '"', '\n', '\r'], "");
+    let config = format!("url = \"{}\"\nheader = \"Authorization: Bearer {}\"\nsilent\nfail\nmax-time = 10\n", clean(&url), clean(&token));
+    let Ok(mut child) = std::process::Command::new("curl").args(["--config", "-"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() else { return };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut stdin, config.as_bytes());
+    }
+    let Ok(out) = child.wait_with_output() else { return };
+    if !out.status.success() {
+        return;
+    }
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return };
+    let Some(usage) = body.get("usage").filter(|v| v.is_object()) else { return };
+    let path = profile_usage_cache_path(&profile);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let keep = serde_json::json!({ "fetched": now_secs(), "url": url, "usage": usage });
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, keep.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 /// 사용량 API 응답(또는 그것을 담은 캐시)에서 금액 한도를 뽑는다. `spend` 가 먼저, 없으면 `extra_usage`
@@ -665,17 +818,25 @@ async fn agent_statusline() -> ExitCode {
     }
     if let Some(session) = std::env::var("THUMINAL_SESSION_ID").ok().and_then(|s| s.parse::<u64>().ok()) {
         let payload: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
-        // 계정은 claude 가 주지 않는다. 로그인 정보 파일에서 읽는다
-        let account = thuminal_protocol::paths::user_home()
-            .map(|h| std::env::var_os("CLAUDE_CONFIG_DIR").map(|d| std::path::PathBuf::from(d).join(".claude.json")).unwrap_or_else(|| h.join(".claude.json")))
-            .and_then(|p| read_json(&p).pointer("/oauthAccount/emailAddress").and_then(|e| e.as_str()).map(str::to_string));
+        let profile = std::env::var("THUMINAL_AGENT_PROFILE").ok().filter(|p| !p.trim().is_empty());
+        let usage_url = std::env::var("THUMINAL_USAGE_URL").ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        // 계정은 claude 가 주지 않는다. 로그인 정보 파일에서 읽는다 (공급자 사용량을 쓰는 프로파일은 다른 계정이라 표시하지 않는다)
+        let account = if usage_url.is_some() {
+            None
+        } else {
+            thuminal_protocol::paths::user_home()
+                .map(|h| std::env::var_os("CLAUDE_CONFIG_DIR").map(|d| std::path::PathBuf::from(d).join(".claude.json")).unwrap_or_else(|| h.join(".claude.json")))
+                .and_then(|p| read_json(&p).pointer("/oauthAccount/emailAddress").and_then(|e| e.as_str()).map(str::to_string))
+        };
         let mut usage = usage_from_statusline(&payload, account);
-        // Enterprise 처럼 금액 한도로 쓰는 계정은 claude 가 상태 줄에 한도를 주지 않는다. 사용량 API 캐시에서 채운다
-        if usage.five_hour_pct.is_none()
+        if let Some(url) = usage_url.as_deref() {
+            fill_profile_usage_from_cache(&mut usage, profile.as_deref().unwrap_or("profile"), url);
+        } else if usage.five_hour_pct.is_none()
             && usage.seven_day_pct.is_none()
             && usage.spend_pct.is_none()
             && let Some(account) = usage.account.clone()
         {
+            // Enterprise 처럼 금액 한도로 쓰는 계정은 claude 가 상태 줄에 한도를 주지 않는다. 사용량 API 캐시에서 채운다
             fill_spend_from_cache(&mut usage, &account);
         }
         let request = thuminal_protocol::Request::ReportAgentUsage { session: SessionId(session), usage };
@@ -795,7 +956,7 @@ async fn tmux(argv: Vec<String>) -> ExitCode {
 async fn run(cli: Cli) -> Res<ExitCode> {
     remote::set(cli.host);
     // 훅 · 상태 줄 · 가짜 tmux 는 늘 이 셸이 든 데몬에 알린다
-    if remote::host().is_some() && matches!(cli.command, Command::Tmux { .. } | Command::Agent(AgentCmd::Report { .. } | AgentCmd::Statusline | AgentCmd::UsageFetch | AgentCmd::Guard | AgentCmd::Context | AgentCmd::AgyStart { .. })) {
+    if remote::host().is_some() && matches!(cli.command, Command::Tmux { .. } | Command::Agent(AgentCmd::Report { .. } | AgentCmd::Statusline | AgentCmd::UsageFetch | AgentCmd::UsageFetchProfile | AgentCmd::Guard | AgentCmd::Context | AgentCmd::AgyStart { .. })) {
         return Err("이 명령은 --host 와 쓰지 않는다".into());
     }
     match cli.command {
@@ -805,6 +966,10 @@ async fn run(cli: Cli) -> Res<ExitCode> {
         Command::Agent(AgentCmd::AgyStart { args }) => return Ok(agy_start(args).await),
         Command::Agent(AgentCmd::UsageFetch) => {
             usage_fetch();
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Agent(AgentCmd::UsageFetchProfile) => {
+            profile_usage_fetch();
             return Ok(ExitCode::SUCCESS);
         }
         Command::Agent(AgentCmd::Guard) => return Ok(agent_guard()),
@@ -1197,7 +1362,30 @@ mod tests {
             (None, Some(104), Some(1_795_766_400), Some(219_250), Some(210_000), Some("monthly"))
         );
         // 첫 답 전에는 쓴 토큰이 없다
-        assert_eq!(usage_from_statusline(&serde_json::json!({"context_window": {"current_usage": null}}), None).context_tokens, None);
+        assert_eq!(usage_from_statusline_with_size(&serde_json::json!({"context_window": {"current_usage": null}}), None, None).context_tokens, None);
+        // 공급자 호환 서버처럼 창 크기가 오지 않으면 프로파일 env 의 값으로 대신하고, 비율만 있으면 쓴 양을 센다
+        let v = serde_json::json!({"context_window": {"used_percentage": 10}});
+        let u = usage_from_statusline_with_size(&v, None, Some(470_000));
+        assert_eq!((u.context_size, u.context_tokens, u.context_pct), (Some(470_000), Some(47_000), Some(10)));
+        let u = usage_from_statusline_with_size(&serde_json::json!({"context_window": {"current_usage": null}}), None, Some(470_000));
+        assert_eq!((u.context_size, u.context_tokens), (Some(470_000), None));
+    }
+
+    #[test]
+    fn applies_profile_usage_meters() {
+        let v = serde_json::json!({
+            "rolling": {"status": "ok", "percent": 30, "resetsAt": "2026-11-21T15:00:00.000Z"},
+            "weekly": {"status": "rate-limited", "percent": 100, "resetsAt": "2026-11-23T00:00:00.000Z"},
+            "monthly": {"status": "ok", "percent": 50, "resetsAt": "2026-12-01T00:00:00.000Z"}
+        });
+        let mut u = thuminal_protocol::AgentUsage::default();
+        apply_profile_usage(&v, &mut u);
+        assert_eq!(
+            (u.five_hour_pct, u.five_hour_resets, u.seven_day_pct, u.seven_day_resets, u.spend_pct, u.spend_resets, u.spend_period.as_deref()),
+            (Some(30), Some(1_795_273_200), Some(100), Some(1_795_392_000), Some(50), Some(1_796_083_200), Some("monthly"))
+        );
+        assert_eq!(parse_iso_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso_secs("nope"), None);
     }
 
     #[test]

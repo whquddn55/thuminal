@@ -393,6 +393,9 @@ pub struct AgentChat {
     /// 처음부터 읽었는데 `tail` 보다 많아 앞쪽을 뺐다
     pub more: bool,
     pub items: Vec<ChatItem>,
+    /// 이 지점까지 읽은 내용의 지문 (minor 20). 다음 요청에 그대로 돌려주면 기록이 바뀌었는지 확인한다. 옛 데몬은 보내지 않는다
+    #[serde(default)]
+    pub stamp: String,
     /// 읽은 줄에서 알아낸 모델 · 생각 강도 · 컨텍스트 (minor 12 의 뒤 빌드부터)
     #[serde(default)]
     pub status: ChatStatus,
@@ -865,6 +868,9 @@ pub enum Request {
         offset: u64,
         #[serde(default)]
         tail: u32,
+        /// 지난 응답의 기록 지문 (minor 20). 다르면 기록이 다시 쓰인 것으로 보고 처음부터 읽는다
+        #[serde(default)]
+        stamp: Option<String>,
         /// 서브에이전트를 부른 도구 호출 id. 있으면 그 서브에이전트의 기록(`<기록>/subagents/agent-*.jsonl`)을 읽는다
         #[serde(default)]
         subagent: Option<String>,
@@ -1296,6 +1302,8 @@ pub struct ClaudeProfile {
     pub statusline: String,
     /// 모델 목록을 받을 주소. 비면 `base_url` 에서 추측한다 (`.../anthropic` → `/v1/models` 등)
     pub models_url: String,
+    /// 공급자 사용량 조회 주소 (OpenCode Go 는 `.../inference/go/v1/usage`). 비면 OpenCode Go 주소를 추측한다
+    pub usage_url: String,
     /// 공급자에서 불러온 모델 목록. 있으면 `modelPicker.replaceBuiltInOptions` 로 기본 4종 대신 이 목록만 `/model` 에 띄운다
     pub models: Vec<ClaudeProfileModel>,
     /// 추가 환경 변수 (KEY → VALUE). 모델 env 뒤에 덮어쓴다

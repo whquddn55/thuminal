@@ -15,6 +15,9 @@ const ua = typeof navigator === "undefined" ? "" : `${navigator.platform ?? ""} 
 /** macOS · iPadOS · iOS. 창 단추(신호등)가 화면 위에 얹히고, 단축키는 ⌘ 를 쓴다 */
 export const IS_MAC = /Mac|iPhone|iPad|iPod/.test(ua);
 
+/** Windows. git 폴링 간격을 줄이는 등 이 OS 에서만 다른 동작을 고른다 */
+export const IS_WINDOWS = /Windows/.test(ua);
+
 /** 앱 단축키를 macOS 키로 읽은 수정키 */
 export interface AppMods {
   meta: boolean;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { anchorCandidates, isMarkdownFile, normalizePath, resolveFromDoc, resolveImage, resolveLink } from "../src/markdown-links";
+import { anchorCandidates, isMarkdownFile, normalizePath, resolveFromDoc, resolveImage, resolveLink, typedFilePath } from "../src/markdown-links";
 
 describe("경로 풀이", () => {
   it("문서 폴더 기준으로 푼다", () => {
@@ -103,6 +103,23 @@ describe("이미지 풀이", () => {
     expect(resolveImage("./img/a.svg?v=2", "docs/a.md")).toEqual({ type: "file", file: "docs/img/a.svg" });
     expect(resolveImage("data:image/png;base64,AAAA", "README.md")).toEqual({ type: "ignore" });
     expect(resolveImage("../../a.png", "docs/a.md")).toEqual({ type: "ignore" });
+  });
+});
+
+describe("직접 친 전체 경로", () => {
+  it("절대 경로 · 홈 경로 · file:// 주소를 연다", () => {
+    expect(typedFilePath("/Users/me/plan.md")).toBe("/Users/me/plan.md");
+    expect(typedFilePath("  ~/notes/a.md  ")).toBe("~/notes/a.md");
+    expect(typedFilePath("C:\\Users\\me\\a.md")).toBe("C:\\Users\\me\\a.md");
+    expect(typedFilePath('"C:/Users/me/a b.md"')).toBe("C:/Users/me/a b.md");
+    expect(typedFilePath("file:///Users/me/my%20plan.md")).toBe("/Users/me/my plan.md");
+    expect(typedFilePath("file:///C:/Users/me/a.md")).toBe("C:/Users/me/a.md");
+  });
+
+  it("워크트리 기준 경로와 빈 글은 null", () => {
+    expect(typedFilePath("docs/a.md")).toBeNull();
+    expect(typedFilePath("")).toBeNull();
+    expect(typedFilePath("https://example.com/a.md")).toBeNull();
   });
 });
 

@@ -9,25 +9,147 @@ use thuminal_workspace::{Vcs, VcsError, VcsWorktree};
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GitCli;
 
-/// git 명령. Windows 데몬은 콘솔 없이 뜨므로 콘솔 창을 만들지 않게 한다 (안 그러면 git 을 부를 때마다 창이 떴다 꺼진다)
-fn git_command() -> Command {
-    let mut c = Command::new("git");
+/// Windows 의 git 은 `C:\Program Files\Git\cmd\git.exe` 런처인 경우가 많다. 런처는 PATH 를 맞춘 뒤
+/// 진짜 git(`mingw64\bin\git.exe`)을 자식으로 다시 띄운다. 이 2단 생성이 Windows 커널 토큰을 새게 하므로,
+/// 진짜 git 실행 파일을 찾아 직접 띄운다. 실패하면 기존처럼 PATH 의 `git` 을 쓴다
+#[cfg(windows)]
+struct GitProgram {
+    program: std::ffi::OsString,
+    /// 직접 띄울 때 런처가 해 주던 PATH 앞머리 (`<root>\mingw64\bin;<root>\usr\bin`)
+    path_prefix: Option<std::ffi::OsString>,
+}
+
+#[cfg(windows)]
+fn find_in_path(exe: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(exe);
+        if candidate.is_file() {
+            return Some(dunce::canonicalize(&candidate).unwrap_or(candidate));
+        }
+    }
+    None
+}
+
+/// `...\Git\cmd\git.exe` · `...\Git\bin\git.exe` (Git for Windows 런처)이면 같은 설치의 진짜 git.exe 로
+#[cfg(windows)]
+fn launcher_to_real(p: &Path) -> Option<PathBuf> {
+    let parent = p.parent()?;
+    let dir = parent.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if dir != "cmd" && dir != "bin" {
+        return None;
+    }
+    let root = parent.parent()?;
+    for arch in ["mingw64", "clangarm64"] {
+        let candidate = root.join(arch).join("bin").join("git.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// `git --exec-path` (`...\mingw64\libexec\git-core`) 아래의 git.exe. 설치 위치를 몰라도 한 번 물어 찾는다
+#[cfg(windows)]
+fn exec_path_git() -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("git")
+        .arg("--exec-path")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if dir.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(dir).join("git.exe");
+    p.is_file().then_some(p)
+}
+
+/// 진짜 git.exe 의 설치 루트(`...\Git`)를 보고 PATH 앞머리를 만든다. 런처가 하던 일을 대신한다
+#[cfg(windows)]
+fn path_prefix_for(real: &Path) -> Option<std::ffi::OsString> {
+    let mut cur = real.parent();
+    while let Some(dir) = cur {
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { break };
+        let low = name.to_ascii_lowercase();
+        if low == "mingw64" || low == "clangarm64" {
+            let root = dir.parent()?;
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            for d in [dir.join("bin"), root.join("usr").join("bin")] {
+                if d.is_dir() {
+                    dirs.push(d);
+                }
+            }
+            if dirs.is_empty() {
+                return None;
+            }
+            let old = std::env::var_os("PATH").unwrap_or_default();
+            let parts = dirs.into_iter().map(|p| p.into_os_string()).chain(std::env::split_paths(&old).map(|p| p.into_os_string()));
+            return std::env::join_paths(parts).ok();
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+#[cfg(windows)]
+fn resolve_git() -> GitProgram {
+    let from_path = find_in_path("git.exe");
+    let launcher = from_path.as_deref().and_then(launcher_to_real);
+    let real = launcher.or_else(exec_path_git).or(from_path);
+    let Some(real) = real else {
+        return GitProgram { program: "git".into(), path_prefix: None };
+    };
+    let path_prefix = path_prefix_for(&real);
+    GitProgram { program: real.into_os_string(), path_prefix }
+}
+
+#[cfg(windows)]
+fn git_program() -> &'static GitProgram {
+    static PROGRAM: std::sync::OnceLock<GitProgram> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(resolve_git)
+}
+
+/// git 명령. `read_only`(폴링 · 상태 조회 등)는 Windows 에서 콘솔을 아예 만들지 않고(`DETACHED_PROCESS`)
+/// index 의 선택 잠금도 쓰지 않는다(`GIT_OPTIONAL_LOCKS=0`). 바꾸는 명령은 `CREATE_NO_WINDOW` 로 띄운다
+fn git_command(read_only: bool) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        c.creation_flags(CREATE_NO_WINDOW);
+        let prog = git_program();
+        let mut c = Command::new(&prog.program);
+        if let Some(prefix) = &prog.path_prefix {
+            c.env("PATH", prefix);
+        }
+        if read_only {
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            c.creation_flags(DETACHED_PROCESS);
+            c.env("GIT_OPTIONAL_LOCKS", "0");
+        } else {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
+        c
     }
-    c
+    #[cfg(not(windows))]
+    {
+        let _ = read_only;
+        Command::new("git")
+    }
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, VcsError> {
-    git_raw(dir, args).map(|o| String::from_utf8_lossy(&o).trim_end().to_string())
-}
-
-/// 출력을 다듬지 않고 그대로 돌려준다 (`-z` 출력, diff)
-fn git_raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>, VcsError> {
-    let out = git_command()
+fn git_output(dir: &Path, args: &[&str], read_only: bool) -> Result<std::process::Output, VcsError> {
+    git_command(read_only)
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -35,7 +157,31 @@ fn git_raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>, VcsError> {
         .env("GIT_PAGER", "cat")
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
-        .map_err(|e| VcsError::Command(format!("git 을 실행하지 못했어요: {e}")))?;
+        .map_err(|e| VcsError::Command(format!("git 을 실행하지 못했어요: {e}")))
+}
+
+/// 바꾸는 git 명령 (커밋 · push · 워크트리 만들기 등)
+fn git(dir: &Path, args: &[&str]) -> Result<String, VcsError> {
+    git_raw(dir, args).map(|o| String::from_utf8_lossy(&o).trim_end().to_string())
+}
+
+/// 읽기만 하는 git 명령 (폴링 · 상태 · 목록). Windows 에서는 콘솔 없는 백그라운드로 띄운다
+fn git_read(dir: &Path, args: &[&str]) -> Result<String, VcsError> {
+    git_read_raw(dir, args).map(|o| String::from_utf8_lossy(&o).trim_end().to_string())
+}
+
+fn git_read_raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>, VcsError> {
+    let out = git_output(dir, args, true)?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(VcsError::Command(String::from_utf8_lossy(&out.stderr).trim().to_string()))
+    }
+}
+
+/// 출력을 다듬지 않고 그대로 돌려준다 (`-z` 출력, diff)
+fn git_raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>, VcsError> {
+    let out = git_output(dir, args, false)?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -119,18 +265,18 @@ fn parse_status(out: &[u8]) -> GitStatus {
 impl Vcs for GitCli {
     fn main_worktree(&self, path: &Path) -> Result<PathBuf, VcsError> {
         // git 이 저장소가 아니라고 한 것만 NotARepo 로 바꾸고, 그 밖의 까닭(소유자 검사, 권한 등)은 그대로 알린다
-        let common = git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map_err(|e| not_a_repo(path, e))?;
+        let common = git_read(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map_err(|e| not_a_repo(path, e))?;
         let common = canonical(&common);
         // 보통 <메인>/.git 이다. bare 저장소면 그 폴더 자체
         Ok(if common.file_name().is_some_and(|n| n == ".git") { common.parent().unwrap().to_path_buf() } else { common })
     }
 
     fn worktree_root(&self, path: &Path) -> Result<PathBuf, VcsError> {
-        git(path, &["rev-parse", "--show-toplevel"]).map(|p| canonical(&p)).map_err(|e| not_a_repo(path, e))
+        git_read(path, &["rev-parse", "--show-toplevel"]).map(|p| canonical(&p)).map_err(|e| not_a_repo(path, e))
     }
 
     fn list_worktrees(&self, repo: &Path) -> Result<Vec<VcsWorktree>, VcsError> {
-        let out = git(repo, &["worktree", "list", "--porcelain"])?;
+        let out = git_read(repo, &["worktree", "list", "--porcelain"])?;
         let mut list = Vec::new();
         let mut cur: Option<VcsWorktree> = None;
         for line in out.lines().chain(std::iter::once("")) {
@@ -177,7 +323,7 @@ impl Vcs for GitCli {
             return git(repo, &["branch", "-D", branch]).map(|_| ());
         }
         // 거절 글로 까닭을 가린다. 사용자 언어 설정과 상관없이 같은 글이 나오게 C 로 돌린다
-        let out = git_command()
+        let out = git_command(false)
             .arg("-C")
             .arg(repo)
             .args(["branch", "-d", branch])
@@ -205,12 +351,12 @@ impl Vcs for GitCli {
         let out = if staged {
             git_raw(worktree, &["diff", "--no-color", "--no-ext-diff", "--cached", "--", file])?
         } else {
-            let tracked = git(worktree, &["ls-files", "--error-unmatch", "--", file]).is_ok();
+            let tracked = git_read(worktree, &["ls-files", "--error-unmatch", "--", file]).is_ok();
             if tracked {
                 git_raw(worktree, &["diff", "--no-color", "--no-ext-diff", "--", file])?
             } else {
                 // 새 파일: 빈 파일과 비교한다. 다르면 git diff --no-index 는 종료 코드 1 을 낸다
-                let out = git_command()
+                let out = git_command(true)
                     .arg("-C")
                     .arg(worktree)
                     .args(["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", file])
@@ -231,7 +377,7 @@ impl Vcs for GitCli {
 
     fn unstage(&self, worktree: &Path, files: &[String]) -> Result<(), VcsError> {
         // 첫 커밋 전에는 HEAD 가 없어 restore --staged 가 실패한다. 그때는 rm --cached
-        let has_head = git(worktree, &["rev-parse", "--verify", "HEAD"]).is_ok();
+        let has_head = git_read(worktree, &["rev-parse", "--verify", "HEAD"]).is_ok();
         let mut args = if has_head { vec!["restore", "--staged", "--"] } else { vec!["rm", "--cached", "-q", "--"] };
         args.extend(files.iter().map(String::as_str));
         git(worktree, &args).map(|_| ())
@@ -240,7 +386,7 @@ impl Vcs for GitCli {
     fn discard(&self, worktree: &Path, files: &[String]) -> Result<(), VcsError> {
         let (mut tracked, mut untracked) = (Vec::new(), Vec::new());
         for f in files {
-            if git(worktree, &["ls-files", "--error-unmatch", "--", f]).is_ok() {
+            if git_read(worktree, &["ls-files", "--error-unmatch", "--", f]).is_ok() {
                 tracked.push(f.as_str());
             } else {
                 untracked.push(f.as_str());
@@ -265,12 +411,12 @@ impl Vcs for GitCli {
             args.push("-a");
         }
         git(worktree, &args)?;
-        git(worktree, &["rev-parse", "--short", "HEAD"])
+        git_read(worktree, &["rev-parse", "--short", "HEAD"])
     }
 
     fn push(&self, worktree: &Path) -> Result<String, VcsError> {
-        let has_upstream = git(worktree, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok();
-        let out = git_command()
+        let has_upstream = git_read(worktree, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok();
+        let out = git_command(false)
             .arg("-C")
             .arg(worktree)
             .args(if has_upstream { vec!["push"] } else { vec!["push", "-u", "origin", "HEAD"] })
@@ -289,7 +435,7 @@ impl Vcs for GitCli {
             args.push("-i");
         }
         args.extend(["-e", query]);
-        let out = git_command().arg("-C").arg(worktree).args(&args).env("GIT_PAGER", "cat").output().map_err(|e| VcsError::Command(e.to_string()))?;
+        let out = git_command(true).arg("-C").arg(worktree).args(&args).env("GIT_PAGER", "cat").output().map_err(|e| VcsError::Command(e.to_string()))?;
         // 찾은 것이 없으면 종료 코드 1 이다
         if !out.status.success() && out.status.code() != Some(1) {
             return Err(VcsError::Command(String::from_utf8_lossy(&out.stderr).trim().to_string()));
@@ -347,7 +493,7 @@ impl Vcs for GitCli {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let mut child = git_command()
+        let mut child = git_command(true)
             .arg("-C")
             .arg(worktree)
             .args(["check-ignore", "--stdin", "-z"])
@@ -369,7 +515,7 @@ impl Vcs for GitCli {
 
     fn branches(&self, repo: &Path) -> Result<BranchList, VcsError> {
         let lines = |r: &str| -> Result<Vec<String>, VcsError> {
-            Ok(git(repo, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", r])?
+            Ok(git_read(repo, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", r])?
                 .lines()
                 .filter(|l| !l.is_empty() && !l.ends_with("/HEAD") && *l != "origin")
                 .map(str::to_string)
@@ -378,8 +524,8 @@ impl Vcs for GitCli {
         Ok(BranchList {
             local: lines("refs/heads")?,
             remote: lines("refs/remotes")?,
-            current: git(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).ok().filter(|s| !s.is_empty()),
-            default: git(repo, &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]).ok().filter(|s| !s.is_empty()),
+            current: git_read(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).ok().filter(|s| !s.is_empty()),
+            default: git_read(repo, &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]).ok().filter(|s| !s.is_empty()),
         })
     }
 }

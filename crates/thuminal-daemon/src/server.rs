@@ -382,9 +382,9 @@ impl Server {
                     .and_then(|r| r)
                     .map(|images| Response::AgentImages { images })
             }
-            Request::AgentChat { session, transcript, offset, tail, subagent } => {
+            Request::AgentChat { session, transcript, offset, stamp, tail, subagent } => {
                 let m = m.clone();
-                tokio::task::spawn_blocking(move || m.agent_chat(session, transcript.as_deref(), offset, tail, subagent.as_deref()))
+                tokio::task::spawn_blocking(move || m.agent_chat(session, transcript.as_deref(), offset, stamp.as_deref(), tail, subagent.as_deref()))
                     .await
                     .map_err(|e| ErrorBody { code: ErrorCode::Internal, message: e.to_string() })
                     .and_then(|r| r)

@@ -21,7 +21,7 @@ use thuminal_protocol::{AgentChat, ChatItem, ChatStatus};
 use crate::chat::{RESULT_MAX, clip, clip_input, notice, read_lines};
 
 /// 기록을 읽는다. 자리 · 끝쪽만 남기기 규칙은 claude 기록과 같다 ([`crate::chat::read`])
-pub fn read(path: &str, known: Option<(&str, u64)>, tail: u32) -> std::io::Result<AgentChat> {
+pub fn read(path: &str, known: Option<(&str, u64, &str)>, tail: u32) -> std::io::Result<AgentChat> {
     read_lines(path, known, tail, |line, _pos, status| line_items(line, status))
 }
 
@@ -248,10 +248,10 @@ mod tests {
         assert_eq!(a.items.len(), 4);
         // 다 쓰지 않은 줄은 다음에 읽는다
         write(dir.path(), &format!("{first}{{\"step_index\":2,\"type\":\"GEN"));
-        let b = read(&path, Some((&path, a.offset)), 0).unwrap();
+        let b = read(&path, Some((&path, a.offset, &a.stamp)), 0).unwrap();
         assert!(!b.reset && b.items.is_empty() && b.offset == a.offset);
         write(dir.path(), FIXTURE);
-        let c = read(&path, Some((&path, a.offset)), 0).unwrap();
+        let c = read(&path, Some((&path, a.offset, &a.stamp)), 0).unwrap();
         assert!(!c.reset);
         assert!(matches!(c.items.first(), Some(ChatItem::ToolResult { id, .. }) if id == "s2"));
         // 끝쪽만

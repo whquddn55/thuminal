@@ -419,8 +419,45 @@ fn line_items(line: &[u8], pos: u64, sidechain: bool, st: &mut ChatStatus) -> Ve
     out
 }
 
-/// 기록을 읽는다. `known` 이 이 기록의 지난 자리면 그 뒤만, 아니면 처음부터 읽어 끝의 `tail` 개만 남긴다 (0 이면 모두)
-pub fn read(path: &str, known: Option<(&str, u64)>, tail: u32) -> std::io::Result<AgentChat> {
+/// 이어 읽기를 확인할 지문의 앞 · 뒤 조각 길이
+const STAMP_HEAD: u64 = 512;
+const STAMP_TAIL: u64 = 128;
+
+fn fnv_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// `offset` 까지 읽은 기록의 지문. 앞머리와 `offset` 바로 앞 조각을 보고, 기록이 같은 경로에서 다시 쓰였는지 가린다.
+/// 옛 클라이언트는 지문을 보내지 않아(`stamp` 가 빈 글) 예전처럼 경로와 크기만 본다
+fn stamp_at(path: &str, offset: u64) -> std::io::Result<String> {
+    if offset == 0 {
+        return Ok(String::new());
+    }
+    let mut f = File::open(Path::new(path))?;
+    let mut head = Vec::new();
+    f.by_ref().take(offset.min(STAMP_HEAD)).read_to_end(&mut head)?;
+    let tail_len = offset.min(STAMP_TAIL);
+    let mut tail = Vec::new();
+    f.seek(SeekFrom::Start(offset - tail_len))?;
+    f.by_ref().take(tail_len).read_to_end(&mut tail)?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    h = fnv_update(h, &offset.to_le_bytes());
+    h = fnv_update(h, &head);
+    h = fnv_update(h, &tail);
+    Ok(format!("{h:016x}"))
+}
+
+fn stamp_matches(path: &str, offset: u64, stamp: &str) -> bool {
+    offset == 0 || stamp.is_empty() || stamp_at(path, offset).is_ok_and(|cur| cur == stamp)
+}
+
+/// 기록을 읽는다. `known` 이 이 기록의 지난 자리(경로, 오프셋, 지문)이고 그 내용이 그대로면 그 뒤만,
+/// 아니면 처음부터 읽어 끝의 `tail` 개만 남긴다 (0 이면 모두)
+pub fn read(path: &str, known: Option<(&str, u64, &str)>, tail: u32) -> std::io::Result<AgentChat> {
     read_file(path, known, tail, false)
 }
 
@@ -440,11 +477,11 @@ pub fn subagent_path(transcript: &str, tool: &str) -> Option<String> {
 }
 
 /// 서브에이전트 기록을 읽는다 ([`read`] 와 같되 서브에이전트 줄만 본다)
-pub fn read_subagent(path: &str, known: Option<(&str, u64)>, tail: u32) -> std::io::Result<AgentChat> {
+pub fn read_subagent(path: &str, known: Option<(&str, u64, &str)>, tail: u32) -> std::io::Result<AgentChat> {
     read_file(path, known, tail, true)
 }
 
-fn read_file(path: &str, known: Option<(&str, u64)>, tail: u32, sidechain: bool) -> std::io::Result<AgentChat> {
+fn read_file(path: &str, known: Option<(&str, u64, &str)>, tail: u32, sidechain: bool) -> std::io::Result<AgentChat> {
     read_lines(path, known, tail, |buf, pos, status| line_items(buf, pos, sidechain, status))
 }
 
@@ -452,7 +489,7 @@ fn read_file(path: &str, known: Option<(&str, u64)>, tail: u32, sidechain: bool)
 /// 자리 · 끝쪽만 남기기 규칙은 [`read`] 와 같다
 pub(crate) fn read_lines(
     path: &str,
-    known: Option<(&str, u64)>,
+    known: Option<(&str, u64, &str)>,
     tail: u32,
     mut parse: impl FnMut(&[u8], u64, &mut ChatStatus) -> Vec<ChatItem>,
 ) -> std::io::Result<AgentChat> {
@@ -460,12 +497,13 @@ pub(crate) fn read_lines(
         Ok(m) => m.len(),
         // 메시지를 보내기 전에는 기록 파일이 없다
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let reset = known.is_none_or(|(p, off)| p != path || off != 0);
+            let reset = known.is_none_or(|(p, off, _)| p != path || off != 0);
             return Ok(AgentChat { transcript: path.to_string(), offset: 0, reset, more: false, items: Vec::new(), ..Default::default() });
         }
         Err(e) => return Err(e),
     };
-    let start = known.filter(|(p, off)| *p == path && *off <= len).map(|(_, off)| off);
+    // 경로 · 크기만 보면 같은 경로에 다시 쓰여 길어진 기록(앞 대화가 다시 붙은 경우)을 못 가린다. 지문으로 확인한다
+    let start = known.filter(|(p, off, stamp)| *p == path && *off <= len && stamp_matches(path, *off, stamp)).map(|(_, off, _)| off);
     let reset = start.is_none();
     let mut pos = start.unwrap_or(0);
     let mut items = Vec::new();
@@ -498,7 +536,8 @@ pub(crate) fn read_lines(
         items.drain(..items.len() - tail as usize);
         more = true;
     }
-    Ok(AgentChat { transcript: path.to_string(), offset: pos, reset, more, items, status })
+    let stamp = stamp_at(path, pos).unwrap_or_default();
+    Ok(AgentChat { transcript: path.to_string(), offset: pos, reset, more, items, status, stamp })
 }
 
 /// 지난 대화 목록에 올리는 수
@@ -712,7 +751,7 @@ mod tests {
         // 파일이 아직 없다
         let c = read(p, None, 0).unwrap();
         assert_eq!((c.offset, c.reset, c.items.len()), (0, true, 0));
-        assert!(!read(p, Some((p, 0)), 0).unwrap().reset);
+        assert!(!read(p, Some((p, 0, "")), 0).unwrap().reset);
 
         let user = |n: usize| line(json!({"type":"user","uuid":format!("u{n}"),"message":{"content":format!("글 {n}")}}));
         let mut all: Vec<u8> = (0..5).flat_map(user).collect();
@@ -727,7 +766,7 @@ mod tests {
         all.extend(&next);
         all.extend(br#"{"type":"user","uuid":"half"#);
         std::fs::write(&path, &all).unwrap();
-        let d = read(p, Some((p, c.offset)), 3).unwrap();
+        let d = read(p, Some((p, c.offset, &c.stamp)), 3).unwrap();
         assert_eq!((d.reset, d.more, d.items.len(), d.offset), (false, false, 1, c.offset + next.len() as u64));
         // 서브에이전트 기록: 메타 파일의 도구 호출 id 로 찾고, 서브에이전트 줄만 읽는다
         let sub = dir.path().join("t/subagents");
@@ -738,7 +777,17 @@ mod tests {
         assert!(sp.ends_with("agent-a1.jsonl") && subagent_path(p, "toolu_y").is_none());
         assert_eq!((read_subagent(&sp, None, 0).unwrap().items.len(), read(&sp, None, 0).unwrap().items.len()), (1, 0));
         // 다른 기록이었거나 파일이 줄었으면 처음부터
-        assert!(read(p, Some(("/other.jsonl", 10)), 0).unwrap().reset);
-        assert!(read(p, Some((p, all.len() as u64 + 1)), 0).unwrap().reset);
+        assert!(read(p, Some(("/other.jsonl", 10, "")), 0).unwrap().reset);
+        assert!(read(p, Some((p, all.len() as u64 + 1, "")), 0).unwrap().reset);
+
+        // 같은 경로에 기록이 다시 쓰여 길어져도(앞 대화가 다시 붙은 것) 지문이 다르면 처음부터 읽는다
+        let rewritten: Vec<u8> = (0..8)
+            .map(|n| line(json!({"type":"user","uuid":format!("r{n}"),"message":{"content":format!("다시 쓴 글 {n}")}})))
+            .collect();
+        assert!(rewritten.len() as u64 > d.offset, "크기만 보면 이어 읽을 수 있는 경우");
+        std::fs::write(&path, &rewritten).unwrap();
+        let e = read(p, Some((p, d.offset, &d.stamp)), 3).unwrap();
+        assert!(e.reset, "다시 쓰인 기록은 지문이 달라 처음부터 읽는다");
+        assert_eq!(e.items.len(), 3);
     }
 }

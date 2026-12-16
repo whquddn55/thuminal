@@ -26,10 +26,10 @@ import { primaryMod } from "../platform";
 import { useApp, useModel } from "../store";
 import { toBase64 } from "../terminal-controller";
 import { type ChatDraft, chatFeed, type ChatFeed, chatViewStore, draftKey, useDraftSync, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
-import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashItems, tokenLabel, unknownCommand } from "./slash";
+import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, profileModelChoices, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashItems, tokenLabel, unknownCommand } from "./slash";
 import { applySessionPick } from "./model-picker";
 import { ansiPieces, parseTuiMenu, rewindKeys, type TuiMenu } from "./tui-menu";
-import { type Answer, answerKeys, buildTimeline, duration, type Question, questionsOf, type Row, type ToolCall, toolSummary, tuiInputBox } from "./timeline";
+import { type Answer, answerKeys, buildTimeline, dropAbandoned, duration, type Question, questionsOf, type Row, type ToolCall, toolSummary, tuiInputBox } from "./timeline";
 
 const Markdown = lazy(() => import("../markdown"));
 
@@ -264,7 +264,7 @@ export function ChatView({
   const send = useSender(host, session, feed);
   // 쓰다 만 글은 세션마다 따로 둔다 (칸이 사라졌다 돌아와도 남는다)
   const draft = draftKey(model.hostKey, session, useApp((s) => s.sessions[session]?.created_at ?? 0));
-  const timeline = useMemo(() => buildTimeline(snap.hidden.size ? snap.items.filter((i) => !snap.hidden.has(i.id)) : snap.items), [snap.items, snap.hidden]);
+  const timeline = useMemo(() => buildTimeline(snap.hidden.size ? dropAbandoned(snap.items).filter((i) => !snap.hidden.has(i.id)) : snap.items), [snap.items, snap.hidden]);
 
   const actions = useMemo<ChatActions>(
     () => ({
@@ -321,8 +321,12 @@ export function ChatView({
   useEffect(() => setSlash(null), [snap.items, state]);
   // 권한 모드는 claude 가 턴 사이에 어디에도 알리지 않아, 터미널 화면의 모드 줄 한 줄에서만 읽는다 (보이는 것은 thuminal 이 그린다)
   const [mode, setMode] = usePermissionMode(host, session, state);
+  // 프로파일 세션은 공급자에서 불러 둔 프로파일 모델 목록을 쓴다 (기본 claude 에 물어 Anthropic 모델을 받지 않는다)
+  const profiles = useApp((s) => s.claudeProfiles);
+  const profile = agent?.profile ? profiles.find((p) => p.name === agent.profile) : undefined;
+  const profileModels = useMemo(() => (profile ? profileModelChoices(profile.models, profile.model) : null), [profile]);
   // 모델 · 생각 강도 목록은 claude 에게서 받는다 (Orca 와 같다). 받기 전 · 못 받았을 때는 손으로 적어 둔 것
-  const listed = useClaudeModels(host, model.hostKey);
+  const listed = useClaudeModels(host, model.hostKey, !profile);
   // 지난 대화 목록은 입력창에 `/` 를 칠 때마다 다시 읽는다
   const [slashTick, setSlashTick] = useState(0);
   const past = useAgentSessions(host, model.hostKey, session, slashTick);
@@ -330,7 +334,7 @@ export function ChatView({
   // agy(Antigravity CLI)는 claude 의 슬래시 명령 · 모델 · 강도 · 권한 모드 · 되감기를 쓰지 않는다. 대화와 입력만 보인다
   const agy = agent?.kind === "agy";
   const { models, efforts, commands } = useMemo(() => {
-    const models: SlashChoice[] = listed.length ? listed.map((m) => ({ value: m.value, desc: m.value === "default" && m.description ? m.description.split(" · ")[0] : m.label })) : SEED_MODELS;
+    const models: SlashChoice[] = profileModels ?? (listed.length ? listed.map((m) => ({ value: m.value, desc: m.value === "default" && m.description ? m.description.split(" · ")[0] : m.label })) : SEED_MODELS);
     // 지금 모델이 받는 강도만 보인다
     const now = snap.status.model ?? agent?.model ?? "";
     const cur = listed.find((m) => m.resolved === now || m.label === now || m.value === now);
@@ -338,7 +342,7 @@ export function ChatView({
     const sessions: SlashChoice[] = past.map((s) => ({ value: s.id, label: s.title, desc: agoLabel(s.modified) }));
     const extra: SlashCommand[] = skills.map((c) => ({ name: c.name, desc: c.description ?? "", ...commandTags(c), where: c.path || undefined }));
     return { models, efforts, commands: agy ? [] : claudeCommands(models, efforts, sessions, extra) };
-  }, [listed, past, skills, snap.status.model, agent?.model, agy]);
+  }, [profileModels, listed, past, skills, snap.status.model, agent?.model, agy]);
 
   const waiting = state === "needs_attention";
   const working = state === "working";
@@ -1693,13 +1697,14 @@ function StatusLine({
   // Enterprise 처럼 5시간 · 7일 대신 금액 한도가 오는 계정 ($쓴 금액 / $한도)
   const spendPct = u?.spend_pct;
   const period = u?.spend_period === "daily" ? "오늘" : u?.spend_period === "weekly" ? "이번 주" : u?.spend_period === "monthly" ? "이번 달" : "이번 기간";
+  const hasSpend = u?.spend_used_cents != null;
   const spend =
-    spendPct == null && u?.spend_used_cents == null ? null : (
+    spendPct == null && !hasSpend ? null : (
       <span
         className={cn("tabular-nums", spendPct != null && tone(spendPct))}
-        title={`${period} 사용 금액${spendPct != null ? `, 한도의 ${spendPct}%를 썼어요` : ""}${u?.spend_resets ? `. ${untilLabel(u.spend_resets)} 뒤에 다시 차요` : ""}`}
+        title={`${hasSpend ? `${period} 사용 금액` : `${period} 한도`}${spendPct != null ? `, 한도의 ${spendPct}%를 썼어요` : ""}${u?.spend_resets ? `. ${untilLabel(u.spend_resets)} 뒤에 다시 차요` : ""}`}
       >
-        {u?.spend_used_cents != null ? `${dollars(u.spend_used_cents)}${u.spend_limit_cents != null ? ` / ${dollars(u.spend_limit_cents)}` : ""}` : `금액 ${spendPct}%`}
+        {hasSpend ? `${dollars(u!.spend_used_cents!)}${u!.spend_limit_cents != null ? ` / ${dollars(u!.spend_limit_cents)}` : ""}` : `${period} ${spendPct}%`}
         {u?.spend_resets ? <span className="opacity-70"> ↻{untilLabel(u.spend_resets)}</span> : null}
       </span>
     );

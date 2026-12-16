@@ -532,8 +532,11 @@ export class WebHostApi implements HostApi {
     return this.req({ type: "agent_images", session }, (r) => r.images);
   }
 
-  agentChat(session: SessionId, known: { transcript: string; offset: number } | null, tail: number, subagent?: string): Promise<AgentChat> {
-    return this.req({ type: "agent_chat", session, transcript: known?.transcript ?? null, offset: known?.offset ?? 0, tail, subagent: subagent ?? null }, (r) => r.chat);
+  agentChat(session: SessionId, known: { transcript: string; offset: number; stamp?: string } | null, tail: number, subagent?: string): Promise<AgentChat> {
+    return this.req(
+      { type: "agent_chat", session, transcript: known?.transcript ?? null, offset: known?.offset ?? 0, stamp: known?.stamp || null, tail, subagent: subagent ?? null },
+      (r) => r.chat,
+    );
   }
 
   agentImage(session: SessionId, id: string, thumb: boolean): Promise<{ mediaType: string; data: string }> {
