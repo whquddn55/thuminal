@@ -367,6 +367,12 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> Updater.install(MainActivity.this, MainActivity.this::updateStatus));
         }
 
+        /** 안드로이드 앱 알림 설정 (알림 종류마다 끄고 켠다) */
+        @JavascriptInterface
+        public void openNotifySettings() {
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        }
+
         /** 웹 화면이 마지막으로 알려 준 테마 색 (JSON, 없으면 빈 글). 첫 화면이 같은 색으로 그린다 */
         @JavascriptInterface
         public String theme() {

@@ -102,11 +102,18 @@
   .item { display: block; width: 100%; text-align: left; padding: 14px 4px; font-size: 15px; border-top: 1px solid var(--line); }
   .item:first-of-type { border-top: 0; }
   .item.danger { color: var(--failed); }
+  .item .sub { margin-top: 4px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .item .btns { display: flex; gap: 8px; margin-top: 10px; }
+  .item .btns .btn { flex: 1; height: 40px; margin-top: 0; font-size: 13px; }
+  .btn:disabled { opacity: 0.5; }
 </style>
 </head>
 <body>
 <header>
   <h1>thuminal</h1>
+  <button class="icon-btn press" id="settings" aria-label="설정">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+  </button>
   <button class="icon-btn press" id="add" aria-label="컴퓨터 추가">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
   </button>
@@ -164,16 +171,26 @@ let error = null;
 let upd = null;
 /** 업데이트 진행: null · "downloading" · "installing" · "permission" · "error:<사유>" */
 let updState = null;
+/** 설정 창이 열려 있는지, 지금 업데이트를 확인하는지 */
+let settingsOpen = false;
+let checking = false;
+let checkError = false;
 try {
   upd = app.update ? JSON.parse(app.update()) : null;
 } catch {}
 
 window.onUpdate = (info) => {
-  if (info) upd = JSON.parse(info);
+  if (info) {
+    upd = JSON.parse(info);
+    checkError = false;
+  } else if (checking) checkError = true;
+  checking = false;
+  if (settingsOpen) settingsSheet();
   render();
 };
 window.onUpdateStatus = (st) => {
   updState = st;
+  if (settingsOpen) settingsSheet();
   render();
 };
 
@@ -320,10 +337,12 @@ function sessionRow(x) {
 // ---- 창 ----
 
 function sheet(html) {
+  settingsOpen = false;
   $("sheet").innerHTML = `<div class="grab"></div>${html}`;
   $("overlay").classList.add("open");
 }
 function closeSheet() {
+  settingsOpen = false;
   $("overlay").classList.remove("open");
   $("sheet").innerHTML = "";
 }
@@ -361,6 +380,44 @@ window.onAdded = (err) => {
   closeSheet();
   load();
 };
+
+function settingsSheet() {
+  const notify = app.notifyState();
+  const busy = updState === "downloading" || updState === "installing";
+  const status = checking
+    ? "확인하는 중이에요…"
+    : checkError
+      ? "확인하지 못했어요."
+      : updState === "downloading"
+        ? "받는 중이에요…"
+        : updState === "installing"
+          ? "설치 창에서 업데이트를 눌러 주세요."
+          : updState === "permission"
+            ? "설치를 허용한 뒤 다시 눌러 주세요."
+            : updState?.startsWith("error:")
+              ? `업데이트하지 못했어요: ${updState.slice(6)}`
+              : upd?.latest
+                ? `새 버전 ${upd.latest}이 있어요.`
+                : "최신 버전이에요.";
+  const notifyText =
+    notify === "on" ? "에이전트가 묻거나 일을 마치면 알려요." : notify === "off" ? "알림이 꺼져 있어요." : "이 빌드에는 알림이 없어요.";
+  sheet(`<h3>설정</h3>
+    <p>테마와 터미널 글꼴은 컴퓨터를 연 화면의 설정에서 바꿔요.</p>
+    <div class="item"><div>앱 버전</div><div class="sub">thuminal ${esc(upd?.current ?? "확인 중")}</div></div>
+    <div class="item"><div>업데이트</div><div class="sub">${esc(status)}</div>
+      <div class="btns">
+        <button class="btn" data-act="check-update" ${checking || busy ? "disabled" : ""}>${checking ? "확인 중…" : "업데이트 확인"}</button>
+        ${upd?.latest && !busy ? `<button class="btn primary" data-act="update">업데이트</button>` : ""}
+      </div>
+    </div>
+    <div class="item"><div>알림</div><div class="sub">${notifyText}</div>
+      <div class="btns">
+        ${notify === "off" ? `<button class="btn" data-act="notify">알림 켜기</button>` : ""}
+        ${notify !== "none" ? `<button class="btn" data-act="open-notify">알림 설정 열기</button>` : ""}
+      </div>
+    </div>`);
+  settingsOpen = true;
+}
 
 function menuSheet(url) {
   const h = hosts.find((x) => x.url === url);
@@ -432,6 +489,15 @@ document.addEventListener("click", (e) => {
     case "update":
       app.installUpdate();
       break;
+    case "check-update":
+      checking = true;
+      checkError = false;
+      settingsSheet();
+      app.checkUpdate();
+      break;
+    case "open-notify":
+      app.openNotifySettings();
+      break;
     case "scan":
       app.scan();
       break;
@@ -465,6 +531,7 @@ document.addEventListener("click", (e) => {
   }
 });
 $("add").onclick = () => addSheet();
+$("settings").onclick = () => settingsSheet();
 
 // 앱이 넘긴 것: #add=<주소> (thuminal://open?url=…), #error=<글>
 const params = new URLSearchParams(location.hash.slice(1));
