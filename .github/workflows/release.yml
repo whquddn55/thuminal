@@ -150,3 +150,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "${{ github.ref_name }}" apps/web/public/download/thuminal.apk --clobber
+      # 업데이트 확인이 이번 버전에서 데몬이 다시 시작되는지 미리 알려 줄 수 있게 데몬 빌드 id 를 올린다 (update.rs)
+      - name: 데몬 빌드 정보를 Release 에 올리기
+        if: runner.os == 'Linux' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          build="$(target/release/thuminald --daemon-build)"
+          version="$(sed -n 's/^  "version": "\(.*\)",/\1/p' apps/desktop/src-tauri/tauri.conf.json | head -1)"
+          printf '{"version":"%s","daemon_build":"%s"}\n' "$version" "$build" > "$RUNNER_TEMP/daemon-build.json"
+          gh release upload "${{ github.ref_name }}" "$RUNNER_TEMP/daemon-build.json" --clobber

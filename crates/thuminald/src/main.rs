@@ -20,6 +20,9 @@ struct Args {
     /// 데이터 폴더 (기본: THUMINAL_HOME, 없으면 macOS 는 ~/Library/Application Support/thuminal, Linux 는 ~/.local/share/thuminal)
     #[arg(long)]
     home: Option<PathBuf>,
+    /// 이 데몬의 빌드 id를 찍고 끝낸다 (Release 워크플로가 업데이트 안내에 쓴다)
+    #[arg(long, hide = true)]
+    daemon_build: bool,
 }
 
 /// 설치된 앱의 리소스 폴더 안 `name`. Tauri 가 리소스를 두는 곳은 OS 마다 다르다:
@@ -68,6 +71,10 @@ fn web_root(paths: &Paths) -> Option<PathBuf> {
 
 fn main() {
     let args = Args::parse();
+    if args.daemon_build {
+        println!("{}", thuminal_protocol::DAEMON_BUILD);
+        return;
+    }
     // 새 터미널은 $SHELL 을 띄운다. 계정의 로그인 셸(passwd)로 맞춘다. 아직 스레드가 없을 때 바꾼다
     #[cfg(unix)]
     if let Some(shell) = thuminal_daemon::sys::login_shell() {

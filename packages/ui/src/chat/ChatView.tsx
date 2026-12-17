@@ -10,12 +10,13 @@
 //   상태 줄 드롭다운은 claude 빠른 모델 고르기 창(⌥P)으로 그 세션에만 적용한다 (`model-picker.ts`).
 //   claude 가 터미널 화면에만 띄우는 창(/resume, /config …)은 [원본] 에서 다룬다. 화면 글을 읽어 옮기지 않는다.
 
-import { ArrowDownIcon, ArrowUpIcon, CaretRightIcon, CheckIcon, FileIcon, ImageIcon, PaperclipIcon, StopIcon, TerminalWindowIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowDownIcon, ArrowUpIcon, CaretRightIcon, CheckIcon, CopyIcon, FileIcon, ImageIcon, PaperclipIcon, StopIcon, TerminalWindowIcon, XIcon } from "@phosphor-icons/react";
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, PASTE_FILE_PROTOCOL_MINOR, type SessionId, type WorkspaceId } from "@thuminal/term-core";
 
+import { appBridge } from "../app-bridge";
 import { Button } from "../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
 import { PhotoLightbox } from "../ImagePanel";
@@ -52,6 +53,30 @@ function agoLabel(at: number): string {
   if (m < 60) return `${m}분 전`;
   if (m < 1440) return `${Math.floor(m / 60)}시간 전`;
   return `${Math.floor(m / 1440)}일 전`;
+}
+
+type FlowItem = { kind: "user"; row: Row } | { kind: "turn"; id: string; rows: Row[] } | { kind: "notice"; row: Row };
+
+/** 대화 조각을 사용자 말과 한 차례(답 · 도구 호출) 카드로 묶는다. 안내 줄은 카드 밖에 둔다 */
+function groupFlow(rows: Row[]): FlowItem[] {
+  const out: FlowItem[] = [];
+  let turn: Row[] = [];
+  const flush = () => {
+    if (!turn.length) return;
+    out.push({ kind: "turn", id: `turn:${turn[0].id}`, rows: turn });
+    turn = [];
+  };
+  for (const row of rows) {
+    if (row.kind === "user") {
+      flush();
+      out.push({ kind: "user", row });
+    } else if (row.kind === "notice") {
+      flush();
+      out.push({ kind: "notice", row });
+    } else turn.push(row);
+  }
+  flush();
+  return out;
 }
 
 /** 멈춘 뒤 claude 가 글을 입력창에 되돌려 놓았는지 보는 때 (앞 확인부터 잰 ms) */
@@ -265,6 +290,14 @@ export function ChatView({
   // 쓰다 만 글은 세션마다 따로 둔다 (칸이 사라졌다 돌아와도 남는다)
   const draft = draftKey(model.hostKey, session, useApp((s) => s.sessions[session]?.created_at ?? 0));
   const timeline = useMemo(() => buildTimeline(snap.hidden.size ? dropAbandoned(snap.items).filter((i) => !snap.hidden.has(i.id)) : snap.items), [snap.items, snap.hidden]);
+  const flow = useMemo(() => groupFlow(timeline.rows), [timeline.rows]);
+  // resume · /clear · 데몬 재연결로 대화 기록이 바뀌면 처음부터 다시 읽는다 (같은 세션 번호로 다른 기록을 볼 때가 있다)
+  const agentIdentity = `${agent?.session_id ?? ""}|${agent?.transcript ?? ""}`;
+  const knownIdentity = useRef<string | null>(null);
+  useEffect(() => {
+    if (knownIdentity.current !== null && knownIdentity.current !== agentIdentity) feed.reset();
+    knownIdentity.current = agentIdentity;
+  }, [agentIdentity, feed]);
 
   const actions = useMemo<ChatActions>(
     () => ({
@@ -459,7 +492,7 @@ export function ChatView({
           scrollMemory.set(feed, { top: el.scrollTop, atBottom: bottom });
         }}
       >
-        <div className={cn("mx-auto flex w-full max-w-4xl flex-col gap-3 select-text", compact ? "px-3 py-3" : "px-5 py-4")}>
+        <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-4 select-text", compact ? "px-3 py-3" : "px-5 py-4")}>
           {snap.more && (
             <button className="self-center rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground" onClick={() => feed.loadAll()}>
               이전 대화
@@ -468,9 +501,13 @@ export function ChatView({
           {snap.loaded && !timeline.rows.length && !snap.pending.length && (
             <p className="py-10 text-center text-muted-foreground">{snap.error ? `대화 기록을 읽지 못했어요: ${snap.error}` : "아직 대화가 없어요."}</p>
           )}
-          {timeline.rows.map((row) => (
-            <RowView key={row.id} row={row} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={working || waiting} openId={timeline.open?.id ?? null} />
-          ))}
+          {flow.map((item) =>
+            item.kind === "turn" ? (
+              <TurnCard key={item.id} rows={item.rows} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={working || waiting} openId={timeline.open?.id ?? null} />
+            ) : (
+              <RowView key={item.row.id} row={item.row} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={working || waiting} openId={timeline.open?.id ?? null} />
+            ),
+          )}
           {snap.pending.map((p) => (
             <PendingRow key={p.id} p={p} working={working || !!compacting} onDrop={() => feed.dropPending(p.id)} host={host} session={session} />
           ))}
@@ -487,7 +524,7 @@ export function ChatView({
           <ArrowDownIcon className="size-3.5" />
         </button>
       )}
-      <div className={cn("mx-auto w-full max-w-4xl shrink-0", compact ? "px-2 pb-2" : "px-4 pb-3")}>
+      <div className={cn("mx-auto w-full max-w-3xl shrink-0", compact ? "px-2 pb-2" : "px-4 pb-3")}>
         {tuiMenu && !questions ? (
           <TuiMenuCard
             menu={tuiMenu}
@@ -547,23 +584,25 @@ export function ChatView({
           onRewind={agy ? () => undefined : startRewind}
           insertRef={insertRef}
           commands={commands}
-        />
-        {!agy && (
-        <StatusLine
-          status={snap.status}
-          agent={agent}
-          models={models}
-          efforts={efforts}
-          busy={working || waiting}
-          mode={mode}
-          onMode={(target) => void setMode(target).then((ok) => ok || model.notice("이 세션에서는 그 권한 모드로 바꿀 수 없어요"))}
-          onPick={(command, c) =>
-            void applySessionPick(host, session, command === "model" ? { model: { value: c.value, label: c.desc || undefined } } : { effort: c.value })
-              .then((why) => why && model.notice(why))
-              .catch(model.fail)
+          footer={
+            !agy ? (
+              <StatusLine
+                status={snap.status}
+                agent={agent}
+                models={models}
+                efforts={efforts}
+                busy={working || waiting}
+                mode={mode}
+                onMode={(target) => void setMode(target).then((ok) => ok || model.notice("이 세션에서는 그 권한 모드로 바꿀 수 없어요"))}
+                onPick={(command, c) =>
+                  void applySessionPick(host, session, command === "model" ? { model: { value: c.value, label: c.desc || undefined } } : { effort: c.value })
+                    .then((why) => why && model.notice(why))
+                    .catch(model.fail)
+                }
+              />
+            ) : null
           }
         />
-        )}
       </div>
     </div>
   );
@@ -594,13 +633,13 @@ const RowView = memo(function RowView({
       // 셸 모드로 친 명령
       if (row.text.startsWith("!") && !row.images.length)
         return (
-          <div className="max-w-[80%] self-end rounded-2xl rounded-br-md bg-muted px-3.5 py-2 font-mono text-xs break-words whitespace-pre-wrap">
+          <div className="max-w-[78%] self-end rounded-2xl rounded-br-md border border-primary/15 bg-primary/10 px-3.5 py-2 font-mono text-xs break-words whitespace-pre-wrap">
             <span className="mr-1.5 text-agent-attention">!</span>
             {row.text.slice(1)}
           </div>
         );
       return (
-        <div className="max-w-[80%] self-end rounded-2xl rounded-br-md bg-muted px-3.5 py-2 break-words whitespace-pre-wrap">
+        <div className="max-w-[78%] self-end rounded-2xl rounded-br-md border border-primary/15 bg-primary/10 px-3.5 py-2.5 break-words whitespace-pre-wrap">
           {row.images.length > 0 && (
             <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
               {row.images.map((id) => (
@@ -617,7 +656,6 @@ const RowView = memo(function RowView({
           <Suspense fallback={<div className="whitespace-pre-wrap">{row.text}</div>}>
             <Markdown host={host} worktree={ws} file="" text={row.text} scroller={() => scroller.current} openFile={actions.openFile} openUrl={actions.openUrl} notice={actions.notice} terminalLinks />
           </Suspense>
-          {row.turnMs !== undefined && row.turnMs >= 1000 && <p className="mt-1.5 text-[11px] text-muted-foreground/70" title="턴에 걸린 시간">{duration(row.turnMs)}</p>}
         </div>
       );
     case "thinking":
@@ -639,6 +677,159 @@ const RowView = memo(function RowView({
       return <NoticeRow type={row.type} text={row.text} />;
   }
 });
+
+/** 한 차례의 답과 도구 호출을 옅은 카드 하나로 묶는다. 도구 호출은 접힌 요약 줄로 두고 펼쳐 볼 수 있다 */
+function TurnCard({
+  rows,
+  host,
+  session,
+  ws,
+  actions,
+  scroller,
+  live,
+  openId,
+}: {
+  rows: Row[];
+  host: HostApi;
+  session: SessionId;
+  ws: WorkspaceId;
+  actions: ChatActions;
+  scroller: React.RefObject<HTMLDivElement | null>;
+  live: boolean;
+  openId: string | null;
+}) {
+  const assistants = rows.filter((r): r is Extract<Row, { kind: "assistant" }> => r.kind === "assistant");
+  const lastText = assistants.length ? assistants[assistants.length - 1].text.trim() : "";
+  const timed = [...assistants].reverse().find((r) => r.turnMs !== undefined && r.turnMs >= 1000);
+  return (
+    <div data-chat-turn className="flex min-w-0 flex-col gap-2.5 rounded-xl border bg-card/70 px-4 py-3 shadow-sm">
+      {rows.map((row) =>
+        row.kind === "tools" ? (
+          <TurnTools key={row.id} tools={row.tools} host={host} ws={ws} session={session} actions={actions} scroller={scroller} live={live} openId={openId} />
+        ) : (
+          <RowView key={row.id} row={row} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={live} openId={openId} />
+        ),
+      )}
+      {(lastText || timed) && <TurnFoot text={lastText} durationMs={timed?.turnMs} />}
+    </div>
+  );
+}
+
+/** 한 차례 카드 아래의 복사 단추와 턴에 걸린 시간 */
+function TurnFoot({ text, durationMs }: { text: string; durationMs?: number }) {
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const t = window.setTimeout(() => setDone(false), 1200);
+    return () => window.clearTimeout(t);
+  }, [done]);
+  const copy = () => {
+    if (!text) return;
+    const app = appBridge();
+    if (app?.copyText) {
+      app.copyText(text);
+      setDone(true);
+      return;
+    }
+    void navigator.clipboard?.writeText(text).then(
+      () => setDone(true),
+      () => undefined,
+    );
+  };
+  return (
+    <div className="flex min-h-5 items-center justify-between text-[11px] text-muted-foreground">
+      {text ? (
+        <button className="-ml-1 flex items-center gap-1 rounded-md px-1 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground" title="답 복사" onClick={copy}>
+          {done ? <CheckIcon className="size-3 text-agent-done" /> : <CopyIcon className="size-3" />}
+          {done ? "복사됨" : "복사"}
+        </button>
+      ) : (
+        <span />
+      )}
+      {durationMs !== undefined && (
+        <span className="tabular-nums text-muted-foreground/75" title="턴에 걸린 시간">
+          {duration(durationMs)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** 도구 이름을 겹친 것은 수와 함께 한 줄로 (`Read · Read · Grep` → `Read 2 · Grep`) */
+function toolNames(tools: ToolCall[]): string {
+  const counts = new Map<string, number>();
+  for (const t of tools) {
+    const name = t.name || "도구";
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts].map(([name, n]) => (n > 1 ? `${name} ${n}` : name)).join(" · ");
+}
+
+/** 도구 호출 묶음. 기본은 요약 한 줄로 접어 두고 누르면 한 줄씩 펼친다 */
+function TurnTools({
+  tools,
+  host,
+  ws,
+  session,
+  actions,
+  scroller,
+  live,
+  openId,
+}: {
+  tools: ToolCall[];
+  host: HostApi;
+  ws: WorkspaceId;
+  session: SessionId;
+  actions: ChatActions;
+  scroller: React.RefObject<HTMLDivElement | null>;
+  live: boolean;
+  openId: string | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const running = tools.find((t) => live && !t.result && t.id === openId) ?? null;
+  const failed = tools.find((t) => t.result?.isError) ?? null;
+  const images = tools.flatMap((t) => (t.result?.images ?? []).map((id) => ({ id, tool: t.id })));
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <button
+        className="flex h-7 w-full min-w-0 items-center gap-2 rounded-lg border bg-background/40 px-2.5 text-left text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+        title={open ? "도구 호출 접기" : "도구 호출 펼치기"}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="flex size-3 shrink-0 items-center justify-center">
+          {running ? (
+            <span className="thm-spinner block size-2 rounded-full border-2 border-agent-working border-t-transparent" />
+          ) : failed ? (
+            <XIcon className="size-3 text-agent-failed" />
+          ) : (
+            <CheckIcon className="size-3 text-agent-done" />
+          )}
+        </span>
+        <span className="shrink-0">도구 {tools.length}개</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">{toolNames(tools)}</span>
+        {running && <Elapsed since={running.at} />}
+        <CaretRightIcon className={cn("size-3 shrink-0 opacity-60 transition-transform", open && "rotate-90")} />
+      </button>
+      {!open && failed?.result && (
+        <p className="truncate px-2.5 font-mono text-xs text-agent-failed">{failed.result.text.split("\n").find((l) => l.trim()) ?? "실패"}</p>
+      )}
+      {!open && !!images.length && (
+        <div className="flex flex-wrap gap-1.5 px-2.5">
+          {images.map(({ id, tool }) => (
+            <ChatImage key={`${tool}:${id}`} host={host} session={session} id={id} alt="도구 결과 그림" />
+          ))}
+        </div>
+      )}
+      {open && (
+        <div className="flex flex-col gap-0.5 rounded-lg border bg-background/30 p-1">
+          {tools.map((t) => (
+            <ToolRow key={t.id} tool={t} ws={ws} running={live && !t.result && t.id === openId} session={session} actions={actions} scroller={scroller} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function NoticeRow({ type, text }: { type: string; text: string }) {
   switch (type) {
@@ -1128,7 +1319,10 @@ function Composer({
   insertRef,
   imageBase,
   sync,
+  footer,
 }: {
+  /** 입력창 카드 안 아래에 둘 상태 줄 (모델 · 강도 · 권한 · 컨텍스트) */
+  footer?: React.ReactNode;
   /** 쓰다 만 글을 데몬과 맞출 세션 */
   sync: { hostKey: string; session: SessionId };
   /** 이 대화에서 claude 가 이미 받은 그림 수 (다음 그림은 `[Image #이것+1]`) */
@@ -1384,7 +1578,7 @@ function Composer({
     <div className="relative">
       {menu && <SlashMenu items={menu} at={pickAt} onHover={setCursor} onPick={choose} />}
       <div
-        className={cn("flex flex-col gap-1.5 rounded-lg border bg-card p-1.5 focus-within:border-ring", text.startsWith("!") && "border-agent-attention/60 focus-within:border-agent-attention")}
+        className={cn("flex flex-col gap-1.5 rounded-xl border bg-card px-3 pt-2.5 pb-2 shadow-sm focus-within:border-ring", text.startsWith("!") && "border-agent-attention/60 focus-within:border-agent-attention")}
         onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
         onDrop={(e) => {
           if (!e.dataTransfer.types.includes("Files")) return;
@@ -1415,7 +1609,7 @@ function Composer({
             ))}
           </div>
         )}
-        <div className="flex items-end gap-1.5">
+        <div className="flex items-center gap-1.5">
           <input
             ref={photoInput}
             type="file"
@@ -1442,7 +1636,7 @@ function Composer({
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <button
-                className="flex size-7 shrink-0 items-center justify-center rounded-md border text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
                 title="사진 · 파일"
                 aria-label="사진 · 파일"
               >
@@ -1463,7 +1657,7 @@ function Composer({
           <textarea
             ref={ref}
             rows={1}
-            className={cn("min-h-7 min-w-0 flex-1 resize-none overflow-x-hidden bg-transparent px-1.5 py-1 outline-none placeholder:text-muted-foreground/70 thm-scroll", compact && "text-[16px]", text.startsWith("!") && "font-mono")}
+            className={cn("min-h-7 min-w-0 flex-1 resize-none overflow-x-hidden bg-transparent px-1 py-1 outline-none placeholder:text-muted-foreground/70 thm-scroll", compact && "text-[16px]", text.startsWith("!") && "font-mono")}
             placeholder="메시지 입력"
             value={text}
             enterKeyHint="send"
@@ -1543,12 +1737,12 @@ function Composer({
             }}
           />
           {working && (
-            <button className="flex size-7 shrink-0 items-center justify-center rounded-md border text-muted-foreground hover:bg-accent hover:text-foreground" title="중단 (Esc)" onClick={interrupt}>
+            <button className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground" title="중단 (Esc)" onClick={interrupt}>
               <StopIcon weight="fill" className="size-3" />
             </button>
           )}
           <button
-            className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
+            className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground/45 disabled:opacity-100"
             title="보내기 (Enter)"
             disabled={!text.trim() && !images.length}
             onClick={submit}
@@ -1556,6 +1750,7 @@ function Composer({
             <ArrowUpIcon weight="bold" className="size-3.5" />
           </button>
         </div>
+        {footer}
       </div>
       {preview !== null && images[preview] && (
         <PhotoLightbox
@@ -1636,7 +1831,7 @@ function untilLabel(resetsAt: number): string {
 }
 
 /**
- * 입력창 아래 상태 줄: 모델 · 생각 강도 · 권한 모드(눌러서 바꾼다), 백그라운드 작업, 사용량, 컨텍스트, 계정.
+ * 입력창 카드 아래 상태 줄: 모델 · 생각 강도 · 권한 모드(눌러서 바꾼다), 백그라운드 작업, 사용량, 컨텍스트, 계정.
  * 값은 claude 가 상태 줄 명령에 넘겨 주는 것을 데몬이 받아 둔 것이다 (`agent.usage`, thuminal 실행기로 실행한 claude).
  * 그 값이 없는 세션(앞서 실행해 둔 claude)은 대화 기록에서 읽은 것(`status`)으로 대신한다.
  * 여기서 바꾼 모델 · 강도는 그 세션에만 적용한다 (claude 빠른 모델 고르기 창, `model-picker.ts`). 입력창에 친 `/model` · `/effort` 는 기본값으로도 저장한다
@@ -1667,7 +1862,8 @@ function StatusLine({
   const size = u?.context_size ?? status.context_window ?? null;
   const pct = u?.context_pct ?? (used !== null && size ? Math.min(100, Math.round((used / size) * 100)) : null);
   const tone = (p: number) => (p >= 85 ? "text-agent-failed" : p >= 60 ? "text-agent-attention" : "");
-  const trigger = "flex h-5 items-center gap-1 rounded px-1 hover:bg-accent hover:text-foreground disabled:pointer-events-none";
+  const trigger =
+    "flex h-[22px] items-center gap-1 rounded-full border border-primary/10 bg-primary/5 px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
   const caret = <CaretRightIcon className="size-2.5 rotate-90 opacity-60" />;
   const pick = (label: string, now: string | null, choices: SlashChoice[], command: "model" | "effort") => (
     <DropdownMenu modal={false}>
@@ -1710,7 +1906,7 @@ function StatusLine({
     );
   const now = MODES.find((m) => m.id === mode);
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 px-0.5 text-[11px] text-muted-foreground">
+    <div className="flex w-full flex-wrap items-center gap-x-1 gap-y-1 border-t pt-1.5 text-[11px] text-muted-foreground">
       {pick("모델", model && modelLabel(model), models, "model")}
       {pick("생각 강도", effort, efforts, "effort")}
       {now && (
@@ -1736,15 +1932,20 @@ function StatusLine({
         {limit("5시간", u?.five_hour_pct, u?.five_hour_resets)}
         {limit("7일", u?.seven_day_pct, u?.seven_day_resets)}
         {spend}
-        <span className={cn("tabular-nums", pct !== null && tone(pct))} title="컨텍스트 사용량">
-          {used === null ? (
-            "컨텍스트 –"
-          ) : (
-            <>
-              컨텍스트 {tokenLabel(used)}
-              {size ? ` / ${tokenLabel(size)} (${pct}%)` : ""}
-            </>
+        <span
+          className="inline-flex items-center gap-1.5 tabular-nums"
+          title={used === null ? "컨텍스트 사용량" : `컨텍스트 ${tokenLabel(used)}${size ? ` / ${tokenLabel(size)} (${pct}%)` : ""}`}
+        >
+          <span className={cn(pct !== null && tone(pct))}>컨텍스트</span>
+          {pct !== null && (
+            <span className="inline-block h-1 w-14 overflow-hidden rounded-full bg-foreground/15">
+              <span
+                className={cn("block h-full rounded-full", pct >= 85 ? "bg-agent-failed" : pct >= 60 ? "bg-agent-attention" : "bg-foreground/75")}
+                style={{ width: `${pct}%` }}
+              />
+            </span>
           )}
+          <span className={cn("tabular-nums", pct !== null && tone(pct))}>{pct !== null ? `${pct}%` : used === null ? "–" : tokenLabel(used)}</span>
         </span>
         {u?.account && <span className="max-w-40 truncate" title={u.account}>{u.account.split("@")[0]}</span>}
       </span>

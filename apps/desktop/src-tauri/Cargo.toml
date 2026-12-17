@@ -32,6 +32,9 @@ tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
 # 앱 업데이트 (update.rs)
 tauri-plugin-updater = "2"
+# Release 의 daemon-build.json 을 읽어 데몬이 다시 시작되는지 판별한다 (데몬 push.rs 와 같은 TLS 설정)
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # macOS 알림 (notify.rs). mac-notification-sys 는 번들 id 를 바꿔치기해서 쓰지 않는다

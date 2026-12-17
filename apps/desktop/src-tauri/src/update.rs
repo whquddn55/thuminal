@@ -9,16 +9,22 @@
 //! 설치본을 바꿔도 그대로 산다 (Windows 도 덮어쓸 파일이 잠겨 있지 않고, Linux AppImage 도 마운트가 사라져도 산다).
 //! 다시 시작한 앱이 떠 있는 데몬의 빌드 id 를 보고 다를 때만 세션을 남긴 채 다시 시작한다 (`replace_stale_daemon`).
 //! 그때는 세션이 화면 저장본으로 되살아나고 claude 는 `--resume` 으로 이어지지만, 터미널 안에서 돌던 프로세스는 다시 시작해야 한다.
+//!
+//! 업데이트를 묻기 전에 이번 버전의 데몬 빌드 id(Release 에 함께 올리는 `daemon-build.json`)와 떠 있는 데몬의 빌드 id 를
+//! 견줘 데몬이 다시 시작되는지 알려 준다. 데몬 코드가 그대로인 업데이트에서 터미널이 끊긴다고 겁주지 않기 위해서다.
 
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::Mutex;
 
-use crate::CmdResult;
+use crate::{AppState, CmdResult};
+
+/// 릴리스 자산 주소. 태그(`v<버전>`) 밑에 데몬 빌드 id 를 담은 `daemon-build.json` 을 함께 올린다
+const RELEASE_DOWNLOAD_URL: &str = "https://github.com/whquddn55/thuminal/releases/download";
 
 /// 마지막으로 확인한 업데이트 (설치할 때 그대로 쓴다)
 #[derive(Default)]
@@ -32,13 +38,62 @@ pub struct UpdateInfo {
     current: String,
     /// 릴리스 설명
     notes: Option<String>,
+    /// 업데이트할 때 떠 있는 데몬을 다시 시작하는지. 새 버전의 데몬 빌드 id 를 읽지 못했으면 null
+    daemon_restart: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct DaemonBuildInfo {
+    version: String,
+    daemon_build: String,
+}
+
+/// 떠 있는 데몬과 새 버전의 빌드 id 가 다르면 데몬이 다시 시작된다 (`replace_stale_daemon` 과 같은 기준)
+fn daemon_restart_needed(current: Option<&str>, next: Option<&str>) -> Option<bool> {
+    match (current, next) {
+        (Some(current), Some(next)) => Some(current != next),
+        _ => None,
+    }
+}
+
+/// Release 에 올린 `daemon-build.json` 에서 새 버전의 데몬 빌드 id 를 읽는다. 없거나 버전이 다르면 모른다
+async fn fetch_daemon_build(version: &str) -> Option<String> {
+    // 데몬 push.rs 와 같은 TLS 설정 (rustls 암호 구현을 이 프로세스에서 한 번 고른다)
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(6)).build().ok()?;
+    let res = client
+        .get(format!("{RELEASE_DOWNLOAD_URL}/v{version}/daemon-build.json"))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let info: DaemonBuildInfo = res.json().await.ok()?;
+    if info.version != version || info.daemon_build.is_empty() {
+        return None;
+    }
+    Some(info.daemon_build)
 }
 
 /// 새 버전이 있는지 본다. 없으면 null
 #[tauri::command]
-pub async fn update_check(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<Option<UpdateInfo>> {
+pub async fn update_check(app: AppHandle, state: State<'_, AppState>, pending: State<'_, Pending>) -> CmdResult<Option<UpdateInfo>> {
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("업데이트를 확인하지 못했어요: {e}"))?;
-    let info = update.as_ref().map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone() });
+    let info = match update.as_ref() {
+        Some(u) => {
+            let next = fetch_daemon_build(&u.version).await;
+            let current = state.local().await.ok().map(|c| c.daemon_build().to_string());
+            Some(UpdateInfo {
+                version: u.version.clone(),
+                current: u.current_version.clone(),
+                notes: u.body.clone(),
+                daemon_restart: daemon_restart_needed(current.as_deref(), next.as_deref()),
+            })
+        }
+        None => None,
+    };
     *pending.0.lock().await = update;
     Ok(info)
 }
@@ -79,4 +134,18 @@ pub async fn update_install(app: AppHandle, pending: State<'_, Pending>, progres
 
 pub fn manage(app: &AppHandle) {
     app.manage(Pending::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_restart_compares_live_and_next_build() {
+        assert_eq!(daemon_restart_needed(Some("aaa"), Some("aaa")), Some(false));
+        assert_eq!(daemon_restart_needed(Some("old"), Some("new")), Some(true));
+        assert_eq!(daemon_restart_needed(Some(""), Some("new")), Some(true));
+        assert_eq!(daemon_restart_needed(Some("old"), None), None);
+        assert_eq!(daemon_restart_needed(None, Some("new")), None);
+    }
 }

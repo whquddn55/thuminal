@@ -418,6 +418,8 @@ export interface AppUpdate {
   /** 지금 버전 */
   current: string;
   notes: string | null;
+  /** 업데이트할 때 떠 있는 데몬을 다시 시작하는지. 새 버전의 데몬 빌드 정보를 읽지 못했으면 null */
+  daemon_restart: boolean | null;
 }
 
 /** 업데이트 설치 진행. 내려받는 동안 download 가 여러 번, 다 받으면 install 이 한 번 온다 */
@@ -429,6 +431,6 @@ export interface UpdatesApi {
   version(): Promise<string>;
   /** 새 버전이 있으면 그것, 없으면 null */
   check(): Promise<AppUpdate | null>;
-  /** 확인한 새 버전을 내려받아 설치하고 앱을 다시 시작한다. 그 전에 데몬을 세션을 남긴 채 내린다. onProgress 로 진행을 받는다 */
+  /** 확인한 새 버전을 내려받아 설치하고 앱을 다시 시작한다. 데몬은 새 앱이 뜬 뒤 빌드가 다를 때만 다시 시작한다. onProgress 로 진행을 받는다 */
   install(onProgress?: (p: UpdateProgress) => void): Promise<void>;
 }

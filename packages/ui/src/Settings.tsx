@@ -1050,11 +1050,13 @@ function AboutSection({ updates }: { updates?: UpdatesApi }) {
       setCheck({ error: e instanceof Error ? e.message : String(e) });
     }
   };
+  const restartNote =
+    update?.daemon_restart === true ? " · 터미널도 다시 시작해요" : update?.daemon_restart === false ? " · 터미널은 그대로 이어져요" : "";
   const status =
     check === "checking"
       ? "확인하는 중…"
       : update
-        ? `새 버전이 있어요: ${update.version}`
+        ? `새 버전이 있어요: ${update.version}${restartNote}`
         : check === "latest"
           ? "최신 버전이에요."
           : typeof check === "object"

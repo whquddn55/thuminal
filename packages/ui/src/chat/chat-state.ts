@@ -196,7 +196,6 @@ export class ChatFeed {
   private tail = TAIL;
   private busy = false;
   private dirty = false;
-  private stale = true;
   /** reset · loadAll 마다 올린다. 진행 중이던 응답이 그 뒤에 도착하면 버리고 다시 읽는다 */
   private epoch = 0;
   private nextPending = 1;
@@ -214,7 +213,9 @@ export class ChatFeed {
 
   subscribe = (cb: () => void) => {
     this.listeners.add(cb);
-    if (this.stale) void this.pull();
+    // 화면이 다시 나타나면(칸 전환 · resume · 데몬 재연결 뒤) 늘 한 번 확인한다.
+    // 앞서 읽은 것이 빈 응답이었거나 다른 기록을 보고 있었어도 여기서 제자리를 찾는다
+    void this.pull();
     return () => this.listeners.delete(cb);
   };
 
@@ -223,10 +224,9 @@ export class ChatFeed {
     for (const l of this.listeners) l();
   }
 
-  /** 데몬이 기록이 자랐다고 알렸다. 보는 화면이 없으면 표시만 해 둔다 */
+  /** 데몬이 기록이 자랐다고 알렸다. 보는 화면이 없으면 다음에 볼 때 subscribe 가 읽는다 */
   changed() {
     if (this.listeners.size) void this.pull();
-    else this.stale = true;
   }
 
   /** 데몬에 다시 붙었다: 처음부터 다시 읽는다 */
@@ -250,7 +250,6 @@ export class ChatFeed {
       return;
     }
     this.busy = true;
-    this.stale = false;
     try {
       do {
         this.dirty = false;
