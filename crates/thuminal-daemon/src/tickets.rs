@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -86,10 +87,23 @@ fn conflict() -> ErrorBody {
     ErrorBody { code: ErrorCode::Conflict, message: "다른 곳에서 먼저 고친 티켓이에요. 새로 읽은 내용으로 다시 해 주세요.".into() }
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ` 꼴의 현재 UTC 시각
+static LAST_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// `YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ` 꼴의 현재 UTC 시각. 두 번 이어 불러도 늘 뒤 값이 커서
+/// 같은 초에 고친 두 변경도 `updated_at` 으로 가려낸다
 fn now_iso() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
-    iso_from_unix(secs)
+    let sys = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let mut last = LAST_NANOS.load(Ordering::Relaxed);
+    let n = loop {
+        let n = if sys > last { sys } else { last + 1 };
+        match LAST_NANOS.compare_exchange_weak(last, n, Ordering::SeqCst, Ordering::Relaxed) {
+            Ok(_) => break n,
+            Err(cur) => last = cur,
+        }
+    };
+    let secs = (n / 1_000_000_000) as i64;
+    let frac = n % 1_000_000_000;
+    format!("{}.{:09}Z", &iso_from_unix(secs)[..19], frac)
 }
 
 fn iso_from_unix(secs: i64) -> String {
@@ -586,7 +600,7 @@ mod tests {
         assert!(reopened.ticket.resolved_at.is_none());
         let edited = s.update(&t.key, "새 제목", "본문", "결함", Some("높음".into()), Some("2026-12-31".into()), Some(&reopened.ticket.updated_at)).unwrap();
         assert_eq!(edited.ticket.kind, "결함");
-        assert_eq!(edited.changes.last().unwrap().items.len(), 3);
+        assert_eq!(edited.changes.last().unwrap().items.len(), 4);
     }
 
     #[test]
