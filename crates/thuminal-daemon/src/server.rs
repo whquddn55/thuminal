@@ -268,6 +268,7 @@ impl Server {
                 self.layouts.session_removed(m, session);
                 Response::Ok
             }),
+            Request::Ticket { op } => m.ticket(op),
             Request::GetLayout { workspace } => Ok(Response::Layouts { layouts: self.layouts.get(workspace.as_deref()) }),
             Request::Layout { op } => {
                 // 세션을 만들 수 있어(PTY 띄우기) 블로킹 스레드에서 돌린다
@@ -539,8 +540,18 @@ impl Server {
         };
         let result = tokio::task::spawn_blocking(move || -> Result<Response, WorkspaceError> {
             Ok(match req {
-                Request::AddRepo { path } => Response::Repo { repo: ws.add_repo(std::path::Path::new(&path))? },
-                Request::AddRepos { path } => Response::Repos { repos: ws.add_repos(std::path::Path::new(&path))? },
+                Request::AddRepo { path } => {
+                    let repo = ws.add_repo(std::path::Path::new(&path))?;
+                    self.manager.sync_ticket_groups(&repo.id);
+                    Response::Repo { repo }
+                }
+                Request::AddRepos { path } => {
+                    let repos = ws.add_repos(std::path::Path::new(&path))?;
+                    for r in &repos {
+                        self.manager.sync_ticket_groups(&r.id);
+                    }
+                    Response::Repos { repos }
+                }
                 Request::UpdateWorktree { path, name, pinned, parent, group } => {
                     ws.update_worktree(&path, name, pinned, parent, group)?;
                     Response::Ok
@@ -667,6 +678,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::ListWorktrees { .. } => "list_worktrees",
         Request::CreateWorktree { .. } => "create_worktree",
         Request::RemoveWorktree { .. } => "remove_worktree",
+        Request::Ticket { .. } => "ticket",
         Request::GetLayout { .. } => "get_layout",
         Request::Layout { .. } => "layout",
         Request::LayoutBatch { .. } => "layout_batch",

@@ -12,6 +12,7 @@ import { cn } from "./lib/utils";
 import { actionFor, comboOf, recordingShortcut, shortcutLabel } from "./shortcuts";
 import { Dialogs } from "./overlays";
 import { RightPanel } from "./RightPanel";
+import { TicketsScreen } from "./tickets/TicketsScreen";
 import type { Services } from "./services";
 import { SettingsDialog } from "./Settings";
 import { Sidebar } from "./Sidebar";
@@ -230,6 +231,7 @@ function Shell() {
         </ModelContext.Provider>
       </div>
       {floating && <FloatingPanel />}
+      <TicketsScreen />
       <FloatingTrigger />
       <Dialogs />
       <SettingsDialog />

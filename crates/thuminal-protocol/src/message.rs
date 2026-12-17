@@ -798,6 +798,8 @@ pub enum Request {
         #[serde(default)]
         force_branch: bool,
     },
+    /// 저장소마다 하나씩 있는 티켓 보드를 읽고 고친다 (minor 22)
+    Ticket { op: crate::tickets::TicketOp },
     /// workspace 를 비우면 모든 workspace 배치
     GetLayout {
         #[serde(default)]
@@ -996,6 +998,8 @@ pub enum Response {
     /// 그림 내용 (`data` 는 base64)
     AgentImageData { media_type: String, data: String },
     OrcaScan { scan: OrcaScan },
+    TicketBoard { board: crate::tickets::TicketBoard },
+    Ticket { detail: crate::tickets::TicketDetail },
     Remote { remote: RemoteStatus },
     /// 새로 등록한 기기와 그 기기가 열 주소들 (주소마다 토큰이 들어 있다. 이 응답에서만 보인다)
     RemotePaired { device: RemoteDevice, urls: Vec<String> },
@@ -1025,6 +1029,8 @@ pub enum Event {
     ChatDraftChanged { session: SessionId, draft: ChatDraft },
     /// 세션 프로그램이 OSC 9 / OSC 777 로 데스크톱 알림을 청했다 (세션마다 1초에 한 번까지)
     SessionNotification { session: SessionId, title: String, body: String },
+    /// 저장소의 티켓이 바뀌었다. 열린 보드가 다시 읽는다 (minor 22)
+    TicketsChanged { repo: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

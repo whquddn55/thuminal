@@ -448,6 +448,85 @@ export interface AgentChat {
 /** 세션 꼬리표 중 워크트리 경로를 담는 키 (데몬이 시작 폴더로 채운다) */
 export const WORKTREE_LABEL = "worktree";
 
+
+// ---- 저장소마다 하나씩 있는 티켓 보드 (`ticket` 요청, 머리말 화면 참고) ----
+
+/** 데몬 부 판이 이 값 이상이어야 티켓 보드(`ticket` 요청)가 된다 */
+export const TICKETS_PROTOCOL_MINOR = 22;
+
+export interface TicketProject {
+  repo: string;
+  repo_path: string;
+  key: string;
+}
+
+export interface TicketWorktree {
+  path: string;
+  repo: string;
+}
+
+export interface Ticket {
+  key: string;
+  repo: string;
+  project: string;
+  number: number;
+  title: string;
+  body: string;
+  kind: string;
+  status: string;
+  priority: string | null;
+  due: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+  worktrees: TicketWorktree[];
+  comment_count: number;
+}
+
+export interface TicketComment {
+  id: string;
+  ticket: string;
+  author: string;
+  body: string;
+  created_at: string;
+}
+
+export interface TicketChangeItem {
+  field: string;
+  label: string;
+  from: string | null;
+  to: string | null;
+}
+
+export interface TicketChange {
+  id: number;
+  created_at: string;
+  author: string;
+  items: TicketChangeItem[];
+}
+
+export interface TicketBoard {
+  project: TicketProject | null;
+  tickets: Ticket[];
+}
+
+export interface TicketDetail {
+  ticket: Ticket;
+  comments: TicketComment[];
+  changes: TicketChange[];
+}
+
+export type TicketOp =
+  | { op: "board"; repo: string; repo_path: string }
+  | { op: "ticket"; key: string }
+  | { op: "create"; repo: string; repo_path: string; title: string; body?: string; kind?: string; status?: string; priority?: string | null; due?: string | null }
+  | { op: "update"; key: string; title: string; body?: string; kind: string; priority: string | null; due: string | null; expect_updated_at?: string | null }
+  | { op: "move"; key: string; status: string; expect_updated_at?: string | null }
+  | { op: "comment"; key: string; body: string }
+  | { op: "link_worktree"; key: string; path: string; repo: string }
+  | { op: "unlink_worktree"; key: string; path: string }
+  | { op: "delete"; key: string };
+
 export type DaemonEvent =
   | { type: "session_created"; session: SessionInfo }
   | { type: "session_updated"; session: SessionInfo }
@@ -464,6 +543,8 @@ export type DaemonEvent =
   | { type: "agent_chat_changed"; session: SessionId }
   /** 세션의 쓰다 만 글이 바뀌었다 */
   | { type: "chat_draft_changed"; session: SessionId; draft: ChatDraftWire }
+  /** 저장소의 티켓이 바뀌었다 */
+  | { type: "tickets_changed"; repo: string }
   /** 앱 껍데기가 데몬에 다시 붙었다 (데몬이 다시 떴다). 세션 목록을 다시 읽고 다시 붙는다 */
   | { type: "daemon_reconnected" };
 

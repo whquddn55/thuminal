@@ -386,6 +386,46 @@ impl Workspace {
 
     /// 프로젝트 하나의 워크트리 그룹을 통째로 바꾼다. id 가 빈 것은 새 id 를 붙이고, 이름이 비었거나 id 가 겹치면 거절한다.
     /// 빠진 그룹에 들었던 워크트리 기록에서 그 그룹을 지운다 (그룹 밖으로 나온다). 맞춘 저장소를 돌려준다
+    /// 워크트리 그룹은 티켓 상태 셋과 1:1 이다. 이 저장소의 그룹은 늘 이 셋뿐이다
+    pub fn ticket_groups() -> Vec<WorktreeGroup> {
+        vec![
+            WorktreeGroup { id: "ticket:todo".into(), name: "할 일".into(), color: "grey".into() },
+            WorktreeGroup { id: "ticket:doing".into(), name: "진행 중".into(), color: "blue".into() },
+            WorktreeGroup { id: "ticket:done".into(), name: "완료".into(), color: "green".into() },
+        ]
+    }
+
+    fn ticket_group_id(status: &str) -> Option<&'static str> {
+        match status {
+            "할 일" => Some("ticket:todo"),
+            "진행 중" => Some("ticket:doing"),
+            "완료" => Some("ticket:done"),
+            _ => None,
+        }
+    }
+
+    /// 티켓에 연결된 워크트리를 그 티켓 상태의 그룹에 넣는다. 연결이 없는 워크트리는 그룹 밖으로 뺀다.
+    /// 그룹은 언제나 티켓 상태 셋이라 사용자가 만든 그룹은 이때 사라진다
+    pub fn sync_ticket_groups(&self, repo: &str, assign: &std::collections::BTreeMap<String, String>) -> Result<(), WorkspaceError> {
+        let root = self.repo_path(repo)?;
+        let list = self.worktrees(Some(repo))?;
+        self.worktree_groups.lock().unwrap().insert(root.clone(), Self::ticket_groups());
+        {
+            let mut meta = self.meta.lock().unwrap();
+            for w in &list {
+                if w.is_main {
+                    continue;
+                }
+                let group = assign.get(&w.path).and_then(|s| Self::ticket_group_id(s)).map(str::to_string);
+                meta.entry(PathBuf::from(&w.path)).or_default().group = group;
+            }
+            meta.retain(|_, m| !m.is_empty());
+        }
+        let repos = self.repos.lock().unwrap().clone();
+        self.save(&repos)?;
+        Ok(())
+    }
+
     pub fn set_worktree_groups(&self, repo: &str, groups: Vec<WorktreeGroup>) -> Result<RepoInfo, WorkspaceError> {
         let root = self.repo_path(repo)?;
         let mut seen = std::collections::HashSet::new();

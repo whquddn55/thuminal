@@ -62,6 +62,9 @@ import type {
   UpdatesApi,
   WorkspaceLayout,
   WorktreeGroup,
+  TicketBoard,
+  TicketDetail,
+  TicketOp,
   WorktreeInfo,
 } from "@thuminal/term-core";
 
@@ -418,6 +421,13 @@ export class TauriHostApi implements HostApi {
 
   setWorktreeGroups(repo: string, groups: WorktreeGroup[]): Promise<RepoInfo> {
     return this.req<RepoInfo>({ type: "set_worktree_groups", repo, groups }, (r) => r.repo);
+  }
+
+  ticket(op: TicketOp): Promise<TicketBoard | TicketDetail | null> {
+    const body = { type: "ticket", op };
+    if (op.op === "board") return this.req<TicketBoard>(body, (r) => r.board);
+    if (op.op === "delete") return this.req<null>(body).then(() => null);
+    return this.req<TicketDetail>(body, (r) => r.detail);
   }
 
   getLayout(workspace?: string): Promise<WorkspaceLayout[]> {

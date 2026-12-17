@@ -9,10 +9,12 @@ pub mod layout;
 pub mod media;
 pub mod message;
 pub mod paths;
+pub mod tickets;
 
 pub use frame::{Frame, FrameError, FrameKind};
 pub use layout::*;
 pub use message::*;
+pub use tickets::*;
 
 /// 주 버전이 다르면 서로 붙지 않는다. 소켓 이름에도 들어간다.
 pub const PROTOCOL_MAJOR: u32 = 1;
@@ -25,6 +27,7 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 19: 프로파일 공급자 모델 목록 (`claude_profile_models` 요청)
 /// 20: 대화 기록 이어 읽기 검증용 `stamp` (`AgentChat` 요청 · 응답)
 /// 21: 프로파일 공급자 사용량 조회 주소 (`ClaudeProfile.usage_url`)
-pub const PROTOCOL_MINOR: u32 = 21;
+/// 22: 저장소별 티켓 보드 (`ticket` 요청, `TicketsChanged` 이벤트)
+pub const PROTOCOL_MINOR: u32 = 22;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
 pub const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR: u32 = 19;

@@ -66,7 +66,7 @@ export function canGroup(w: WorktreeInfo, all: WorktreeInfo[]): boolean {
 export interface ArrangedWorktrees {
   /** 메인 워크트리와 그 밑의 하위 워크트리 (맨 위) */
   main: WorktreeInfo[];
-  /** 그룹 차례대로, 든 워크트리가 있는 그룹만 (고정해 고정 칸으로 간 것은 빠진다) */
+  /** 그룹 차례대로. 티켓 상태 그룹은 비어 있어도 늘 보인다 (고정해 고정 칸으로 간 워크트리는 빠진다) */
   groups: { group: WorktreeGroup; members: WorktreeInfo[] }[];
   /** 그룹 밖 워크트리 */
   loose: WorktreeInfo[];
@@ -82,7 +82,7 @@ export function arrangeWorktrees(list: WorktreeInfo[], all: WorktreeInfo[], grou
   const of = new Map(list.map((w) => [w.path, effectiveGroup(w, all, groups)]));
   return {
     main: list.filter(underMain),
-    groups: groups.map((group) => ({ group, members: list.filter((w) => of.get(w.path) === group.id) })).filter((g) => g.members.length > 0),
+    groups: groups.map((group) => ({ group, members: list.filter((w) => of.get(w.path) === group.id) })).filter((g) => g.members.length > 0 || g.group.id.startsWith("ticket:")),
     loose: list.filter((w) => !underMain(w) && !of.get(w.path)),
   };
 }

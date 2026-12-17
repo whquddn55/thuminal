@@ -51,6 +51,9 @@ import type {
   TerminalColors,
   WorkspaceLayout,
   WorktreeGroup,
+  TicketBoard,
+  TicketDetail,
+  TicketOp,
   WorktreeInfo,
 } from "@thuminal/term-core";
 
@@ -454,6 +457,13 @@ export class WebHostApi implements HostApi {
       { type: "remove_worktree", repo, path, force: opts.force, delete_branch: opts.deleteBranch, force_branch: opts.forceBranch ?? false },
       (r) => r.text,
     );
+  }
+
+  ticket(op: TicketOp): Promise<TicketBoard | TicketDetail | null> {
+    const body = { type: "ticket", op };
+    if (op.op === "board") return this.req<TicketBoard>(body, (r) => r.board);
+    if (op.op === "delete") return this.req<null>(body).then(() => null);
+    return this.req<TicketDetail>(body, (r) => r.detail);
   }
 
   getLayout(workspace?: string): Promise<WorkspaceLayout[]> {

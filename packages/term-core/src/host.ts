@@ -34,6 +34,9 @@ import type {
   SessionInfo,
   SnapshotFormat,
   TerminalColors,
+  TicketBoard,
+  TicketDetail,
+  TicketOp,
   WorkspaceLayout,
   WorktreeGroup,
   WorktreeInfo,
@@ -275,6 +278,11 @@ export interface HostApi {
    * 데몬 부 판 `WORKTREE_GROUPS_PROTOCOL_MINOR` 부터 된다
    */
   setWorktreeGroups(repo: string, groups: WorktreeGroup[]): Promise<RepoInfo>;
+  /**
+   * 저장소 티켓 보드 요청. board 는 TicketBoard, ticket/create/update/move/comment/link 는 TicketDetail,
+   * delete 는 null 을 돌려준다. 데몬 부 판 `TICKETS_PROTOCOL_MINOR` 부터 된다
+   */
+  ticket(op: TicketOp): Promise<TicketBoard | TicketDetail | null>;
   readonly git: GitApi;
   readonly files: FilesApi;
   /** 운영체제 폴더 고르기 창. 고르지 않으면 null */

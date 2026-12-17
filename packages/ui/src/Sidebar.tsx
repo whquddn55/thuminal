@@ -22,6 +22,7 @@ import {
   MagnifyingGlassIcon,
   PlusIcon,
   PushPinIcon,
+  TicketIcon,
   SquaresFourIcon,
   StackPlusIcon,
   TerminalWindowIcon,
@@ -81,9 +82,12 @@ import { IS_MAC, keyLabel, primaryMod } from "./platform";
 import { RepoMark } from "./repo-icon";
 import { SessionPorts, WorktreePorts } from "./ports-ui";
 import { ResourceButton } from "./ResourceManager";
+import { useDaemonSupports } from "./file-features";
+import { TICKETS_PROTOCOL_MINOR } from "@thuminal/term-core";
+import { openTickets } from "./tickets/board";
 import { type AppModel, type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
-import { arrangeWorktrees, canGroup, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
+import { arrangeWorktrees, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
 
 function copy(text: string) {
   void navigator.clipboard.writeText(text).catch(() => undefined);
@@ -181,6 +185,28 @@ export function StatusIndicator({ status, className }: { status: Status; classNa
   );
 }
 
+/** 지금 작업 중인 저장소의 티켓 보드를 연다. 새 데몬이 아닐 때는 감춘다 */
+function SidebarTicketsButton() {
+  const model = useModel();
+  const repos = useApp((s) => s.repos);
+  const worktrees = useApp((s) => s.worktrees);
+  const active = useApp((s) => s.active);
+  const ok = useDaemonSupports(model.services.host, TICKETS_PROTOCOL_MINOR);
+  const repo = worktrees.find((w) => w.path === active)?.repo ?? worktrees[0]?.repo ?? null;
+  const target = repo ? repos.find((r) => r.id === repo) : null;
+  if (ok !== true || !target) return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label="티켓 보드" onClick={() => openTickets(model, target)}>
+          <TicketIcon className="size-4" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>티켓 보드</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function Sidebar() {
   // 사이드바는 로컬(root) 모델로 그린다. 원격 칸만 그 호스트 모델로 감싼다
   const model = useModel();
@@ -219,6 +245,7 @@ export function Sidebar() {
     <aside className="relative flex min-h-0 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground" style={{ width }}>
       {/* 창 단추(신호등) 자리를 비운 머리. 끌어서 창을 옮긴다. macOS 밖은 OS 제목 표시줄이 따로 있어 비우지 않는다 */}
       <div className={cn("flex h-10 shrink-0 items-center justify-end gap-0.5 pr-2", IS_MAC ? "pl-20" : "pl-2")} data-tauri-drag-region>
+        <SidebarTicketsButton />
         <NoticeButton />
         <Tooltip>
           <TooltipTrigger asChild>
@@ -552,6 +579,7 @@ function ProjectGroup({
   onNewGroup?: (move: string[]) => void;
 }) {
   const model = useModel();
+  const ticketsOk = useDaemonSupports(model.services.host, TICKETS_PROTOCOL_MINOR);
   // 원격 컴퓨터 프로젝트는 그 컴퓨터 워크스페이스에 붙어 있다: 끌어 옮기기·Finder 를 막는다
   const remote = !!model.services.host.isRemote;
   const worktrees = useApp(useShallow((s: AppState) => s.worktrees.filter((w) => w.repo === r.id)));
@@ -571,6 +599,7 @@ function ProjectGroup({
       menu={
         <>
           <DropdownMenuItem onSelect={() => model.setDialog({ kind: "new-worktree", repo: r.id })}>새 워크트리…</DropdownMenuItem>
+          {ticketsOk === true && <DropdownMenuItem onSelect={() => openTickets(model, r)}>티켓 보드</DropdownMenuItem>}
           {onNewGroup && !remote && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>워크스페이스로 옮기기</DropdownMenuSubTrigger>
@@ -847,24 +876,6 @@ function WorktreeCard({ w, subtitle, host, unreadOnly }: { w: WorktreeInfo; subt
       <ContextMenuContent className="w-56">
         <ContextMenuItem onSelect={() => setRenaming(true)}>이름 바꾸기</ContextMenuItem>
         <ContextMenuItem onSelect={() => void model.togglePin(w)}>{w.pinned ? "고정 풀기" : "맨 위에 고정"}</ContextMenuItem>
-        {repoGroups && canGroup(w, siblings) && (
-          <ContextMenuSub>
-            <ContextMenuSubTrigger>그룹에 넣기</ContextMenuSubTrigger>
-            <ContextMenuSubContent className="max-h-80 w-52 overflow-y-auto">
-              {groups.map((g) => (
-                <ContextMenuItem key={g.id} disabled={g.id === mine} onSelect={() => void model.setWorktreeGroup(w, g.id)}>
-                  <span className="size-2 shrink-0 rounded-full" style={{ background: groupColorVar(g.color) }} />
-                  <span className="truncate">{g.name}</span>
-                </ContextMenuItem>
-              ))}
-              {groups.length > 0 && <ContextMenuSeparator />}
-              <ContextMenuItem onSelect={() => model.setDialog({ kind: "worktree-group", repo: w.repo, add: w.path })}>새 그룹…</ContextMenuItem>
-              <ContextMenuItem disabled={!mine} onSelect={() => void model.setWorktreeGroup(w, null)}>
-                그룹에서 빼기
-              </ContextMenuItem>
-            </ContextMenuSubContent>
-          </ContextMenuSub>
-        )}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => model.setDialog({ kind: "new-worktree", repo: w.repo, parent: w.path })}>하위 워크트리 만들기…</ContextMenuItem>
         <ContextMenuSub>
@@ -1158,16 +1169,7 @@ function ProjectWorktrees({ groups, all, collapsed, onToggle }: { groups: Worktr
     <>
       <WorktreeTree list={main} collapsed={collapsed} onToggle={onToggle} />
       {blocks.map(({ group, members }) => (
-        <WorktreeGroupSection
-          key={group.id}
-          group={group}
-          index={groups.indexOf(group)}
-          total={groups.length}
-          repo={members[0].repo}
-          members={members}
-          collapsed={collapsed}
-          onToggle={onToggle}
-        />
+        <WorktreeGroupSection key={group.id} group={group} members={members} collapsed={collapsed} onToggle={onToggle} />
       ))}
       <WorktreeTree list={loose} collapsed={collapsed} onToggle={onToggle} />
     </>
@@ -1180,23 +1182,15 @@ function ProjectWorktrees({ groups, all, collapsed, onToggle }: { groups: Worktr
  */
 function WorktreeGroupSection({
   group,
-  index,
-  total,
-  repo,
   members,
   collapsed,
   onToggle,
 }: {
   group: WorktreeGroup;
-  index: number;
-  total: number;
-  repo: string;
   members: WorktreeInfo[];
   collapsed: Set<string>;
   onToggle: (key: string) => void;
 }) {
-  const model = useModel();
-  const [menuOpen, setMenuOpen] = useState(false);
   const key = groupFoldKey(group.id);
   const folded = collapsed.has(key);
   const color = groupColorVar(group.color);
@@ -1232,25 +1226,7 @@ function WorktreeGroupSection({
             ))}
           </span>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
-          <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-xs" className={cn("size-5 text-muted-foreground", !menuOpen && "hidden group-hover/wtg:inline-flex")} aria-label="그룹 메뉴">
-                <DotsThreeIcon weight="bold" className="size-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-48">
-              <DropdownMenuItem onSelect={() => model.setDialog({ kind: "worktree-group", repo, group })}>이름 · 색 바꾸기…</DropdownMenuItem>
-              <DropdownMenuItem disabled={index <= 0} onSelect={() => model.shiftWorktreeGroup(repo, group.id, -1)}>
-                위로 옮기기
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled={index >= total - 1} onSelect={() => model.shiftWorktreeGroup(repo, group.id, 1)}>
-                아래로 옮기기
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => void model.ungroupWorktreeGroup(repo, group.id)}>그룹 풀기 (워크트리는 그룹 밖으로)</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+        <span className="ml-auto flex shrink-0 items-center gap-0.5">
           <span className="flex size-5 items-center justify-center text-muted-foreground" onClick={() => onToggle(key)}>
             <CaretDownIcon className={cn("size-3 transition-transform", folded && "-rotate-90")} />
           </span>

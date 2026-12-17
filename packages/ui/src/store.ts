@@ -51,6 +51,7 @@ import type { Services } from "./services";
 import type { LinkTarget } from "./links";
 import { logNotice, markNoticesRead } from "./notice-log";
 import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatReconnected, chatRemoved, chatSupported, chatViewStore, setAgentView } from "./chat/chat-state";
+import { ticketsChanged } from "./tickets/board";
 import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySettings, saveNotifySettings, teammatePending } from "./notifications";
 import { tabTitle } from "./tab-title";
 import { TerminalController } from "./terminal-controller";
@@ -868,6 +869,9 @@ export class AppModel {
         chatRemoved(this.hostKey, e.session);
         return;
       }
+      case "tickets_changed":
+        ticketsChanged(this.hostKey, e.repo);
+        return;
       case "chat_draft_changed":
         chatDraftChanged(this.hostKey, e.session, e.draft);
         return;
