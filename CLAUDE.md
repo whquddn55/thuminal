@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-thuminal 은 Orca 를 다시 만드는 macOS 앱이다: 워크트리마다 터미널·claude·브라우저 칸을 띄우고, 앱을 꺼도 터미널은 데몬 밑에서 계속 돈다. 구조와 설계 이유는 `docs/architecture.md` 가 원본이다. 이 파일은 그 위에서 일할 때 알아야 할 것만 적는다.
+thuminal 은 Orca 를 다시 만드는 데스크톱 앱이다 (macOS·Linux·Windows, 원격 웹·안드로이드 앱 포함): 워크트리마다 터미널·claude·브라우저 칸을 띄우고, 앱을 꺼도 터미널은 데몬 밑에서 계속 돈다. 구조와 설계 이유는 `docs/architecture.md` 가 원본이다. 이 파일은 그 위에서 일할 때 알아야 할 것만 적는다.
 
 ## 명령
 
@@ -13,20 +13,21 @@ pnpm dev                             # 사이드카(thuminald, thuminal) 디버�
 mise exec -- cargo test --workspace
 mise exec -- cargo test -p thuminal-layout browser_doc      # 크레이트 하나, 이름으로 시험 하나
 mise exec -- cargo clippy --workspace --all-targets
-pnpm test                            # vitest (지금은 packages/engine-ghostty-wasm 에만 있다. themes 시험도 거기 test/ 에 있다)
+pnpm test                            # vitest (packages/engine-ghostty-wasm · packages/ui)
+pnpm -C packages/ui test             # 화면 시험만
 pnpm -C packages/engine-ghostty-wasm exec vitest run -t "조합"   # 이름으로 시험 하나
 pnpm -r typecheck
-scripts/build-app.sh                 # target/release/bundle/macos/thuminal.app
-scripts/release.sh 0.2.0             # 버전을 올려 커밋 · 태그. git push origin main v0.2.0 → Release 워크플로가 세 OS 설치본 · 업데이트 파일을 초안 Release 에 올린다. 게시해야 앱 업데이트에 잡힌다
+scripts/build-app.sh                 # 데스크톱 설치본 (macOS target/release/bundle/macos/thuminal.app, Linux deb · AppImage)
+scripts/release.sh 0.2.0             # 버전을 올려 커밋 · 태그. git push origin main v0.2.0 → Release 워크플로가 세 OS 설치본 · 업데이트 파일 · daemon-build.json 을 초안 Release 에 올린다. 게시해야 앱 업데이트에 잡힌다
 pnpm -C apps/web build               # 원격 접속 웹 화면 (데몬이 apps/web/dist 를 낸다)
 scripts/build-android.sh             # 안드로이드 앱 → apps/web/public/download/thuminal.apk (JDK 17·21, ~/Library/Android/sdk)
 ```
 
 - Rust 가 없는 컴퓨터(서버 등)에서는 Rust · Docker 이미지를 따로 받아 빌드하지 않는다. 커밋을 push 하고 GitHub CI(`ci.yml`, 4~5분)로 시험한다: `gh run list -L 3` · `gh run watch <id> --exit-status` · 실패하면 `gh run view <id> --log-failed`.
 
-- CLI 를 개발 데몬에 대고 돌릴 때: `THUMINAL_HOME=~/scratch/thuminal/main/dev-home target/debug/thuminal pane ls --all`. `THUMINAL_HOME` 이 없으면 기본 폴더(`~/Library/Application Support/thuminal`)의 다른 데몬을 본다.
+- CLI 를 개발 데몬에 대고 돌릴 때: `THUMINAL_HOME=~/scratch/thuminal/main/dev-home target/debug/thuminal pane ls --all`. `THUMINAL_HOME` 이 없으면 기본 폴더(macOS `~/Library/Application Support/thuminal`, Linux `~/.local/share/thuminal`)의 다른 데몬을 본다.
 - 다른 컴퓨터(예: Windows) 데몬에 CLI 를 댈 때: 앱의 원격 컴퓨터에 등록한 뒤 `THUMINAL_HOME=~/Library/Application\ Support/thuminal target/debug/thuminal --host <이름> term ls` (`host ls` 로 목록, `run -- <명령>` 으로 명령 한 줄). `hosts.json` 의 주소 · 토큰으로 원격 접속에 붙는다. 그 컴퓨터에 탭을 열어(`tab new --in <워크트리>`) 명령이나 claude 를 돌려 보며 확인한다. ssh 는 쓰지 않는다 (thuminal 이 실행한 claude 는 플러그인 훅이 막는다). 이 `THUMINAL_HOME` 은 사용자의 실제 앱 데이터라, 시험은 임시 데몬 둘(한쪽 `hosts.json` 에 다른 쪽을 등록)로 한다.
-- 데몬 코드를 바꾼 뒤: `cargo build -p thuminald -p thuminal-cli && scripts/prepare-sidecars.sh debug` 하고 데몬에 `SIGTERM`(예: `pkill -TERM -f "thuminald --home …dev-home"`). 앱이 새 데몬을 띄우고, 세션은 화면 저장본으로 되살아나며 claude 는 `--resume` 으로 이어진다. `thuminal daemon stop` 은 세션 기록을 지우므로 되살아나지 않는다.
+- 데몬 코드를 바꾼 뒤: `scripts/prepare-sidecars.sh debug` 로 데몬 · CLI 를 빌드해 사이드카 자리에 두고 데몬에 `SIGTERM`(예: `pkill -TERM -f "thuminald --home …dev-home"`). 앱이 새 데몬을 띄우고, 세션은 화면 저장본으로 되살아나며 claude 는 `--resume` 으로 이어진다. `thuminal daemon stop` 은 세션 기록을 지우므로 되살아나지 않는다.
 - 업데이트 서명 키는 `~/.tauri/thuminal.key`(암호는 macOS 키체인 `thuminal-updater-key`), CI 는 GitHub secret `TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)` 를 쓴다. 키를 잃으면 이미 설치된 앱이 다음 버전을 받지 못한다. 안드로이드 앱은 처음 만든 Mac 의 디버그 키(`~/.android/debug.keystore`)로 서명하고, CI 는 같은 키를 secret `ANDROID_KEYSTORE_BASE64` 로 받는다 (키가 다르면 폰에 덮어 깔지 못한다). macOS 앱은 자체 서명 인증서 "thuminal codesign"(`scripts/make-codesign-cert.sh`, `~/.tauri/thuminal-codesign.p12`, CI secret `APPLE_CERTIFICATE(_PASSWORD)`)으로 서명한다. ad-hoc 이면 업데이트마다 macOS 권한을 다시 묻고, 인증서를 잃어도 한 번 다시 묻는다.
 - 시험은 사용자의 dev-home 세션에 입력을 보내지 말고 따로 띄운 데몬(`target/debug/thuminald --home <임시 폴더>`)에서 한다. `pnpm dev` 가 떠 있으면 Rust 가 바뀔 때마다 tauri 가 옛 사이드카(`src-tauri/binaries`)를 `target/debug/thuminald` 에 덮어쓰므로, 빌드한 바로 뒤에 바이너리를 다른 곳에 복사해 그것을 띄운다. 훅(에이전트 상태)까지 보려면 `THUMINAL_CLAUDE_PLUGIN=plugins/claude-code/thuminal`, 웹 화면은 `THUMINAL_WEB_ROOT=apps/web/dist` 와 `thuminal remote on --port <빈 포트>` 로 본다.
 
@@ -50,7 +51,7 @@ plugins/claude-code/thuminal  ← claude 훅 → `thuminal agent report` → 데
 - **세션 하나 = PTY 하나 + 엔진 하나**, 세션 전용 스레드(actor)가 엔진을 혼자 든다 (`daemon/src/session.rs`). 터미널 질의(커서 위치, OSC 10/11 색 등)는 데몬 엔진만 답한다. 앱 엔진은 답하지 않는다.
 - **에이전트 상태**는 claude 훅이 알려 준다. 훅 이벤트 → 상태 규칙은 `daemon/src/manager.rs` 의 `next_agent` 에 있고, 세션 환경의 `THUMINAL_HOME`·`THUMINAL_SESSION_ID`·`THUMINAL_CLI` 로 그 데몬에 닿는다. claude 는 셸 함수가 부르는 실행기 `shell/claude-launch` 가 `--plugin-dir` 로 이 플러그인을 그 실행에만 얹고, 에이전트 설정(권한 옵션·팀)을 붙인다 (`daemon/src/shell.rs`).
 - **agy(Antigravity CLI)** 도 에이전트로 본다: 셸 `agy` 함수 → `shell/agy-launch` 가 agy 전역 플러그인 폴더(`~/.gemini/config/plugins/thuminal`)에 훅을 두고(한 실행에만 얹는 인자가 없다), CLI 가 agy 훅을 claude 훅 이름으로 바꿔 `kind: "agy"` 로 알린다 (`cli/src/agy.rs`). 대화 기록은 `daemon/src/agy.rs` 가 읽는다. 권한 묻기 훅이 없어 "부름" 상태는 없다.
-- **대화 보기**: claude 칸은 기본으로 터미널 대신 대화 화면으로 그린다 (`ui/src/chat/`, 칸의 [원본] 단추 · ⌘⇧J 로 오간다). 팀원 팝업은 원본(터미널)이 기본이고, 팝업 머리의 [대화] 단추로 그 팀원만 바꾼다. claude 는 그대로 TUI 로 돌고, 데몬이 대화 기록(jsonl)을 `ChatItem` 조각으로 정규화해 `agent_chat` 으로 준다 (`daemon/src/chat.rs`, 기록 줄 모양은 여기만 안다). 기록이 자라면 `agent_chat_changed`. 입력 · 중단 · 묻는 창 답은 PTY 에 키로 넣는다. 대화 보기는 터미널에 붙지 않아 세션 크기를 건드리지 않는다.
+- **대화 보기**: claude 칸은 기본으로 터미널 대신 대화 화면으로 그린다 (`ui/src/chat/`, 칸의 [원본] 단추 · ⌘⇧J 로 오간다). 팀원 팝업은 원본(터미널)이 기본이고, 팝업 머리의 [대화] 단추로 그 팀원만 바꾼다. claude 는 그대로 TUI 로 돌고, 데몬이 대화 기록(jsonl)을 `ChatItem` 조각으로 정규화해 `agent_chat` 으로 준다 (`daemon/src/chat.rs`, 기록 줄 모양은 여기만 안다). 기록이 자라면 `agent_chat_changed`. 입력 · 중단 · 묻는 창 답은 PTY 에 키로 넣는다. 대화 보기는 터미널에 붙지 않아 세션 크기를 건드리지 않는다. 화면은 한 차례의 답과 도구 호출을 카드로 묶고 도구 호출을 접힌 요약 줄로 두며, 입력창 카드 아래 줄에 모델 · 생각 강도 · 권한 · 컨텍스트를 둔다. 화면에 다시 붙거나(`subscribe`) 에이전트 기록 id · 경로가 바뀌면 대화 피드를 다시 읽는다.
 - **원격 접속**: 데몬이 Tailscale 주소(기본 6780)에서 웹 화면과 웹소켓 `/ws` 를 낸다 (`daemon/src/remote.rs`). 웹소켓 메시지 하나가 길이 머리를 뗀 프레임 하나라 유닉스 소켓과 같은 처리(`Server::serve_stream`)를 탄다. 기기마다 토큰(`remote.json`). 웹 껍데기는 `apps/web`(HostApi = `web-host.ts`), 좁은 화면은 `ui/src/MobileApp.tsx`, 안드로이드 앱(`apps/android`)은 그 웹 화면을 띄우는 WebView 껍데기다. 세션 크기는 마지막으로 입력한 화면을 따른다 (`TerminalController.claimSize`).
 - **원격 호스트**: 데스크톱 앱이 다른 컴퓨터 데몬에도 붙는다 (`hosts.json`, Tauri 명령마다 `host`). 화면은 호스트마다 `AppModel` 하나(로컬이 root)이고, 창 전체 상태(`WINDOW_KEYS`)는 root 가 들고 자식이 비춘다. 고른 곳은 (`activeHost`, 그 모델 `active`), 읽은 때·최근 키는 `placeKey`(`<호스트>|<ws>`). 끌어 놓기는 같은 `data-host` 안에서만.
 - **에이전트 팀**: claude 에게 가짜 tmux 를 보여 팀원 칸 명령(`split-window`, `respawn-pane`, `kill-pane` …)을 데몬이 받는다 (`daemon/src/teams.rs`). 팀원은 칸 트리에 없는 세션이고(`layout=none`, 꼬리표 `team.*`), 화면은 리더 칸 위 팝업(목록 → 팀원 터미널)으로 그린다 (`ui/src/TeamPanel.tsx`). 터미널끼리 겹치면 `RenderTarget.layer` 가 큰 것을 위에 그린다.
@@ -80,4 +81,5 @@ plugins/claude-code/thuminal  ← claude 훅 → `thuminal agent report` → 데
 - CLI 는 orca CLI 와 호환하지 않는다. 명령 하나 = 연결 하나 + 바꾸는 요청 하나가 원칙이고, 대상(`p7`, `t3`, `s12`, `.`)은 데몬이 푼다.
 - **macOS 알림에 `mac-notification-sys` 나 `tauri-plugin-notification`(속으로 같은 것을 쓴다)을 쓰지 않는다.** 처음 알림을 보낼 때 `NSBundle` 번들 id 를 바꿔치기(swizzle)해서, 그 뒤로 앱이 macOS 에 Finder 로 보이고 입력기(IMK)·창 끌기가 몇 초씩 막힌다. 알림은 앱이 `UNUserNotificationCenter` 로 직접 보낸다 (`src-tauri/src/notify.rs`). 이 API 는 서명된 `.app` 번들 안에서만 되므로 `pnpm dev` 도 `scripts/dev-app-runner.sh` 가 개발 앱을 `target/debug/thuminal-dev.app`("thuminal dev")으로 임시 서명해 실행한다.
 - 데몬의 연결마다 읽기 루프는 세션·배치 요청을 받은 차례대로 처리한다. git·파일처럼 오래 걸리는 요청은 `server.rs` `is_slow` 에 넣어 따로 돌린다 (안 그러면 같은 연결의 키 입력·붙기가 그 뒤에 줄을 선다).
+- **업데이트는 데몬 코드가 바뀐 때만 데몬을 다시 시작한다.** 기준은 앱 버전이 아니라 `thuminal_protocol::DAEMON_BUILD` 이고, Release 워크플로가 `daemon-build.json` 을 함께 올려 업데이트 확인(`update.rs`)이 새 버전의 빌드 id 와 떠 있는 데몬 빌드를 견줘 확인 창에 재시작 여부를 알린다. 데몬은 설치본 밖 `runtime/<빌드 id>/` 복사본으로 돌아 앱을 업데이트해도 산다 (`thuminal-client` `runtime.rs`).
 - `libghostty-vt` 는 crates.io 판에 snapshot API 가 없어 git rev 를 고정해 쓴다 (`Cargo.toml`). 스크롤백 바이트 한도 기본값이 작아 엔진을 만들 때 풀어 준다.
