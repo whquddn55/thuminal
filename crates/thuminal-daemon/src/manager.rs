@@ -235,8 +235,6 @@ pub struct Manager {
     drafts_file: PathBuf,
     /// 저장소마다 하나씩 있는 티켓 보드 (`tickets.sqlite`)
     tickets: crate::tickets::Tickets,
-    /// 티켓 상태에 맞춰 워크트리 그룹을 옮긴다
-    workspace: Arc<thuminal_workspace::Workspace>,
 }
 
 fn not_found(id: SessionId) -> ErrorBody {
@@ -248,7 +246,7 @@ fn internal(msg: impl ToString) -> ErrorBody {
 }
 
 impl Manager {
-    pub fn new(engine: Arc<dyn EngineFactory>, pty: Arc<dyn PtySystem>, socket: PathBuf, shell: ShellIntegration, home: &Path, workspace: Arc<thuminal_workspace::Workspace>) -> Self {
+    pub fn new(engine: Arc<dyn EngineFactory>, pty: Arc<dyn PtySystem>, socket: PathBuf, shell: ShellIntegration, home: &Path) -> Self {
         let colors_file = home.join("terminal-colors.json");
         let colors = std::fs::read(&colors_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let drafts_file = home.join("chat-drafts.json");
@@ -270,20 +268,10 @@ impl Manager {
             drafts: Mutex::new(drafts),
             drafts_file,
             tickets: crate::tickets::Tickets::open(&home.join("tickets.sqlite")).expect("tickets.sqlite 를 열지 못했어요"),
-            workspace,
         }
     }
 
     // ---- 저장소 티켓 보드 ----
-
-    /// 티켓 연결·상태가 바뀌었다. 워크트리를 상태 그룹으로 옮기고 사이드바에 알린다
-    pub fn sync_ticket_groups(&self, repo: &str) {
-        if let Ok(assign) = self.tickets.worktree_status(repo) {
-            if self.workspace.sync_ticket_groups(repo, &assign).is_ok() {
-                let _ = self.events.send(Event::WorkspaceChanged);
-            }
-        }
-    }
 
     pub fn ticket(&self, op: thuminal_protocol::TicketOp) -> Result<thuminal_protocol::Response, ErrorBody> {
         use thuminal_protocol::{Response, TicketOp};
@@ -305,7 +293,6 @@ impl Manager {
             }
             TicketOp::Move { key, status, expect_updated_at } => {
                 let out = self.tickets.move_ticket(&key, &status, expect_updated_at.as_deref())?;
-                self.sync_ticket_groups(&out.ticket.repo);
                 changed(&out.ticket.repo);
                 Ok(Response::Ticket { detail: out })
             }
@@ -316,20 +303,17 @@ impl Manager {
             }
             TicketOp::LinkWorktree { key, path, repo } => {
                 let out = self.tickets.link_worktree(&key, &path, &repo)?;
-                self.sync_ticket_groups(&out.ticket.repo);
                 changed(&out.ticket.repo);
                 Ok(Response::Ticket { detail: out })
             }
             TicketOp::UnlinkWorktree { key, path } => {
                 let out = self.tickets.unlink_worktree(&key, &path)?;
-                self.sync_ticket_groups(&out.ticket.repo);
                 changed(&out.ticket.repo);
                 Ok(Response::Ticket { detail: out })
             }
             TicketOp::Delete { key } => {
                 let repo = self.tickets.ticket(&key)?.ticket.repo;
                 self.tickets.delete(&key)?;
-                self.sync_ticket_groups(&repo);
                 changed(&repo);
                 Ok(Response::Ok)
             }

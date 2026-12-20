@@ -51,6 +51,15 @@ describe("arrangeWorktrees", () => {
     ]);
     expect(paths(r.loose)).toEqual(["/b"]);
   });
+
+  it("티켓 상태 그룹은 워크트리가 있어도 사이드바에 묶지 않는다 (워크트리 목록이 상태별로 섞이지 않는다)", () => {
+    const groups = [g("ticket:todo"), g("ticket:doing"), g("ticket:done")];
+    const all = [wt("/m", { main: true }), wt("/a", { group: "ticket:done" }), wt("/b", { group: "ticket:todo" })];
+    const r = arrangeWorktrees(all, all, groups);
+    expect(r.groups).toEqual([]);
+    expect(paths(r.main)).toEqual(["/m"]);
+    expect(paths(r.loose)).toEqual(["/a", "/b"]);
+  });
 });
 
 describe("그룹 색 · 차례", () => {

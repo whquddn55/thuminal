@@ -100,13 +100,15 @@ export interface NewWorktree {
   start: "shell" | "claude" | "none";
   /** 이 워크트리의 하위 워크트리로 만든다 */
   parent?: string;
+  /** 만들면 이 티켓에 연결한다 */
+  ticketKey?: string;
 }
 
 /** 설정창의 칸. remote 는 이 컴퓨터 원격 접속, hosts 는 내가 붙는 원격 컴퓨터 */
 export type SettingsSection = "theme" | "font" | "keys" | "agent" | "notify" | "idle" | "remote" | "hosts" | "about";
 
 export type Dialog =
-  | { kind: "new-worktree"; repo: string; parent?: string }
+  | { kind: "new-worktree"; repo: string; parent?: string; ticketKey?: string; ticketTitle?: string }
   | { kind: "delete-worktree"; worktree: WorktreeInfo }
   /** 워크트리 그룹 만들기(`add` 워크트리를 넣는다) · 이름과 색 바꾸기(`group`) */
   | { kind: "worktree-group"; repo: string; group?: WorktreeGroup; add?: string }
@@ -2112,6 +2114,13 @@ export class AppModel {
     this.set((s) => ({ creating: [...s.creating, item] }));
     try {
       const w = await this.services.host.createWorktree(req.repo, req.branch, { base: req.base, name: req.name || undefined, parent: req.parent });
+      if (req.ticketKey) {
+        try {
+          await this.services.host.ticket({ op: "link_worktree", key: req.ticketKey, path: w.path, repo: w.repo });
+        } catch (e) {
+          this.fail(`티켓에 연결하지 못했어요: ${e}`);
+        }
+      }
       await this.refreshWorkspace();
       this.select(w.path);
       if (req.start === "shell") await this.newTab(w.path);

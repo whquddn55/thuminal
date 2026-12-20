@@ -226,12 +226,15 @@ function Shell() {
       <div className="relative isolate flex h-full" data-browser-level="main">
         {under && <BrowserBase />}
         {sidebarOpen && <Sidebar />}
-        <ModelContext.Provider value={main}>
-          <MainArea />
-        </ModelContext.Provider>
+        <div className="relative flex min-w-0 flex-1">
+          <ModelContext.Provider value={main}>
+            <MainArea />
+          </ModelContext.Provider>
+          {/* 티켓 보드는 메인 면만 덮는다: 사이드바의 워크트리를 보며 열고, 다른 워크트리를 고르면 닫힌다 */}
+          <TicketsScreen />
+        </div>
       </div>
       {floating && <FloatingPanel />}
-      <TicketsScreen />
       <FloatingTrigger />
       <Dialogs />
       <SettingsDialog />

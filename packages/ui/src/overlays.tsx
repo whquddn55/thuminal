@@ -48,7 +48,7 @@ function HostDialogs() {
   if (!dialog) return null;
   switch (dialog.kind) {
     case "new-worktree":
-      return <NewWorktreeDialog initialRepo={dialog.repo} parent={dialog.parent} onClose={close} />;
+      return <NewWorktreeDialog initialRepo={dialog.repo} parent={dialog.parent} ticketKey={dialog.ticketKey} ticketTitle={dialog.ticketTitle} onClose={close} />;
     case "delete-worktree":
       return <DeleteWorktreeDialog worktree={dialog.worktree} onClose={close} />;
     case "worktree-group":
@@ -99,7 +99,19 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function NewWorktreeDialog({ initialRepo, parent, onClose }: { initialRepo: string; parent?: string; onClose: () => void }) {
+function NewWorktreeDialog({
+  initialRepo,
+  parent,
+  ticketKey,
+  ticketTitle,
+  onClose,
+}: {
+  initialRepo: string;
+  parent?: string;
+  ticketKey?: string;
+  ticketTitle?: string;
+  onClose: () => void;
+}) {
   const model = useModel();
   const repos = useApp((s) => s.repos);
   const parentWt = useApp((s) => (parent ? s.worktrees.find((w) => w.path === parent) : undefined));
@@ -131,7 +143,15 @@ function NewWorktreeDialog({ initialRepo, parent, onClose }: { initialRepo: stri
   const ok = effectiveBranch.length > 0 && !taken;
   const submit = () => {
     if (!ok) return;
-    void model.newWorktree({ repo, name: name.trim(), branch: effectiveBranch, base: base || undefined, start, parent: parentWt && parentWt.repo === repo ? parentWt.path : undefined });
+    void model.newWorktree({
+      repo,
+      name: name.trim(),
+      branch: effectiveBranch,
+      base: base || undefined,
+      start,
+      parent: parentWt && parentWt.repo === repo ? parentWt.path : undefined,
+      ticketKey,
+    });
     onClose();
   };
 
@@ -144,6 +164,12 @@ function NewWorktreeDialog({ initialRepo, parent, onClose }: { initialRepo: stri
             {parentWt
               ? `"${worktreeTitle(parentWt)}" 밑에 하위 워크트리를 만들어요. 부모 브랜치에서 시작하고, 사이드바에서는 부모 밑에 들여 써서 보여요.`
               : "새 브랜치를 저장소 옆 폴더에 꺼내고 터미널을 열어요."}
+            {ticketKey && (
+              <>
+                {" "}
+                만들면 <span className="font-mono">{ticketKey}</span> 티켓{ticketTitle ? ` "${ticketTitle}"` : ""}에 연결해요.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">

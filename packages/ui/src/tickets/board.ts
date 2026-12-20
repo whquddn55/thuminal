@@ -34,6 +34,26 @@ export const useTicketBoard = create<BoardState>(() => initial);
 
 let host: HostApi | null = null;
 let loadSeq = 0;
+let detailSeq = 0;
+/** 지금 열린 티켓 상세가 쓰다 만 고침을 저장하는 함수. 상세가 열리면 등록하고 닫히면 뺀다 */
+let flushDetail: (() => Promise<boolean>) | null = null;
+
+/** 상세 패널이 자기 자동 저장 함수를 등록한다. 돌려준 함수로 등록을 푼다 */
+export function registerDetailFlusher(fn: () => Promise<boolean>) {
+  flushDetail = fn;
+  return () => {
+    if (flushDetail === fn) flushDetail = null;
+  };
+}
+
+async function flushPending(): Promise<boolean> {
+  if (!flushDetail) return true;
+  try {
+    return await flushDetail();
+  } catch {
+    return false;
+  }
+}
 
 const set = useTicketBoard.setState;
 const get = useTicketBoard.getState;
@@ -46,6 +66,8 @@ function applyDetail(detail: TicketDetail) {
   const { board, detail: cur } = get();
   if (cur?.ticket.key === detail.ticket.key) set({ detail });
   if (!board) return;
+  // 다른 저장소 보드로 바뀐 뒤 늦게 온 옛 티켓 응답은 보드에 섞지 않는다
+  if (board.project && board.project.repo !== detail.ticket.repo) return;
   const i = board.tickets.findIndex((t) => t.key === detail.ticket.key);
   const tickets = i >= 0 ? board.tickets.map((t) => (t.key === detail.ticket.key ? detail.ticket : t)) : [detail.ticket, ...board.tickets];
   set({ board: { ...board, tickets } });
@@ -68,29 +90,37 @@ async function reload() {
 
 async function loadDetail(key: string, showError = true) {
   if (!host) return;
+  const seq = ++detailSeq;
   try {
     const detail = (await host.ticket({ op: "ticket", key })) as TicketDetail;
-    set({ detail });
+    if (seq === detailSeq) set({ detail });
   } catch (e) {
-    if (showError) set({ error: errText(e) });
+    if (showError && seq === detailSeq) set({ error: errText(e) });
   }
 }
 
 export function openTickets(model: AppModel, repo: RepoInfo) {
+  void flushDetail?.();
   host = model.services.host;
   loadSeq++;
+  detailSeq++;
   set({ open: true, hostKey: model.hostKey, repo, board: null, detail: null, loading: true, error: null });
   void reload();
 }
 
 export function closeTickets() {
+  void flushDetail?.();
   loadSeq++;
+  detailSeq++;
   set({ open: false, detail: null, error: null });
 }
 
 export function switchRepo(model: AppModel, repo: RepoInfo) {
+  void flushDetail?.();
   host = model.services.host;
   const { view } = get();
+  loadSeq++;
+  detailSeq++;
   set({ hostKey: model.hostKey, repo, board: null, detail: null, loading: true, error: null, view });
   void reload();
 }
@@ -105,11 +135,14 @@ export function setTicketView(view: View) {
 }
 
 export function selectTicket(key: string) {
+  void flushDetail?.();
   set({ detail: null, error: null });
   void loadDetail(key);
 }
 
 export function clearTicket() {
+  void flushDetail?.();
+  detailSeq++;
   set({ detail: null });
 }
 
@@ -138,40 +171,53 @@ async function mutate(op: TicketOp) {
   }
 }
 
-export function createTicket(status: string, title: string) {
+export async function createTicket(status: string, title: string) {
   const { repo } = get();
-  if (!repo || !title.trim()) return Promise.resolve(null);
-  return mutate({ op: "create", repo: repo.id, repo_path: repo.path, title, status }).then((d) => {
-    if (d) set({ detail: d });
-    return d;
-  });
+  if (!repo || !title.trim()) return null;
+  if (!(await flushPending())) return null;
+  const d = await mutate({ op: "create", repo: repo.id, repo_path: repo.path, title, status });
+  if (d) {
+    detailSeq++;
+    set({ detail: d });
+  }
+  return d;
 }
 
 export function updateTicket(t: TicketDetail["ticket"], patch: { title: string; body: string; kind: string; priority: string | null; due: string | null }) {
   return mutate({ op: "update", key: t.key, ...patch, expect_updated_at: t.updated_at });
 }
 
-export function moveTicket(t: TicketDetail["ticket"], status: string) {
-  return mutate({ op: "move", key: t.key, status, expect_updated_at: t.updated_at });
+export async function moveTicket(t: TicketDetail["ticket"], status: string) {
+  if (!(await flushPending())) return null;
+  // 상세의 자동 저장이 먼저 끝났으면 보드의 최신 시각으로 옮긴다
+  const cur = get().board?.tickets.find((x) => x.key === t.key) ?? t;
+  if (cur.status === status) return null;
+  return mutate({ op: "move", key: cur.key, status, expect_updated_at: cur.updated_at });
 }
 
-export function commentTicket(key: string, body: string) {
+export async function commentTicket(key: string, body: string) {
+  if (!(await flushPending())) return null;
   return mutate({ op: "comment", key, body });
 }
 
-export function linkWorktree(key: string, path: string, repo: string) {
+export async function linkWorktree(key: string, path: string, repo: string) {
+  if (!(await flushPending())) return null;
   return mutate({ op: "link_worktree", key, path, repo });
 }
 
-export function unlinkWorktree(key: string, path: string) {
+export async function unlinkWorktree(key: string, path: string) {
+  if (!(await flushPending())) return null;
   return mutate({ op: "unlink_worktree", key, path });
 }
 
 export async function deleteTicket(key: string) {
   if (!host) return false;
   try {
+    // 자동 저장이 날아가는 중이면 먼저 끝낸다 (끝난 뒤 삭제 응답이 되살리지 않게)
+    await flushPending();
     await host.ticket({ op: "delete", key });
     const { board, detail } = get();
+    detailSeq++;
     set({
       board: board ? { ...board, tickets: board.tickets.filter((t) => t.key !== key) } : board,
       detail: detail?.ticket.key === key ? null : detail,

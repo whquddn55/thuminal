@@ -538,19 +538,14 @@ impl Server {
             | Request::WriteFile { worktree, .. } => Some(worktree.clone()),
             _ => None,
         };
-        let manager = self.manager.clone();
         let result = tokio::task::spawn_blocking(move || -> Result<Response, WorkspaceError> {
             Ok(match req {
                 Request::AddRepo { path } => {
                     let repo = ws.add_repo(std::path::Path::new(&path))?;
-                    manager.sync_ticket_groups(&repo.id);
                     Response::Repo { repo }
                 }
                 Request::AddRepos { path } => {
                     let repos = ws.add_repos(std::path::Path::new(&path))?;
-                    for r in &repos {
-                        manager.sync_ticket_groups(&r.id);
-                    }
                     Response::Repos { repos }
                 }
                 Request::UpdateWorktree { path, name, pinned, parent, group } => {

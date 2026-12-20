@@ -38,6 +38,14 @@ export function groupFoldKey(id: string): string {
 }
 
 /**
+ * 사이드바에 묶어 보일 워크트리 그룹. 티켓 상태와 1:1 인 `ticket:*` 그룹은 워크트리 목록을
+ * 상태별로 끊어 놓기만 해서 보이지 않는다 (상태는 티켓 보드에서 본다)
+ */
+export function visibleWorktreeGroups(groups: WorktreeGroup[]): WorktreeGroup[] {
+  return groups.filter((g) => !g.id.startsWith("ticket:"));
+}
+
+/**
  * 워크트리마다 실제로 든 그룹 id. 하위 워크트리는 맨 위 부모(목록 `all` 안에서 부모를 따라 올라간 끝)의 그룹을 따르고,
  * 메인 워크트리와 지운 그룹은 그룹 밖(없음)이다
  */
@@ -66,7 +74,7 @@ export function canGroup(w: WorktreeInfo, all: WorktreeInfo[]): boolean {
 export interface ArrangedWorktrees {
   /** 메인 워크트리와 그 밑의 하위 워크트리 (맨 위) */
   main: WorktreeInfo[];
-  /** 그룹 차례대로. 티켓 상태 그룹은 비어 있어도 늘 보인다 (고정해 고정 칸으로 간 워크트리는 빠진다) */
+  /** 워크트리가 있는 그룹만 그룹 차례대로 (비어 있는 티켓 상태 그룹은 그리지 않는다. 고정해 고정 칸으로 간 워크트리는 빠진다) */
   groups: { group: WorktreeGroup; members: WorktreeInfo[] }[];
   /** 그룹 밖 워크트리 */
   loose: WorktreeInfo[];
@@ -79,10 +87,11 @@ export interface ArrangedWorktrees {
 export function arrangeWorktrees(list: WorktreeInfo[], all: WorktreeInfo[], groups: WorktreeGroup[]): ArrangedWorktrees {
   const byPath = new Map(all.map((x) => [x.path, x]));
   const underMain = (w: WorktreeInfo) => topOf(w, byPath).is_main;
-  const of = new Map(list.map((w) => [w.path, effectiveGroup(w, all, groups)]));
+  const shown = visibleWorktreeGroups(groups);
+  const of = new Map(list.map((w) => [w.path, effectiveGroup(w, all, shown)]));
   return {
     main: list.filter(underMain),
-    groups: groups.map((group) => ({ group, members: list.filter((w) => of.get(w.path) === group.id) })).filter((g) => g.members.length > 0 || g.group.id.startsWith("ticket:")),
+    groups: shown.map((group) => ({ group, members: list.filter((w) => of.get(w.path) === group.id) })).filter((g) => g.members.length > 0),
     loose: list.filter((w) => !underMain(w) && !of.get(w.path)),
   };
 }

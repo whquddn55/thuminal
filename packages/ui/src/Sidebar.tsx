@@ -87,7 +87,7 @@ import { TICKETS_PROTOCOL_MINOR } from "@thuminal/term-core";
 import { openTickets } from "./tickets/board";
 import { type AppModel, type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
-import { arrangeWorktrees, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
+import { arrangeWorktrees, effectiveGroup, groupColorVar, groupFoldKey, visibleWorktreeGroups } from "./worktree-groups";
 
 function copy(text: string) {
   void navigator.clipboard.writeText(text).catch(() => undefined);
@@ -833,6 +833,8 @@ function LineageToggle({ paths, count, open, onToggle }: { paths: string[]; coun
 function WorktreeCard({ w, subtitle, host, unreadOnly }: { w: WorktreeInfo; subtitle?: string; host?: string; unreadOnly?: boolean }) {
   const model = useModel();
   const remote = !!model.services.host.isRemote;
+  const ticketsOk = useDaemonSupports(model.services.host, TICKETS_PROTOCOL_MINOR);
+  const repo = useApp((s) => s.repos.find((r) => r.id === w.repo));
   const [renaming, setRenaming] = useState(false);
   const title = worktreeTitle(w);
   const siblings = useApp(useShallow((s: AppState) => s.worktrees.filter((x) => x.repo === w.repo && x.path !== w.path)));
@@ -843,7 +845,7 @@ function WorktreeCard({ w, subtitle, host, unreadOnly }: { w: WorktreeInfo; subt
   const parentChoices = siblings.filter((x) => !below.has(x.path) && x.path !== w.parent);
   // 워크트리 그룹: 옛 데몬은 저장소에 groups 를 주지 않는다 (그때는 메뉴를 숨긴다)
   const repoGroups = useApp((s: AppState) => s.repos.find((r) => r.id === w.repo)?.groups);
-  const groups = repoGroups ?? [];
+  const groups = visibleWorktreeGroups(repoGroups ?? []);
   const mine = effectiveGroup(w, [w, ...siblings], groups);
   const mineGroup = groups.find((g) => g.id === mine);
   return (
@@ -908,6 +910,9 @@ function WorktreeCard({ w, subtitle, host, unreadOnly }: { w: WorktreeInfo; subt
         >
           claude 실행
         </ContextMenuItem>
+        {ticketsOk === true && repo && (
+          <ContextMenuItem onSelect={() => openTickets(model, repo)}>이 프로젝트 티켓 보드</ContextMenuItem>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => copy(title)}>이름 복사</ContextMenuItem>
         <ContextMenuItem onSelect={() => copy(w.path)}>경로 복사</ContextMenuItem>

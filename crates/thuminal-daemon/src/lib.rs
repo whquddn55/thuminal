@@ -78,11 +78,7 @@ impl Daemon {
         let shell = shell::ShellIntegration::new(&paths.home, config.claude_plugin);
         shell.install();
         let workspace = Arc::new(Workspace::open(config.vcs, &paths.home));
-        let manager = Arc::new(manager::Manager::new(config.engine, config.pty, socket.clone(), shell, &paths.home, workspace.clone()));
-        // 워크트리 그룹은 티켓 상태 셋과 1:1 이다. 지난 상태를 티켓에 맞춘다
-        for repo in workspace.repos() {
-            manager.sync_ticket_groups(&repo.id);
-        }
+        let manager = Arc::new(manager::Manager::new(config.engine, config.pty, socket.clone(), shell, &paths.home));
         let layouts = Arc::new(layout::Layouts::load(&paths.home));
         info!(event = "daemon_started", pid = std::process::id(), socket = %thuminal_ipc::display(&socket), engine = manager.engine_name());
         let teams = teams::Teams::new(manager.clone());
