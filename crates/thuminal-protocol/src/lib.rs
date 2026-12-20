@@ -28,6 +28,7 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 20: 대화 기록 이어 읽기 검증용 `stamp` (`AgentChat` 요청 · 응답)
 /// 21: 프로파일 공급자 사용량 조회 주소 (`ClaudeProfile.usage_url`)
 /// 22: 저장소별 티켓 보드 (`ticket` 요청, `TicketsChanged` 이벤트)
-pub const PROTOCOL_MINOR: u32 = 22;
+/// 23: 대화 조각(`ChatItem` 의 assistant · thinking · tool_use)에 응답별 출력 토큰 수(`output_tokens`, 대화 보기 tok/s)
+pub const PROTOCOL_MINOR: u32 = 23;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
 pub const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR: u32 = 19;

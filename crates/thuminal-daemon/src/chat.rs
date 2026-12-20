@@ -247,6 +247,19 @@ fn status_from_output(text: &str, st: &mut ChatStatus) {
     }
 }
 
+/// 응답 하나의 출력 토큰 수를 그 줄에서 처음 나온 조각에 붙인다 (화면이 줄마다 한 번만 센다)
+pub(crate) fn attach_tokens(out: &mut [ChatItem], n: u64) {
+    for item in out {
+        match item {
+            ChatItem::Assistant { output_tokens, .. } | ChatItem::Thinking { output_tokens, .. } | ChatItem::ToolUse { output_tokens, .. } => {
+                *output_tokens = Some(n);
+                return;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// `sidechain` 이면 서브에이전트 기록이다 (줄마다 `isSidechain` 이 붙어 있다)
 fn line_items(line: &[u8], pos: u64, sidechain: bool, st: &mut ChatStatus) -> Vec<ChatItem> {
     // 기록용 줄(`{"type":"api-request…"` 등)은 type 이 맨 앞에 온다. 대화 줄이 아니면 풀지 않는다 (요청 사본은 수 MB 다)
@@ -320,6 +333,7 @@ fn line_items(line: &[u8], pos: u64, sidechain: bool, st: &mut ChatStatus) -> Ve
         }
         Some("assistant") => {
             let error = flag("isApiErrorMessage");
+            let output_tokens = if error { None } else { v.pointer("/message/usage/output_tokens").and_then(Value::as_u64).filter(|n| *n > 0) };
             if !error {
                 if let Some(m) = v.pointer("/message/model").and_then(Value::as_str).filter(|m| !m.starts_with('<')) {
                     st.model = Some(m.to_string());
@@ -345,24 +359,27 @@ fn line_items(line: &[u8], pos: u64, sidechain: bool, st: &mut ChatStatus) -> Ve
                         if error {
                             out.push(notice(&part_id, at, "error", text));
                         } else {
-                            out.push(ChatItem::Assistant { id: part_id, at, text: text.to_string() });
+                            out.push(ChatItem::Assistant { id: part_id, at, text: text.to_string(), output_tokens: None });
                         }
                     }
                     Some("thinking") => {
                         // 요즘 claude 는 생각 본문을 기록에 남기지 않는다 (서명만 있다)
                         let text = p.get("thinking").and_then(Value::as_str).unwrap_or("");
                         if !text.trim().is_empty() {
-                            out.push(ChatItem::Thinking { id: part_id, at, text: text.to_string() });
+                            out.push(ChatItem::Thinking { id: part_id, at, text: text.to_string(), output_tokens: None });
                         }
                     }
                     Some("tool_use") => {
                         let Some(tool) = p.get("id").and_then(Value::as_str) else { continue };
                         let name = p.get("name").and_then(Value::as_str).unwrap_or("").to_string();
                         let input = p.get("input").map(clip_input).unwrap_or(Value::Null);
-                        out.push(ChatItem::ToolUse { id: tool.to_string(), at, name, input });
+                        out.push(ChatItem::ToolUse { id: tool.to_string(), at, name, input, output_tokens: None });
                     }
                     _ => {}
                 }
+            }
+            if let Some(n) = output_tokens {
+                attach_tokens(&mut out, n);
             }
         }
         Some("system") => {
@@ -707,7 +724,7 @@ mod tests {
             {"type":"text","text":"볼게요"},
             {"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls","big":"가".repeat(5000)}}]}}));
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0], ChatItem::Assistant { id: "a:1".into(), at: 0, text: "볼게요".into() });
+        assert_eq!(got[0], ChatItem::Assistant { id: "a:1".into(), at: 0, text: "볼게요".into(), output_tokens: None });
         let ChatItem::ToolUse { id, name, input, .. } = &got[1] else { panic!() };
         assert_eq!((id.as_str(), name.as_str(), input["command"].as_str()), ("t1", "Bash", Some("ls")));
         let big = input["big"].as_str().unwrap();

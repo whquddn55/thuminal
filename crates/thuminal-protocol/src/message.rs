@@ -264,10 +264,32 @@ pub enum ChatItem {
         parent: Option<String>,
     },
     /// 에이전트의 답 (마크다운)
-    Assistant { id: String, at: u64, text: String },
-    Thinking { id: String, at: u64, text: String },
+    Assistant {
+        id: String,
+        at: u64,
+        text: String,
+        /// 이 줄을 만든 응답의 출력 토큰 수 (`usage.output_tokens`). 한 줄의 첫 조각에만 값이 있다 (옛 데몬은 보내지 않는다)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+    },
+    Thinking {
+        id: String,
+        at: u64,
+        text: String,
+        /// 이 줄을 만든 응답의 출력 토큰 수. Assistant 와 같은 규칙
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+    },
     /// 도구 호출. `id` 는 도구 호출 id, `input` 의 긴 글은 잘려 있다
-    ToolUse { id: String, at: u64, name: String, input: serde_json::Value },
+    ToolUse {
+        id: String,
+        at: u64,
+        name: String,
+        input: serde_json::Value,
+        /// 이 줄을 만든 응답의 출력 토큰 수. Assistant 와 같은 규칙
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+    },
     /// 도구 결과. `id` 는 짝인 도구 호출 id
     ToolResult {
         id: String,

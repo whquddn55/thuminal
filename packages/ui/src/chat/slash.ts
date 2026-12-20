@@ -126,22 +126,37 @@ export interface SlashItem {
   where?: string;
 }
 
+/** 커서 앞의 `/` 명령 토큰과 바꿔 끼울 자리 */
+export interface SlashContext {
+  /** 토큰 시작(`/` 위치) */
+  start: number;
+  /** 커서 뒤로 같은 토큰이 이어지면 그 끝까지 */
+  end: number;
+  items: SlashItem[];
+}
+
 /**
- * 입력에 맞는 목록. `/낱말` 이면 명령들, `/model 값` 처럼 값이 있는 명령 뒤면 그 값들. 그 밖이면 null (목록을 띄우지 않는다)
+ * 커서 앞 글에서 `/` 명령 토큰을 찾는다. 문장 앞이든 중간이든(앞이 공백 · 줄바꿈) `/낱말` 이 마지막 토큰이면 찾는다.
+ * `/model 값` 처럼 값이 있는 명령 뒤면 그 값 목록을 돌려주고, 그 밖이면 null (목록을 띄우지 않는다)
  */
-export function slashItems(text: string, commands: SlashCommand[]): SlashItem[] | null {
-  const arg = /^\/([\w:.-]+) (\S*)$/.exec(text);
+export function slashContext(text: string, commands: SlashCommand[], caret = text.length): SlashContext | null {
+  const pos = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, pos);
+  let end = pos;
+  while (end < text.length && !/\s/.test(text[end])) end++;
+  const arg = /(^|\s)(\/([\w:.-]+))\s+([^\s]*)$/.exec(before);
   if (arg) {
-    const cmd = commands.find((c) => c.name === arg[1]);
+    const cmd = commands.find((c) => c.name === arg[3]);
     if (!cmd?.args) return null;
-    const q = arg[2].toLowerCase();
-    return cmd.args
+    const q = arg[4].toLowerCase();
+    const items = cmd.args
       .filter((a) => a.value.startsWith(q) || !!a.label?.toLowerCase().includes(q))
       .map((a) => ({ key: `${cmd.name} ${a.value}`, label: a.label ?? a.value, wide: !!a.label, desc: a.desc, text: `/${cmd.name} ${a.value}`, send: true }));
+    return { start: arg.index + arg[1].length, end, items };
   }
-  const m = /^\/([\w:.-]*)$/.exec(text);
+  const m = /(^|\s)(\/([\w:.-]*))$/.exec(before);
   if (!m) return null;
-  const q = m[1].toLowerCase();
+  const q = m[3].toLowerCase();
   const starts = commands.filter((c) => c.name.startsWith(q));
   const has = q ? commands.filter((c) => !c.name.startsWith(q) && c.name.includes(q)) : [];
   // 묶음끼리 모은다 (묶음 안에서는 앞머리가 맞는 것이 먼저다)
@@ -149,7 +164,7 @@ export function slashItems(text: string, commands: SlashCommand[]): SlashItem[] 
     const i = GROUPS.indexOf(c.group ?? "");
     return i < 0 ? GROUPS.length : i;
   };
-  return [...starts, ...has].sort((a, b) => rank(a) - rank(b)).map((c) => ({
+  const items = [...starts, ...has].sort((a, b) => rank(a) - rank(b)).map((c) => ({
     key: c.name,
     label: `/${c.name}`,
     desc: c.desc,
@@ -161,6 +176,12 @@ export function slashItems(text: string, commands: SlashCommand[]): SlashItem[] 
     scope: c.scope,
     where: c.where,
   }));
+  return { start: m.index + m[1].length, end, items };
+}
+
+/** 입력에 맞는 목록. `/낱말` 이면 명령들, `/model 값` 처럼 값이 있는 명령 뒤면 그 값들. 그 밖이면 null (목록을 띄우지 않는다) */
+export function slashItems(text: string, commands: SlashCommand[], caret = text.length): SlashItem[] | null {
+  return slashContext(text, commands, caret)?.items ?? null;
 }
 
 /** 값이 있어야 하는 명령을 값 없이 쳤으면 그 명령 (보내지 않고 값 목록을 띄운다) */

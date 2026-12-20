@@ -11,14 +11,16 @@ export interface ToolCall {
   at: number;
   name: string;
   input: Record<string, unknown>;
+  /** 이 줄을 만든 응답의 출력 토큰 수 (옛 데몬은 없다) */
+  tokens?: number;
   /** 결과가 아직 없으면 null (도는 중이거나 사용자 답을 기다린다) */
   result: { text: string; isError: boolean; truncated: boolean; images: string[] } | null;
 }
 
 export type Row =
   | { kind: "user"; id: string; at: number; text: string; images: string[] }
-  | { kind: "assistant"; id: string; at: number; text: string; turnMs?: number }
-  | { kind: "thinking"; id: string; at: number; text: string }
+  | { kind: "assistant"; id: string; at: number; text: string; turnMs?: number; tokens?: number }
+  | { kind: "thinking"; id: string; at: number; text: string; tokens?: number }
   | { kind: "tools"; id: string; tools: ToolCall[] }
   | { kind: "notice"; id: string; at: number; type: string; text: string };
 
@@ -62,13 +64,13 @@ export function buildTimeline(all: ChatItem[]): Timeline {
         rows.push({ kind: "user", id: it.id, at: it.at, text: it.text, images: it.images ?? [] });
         break;
       case "assistant":
-        rows.push({ kind: "assistant", id: it.id, at: it.at, text: it.text });
+        rows.push({ kind: "assistant", id: it.id, at: it.at, text: it.text, tokens: it.output_tokens });
         break;
       case "thinking":
-        rows.push({ kind: "thinking", id: it.id, at: it.at, text: it.text });
+        rows.push({ kind: "thinking", id: it.id, at: it.at, text: it.text, tokens: it.output_tokens });
         break;
       case "tool_use": {
-        const call: ToolCall = { id: it.id, at: it.at, name: it.name, input: obj(it.input), result: null };
+        const call: ToolCall = { id: it.id, at: it.at, name: it.name, input: obj(it.input), tokens: it.output_tokens, result: null };
         calls.set(it.id, call);
         const last = rows[rows.length - 1];
         if (last?.kind === "tools") last.tools.push(call);
@@ -191,6 +193,16 @@ export function answerKeys(qs: Question[], answers: Answer[]): string[] {
   });
   if ((qs.length > 1 || qs[0]?.multi) && keys.length) keys.push("\r");
   return keys;
+}
+
+/** 한 차례 조각들의 출력 토큰 합. 화면은 이 값으로 tok/s 를 센다 */
+export function rowsTokens(rows: Row[]): number {
+  let n = 0;
+  for (const r of rows) {
+    if (r.kind === "assistant" || r.kind === "thinking") n += r.tokens ?? 0;
+    else if (r.kind === "tools") for (const t of r.tools) n += t.tokens ?? 0;
+  }
+  return n;
 }
 
 /** 초를 "3초", "2분 5초" 로 */

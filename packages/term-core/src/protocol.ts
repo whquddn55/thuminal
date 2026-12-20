@@ -368,9 +368,9 @@ export interface ProcessReport {
 export type ChatItem =
   /** 사용자가 보낸 글. images 는 같이 붙인 그림 id (`agentImage` 로 받는다) */
   | { type: "user"; id: string; at: number; text: string; images?: string[]; /** 기록에서 이 글의 앞 줄. 같은 앞 줄의 사용자 글이 뒤에 또 오면 앞의 것부터는 버려진 갈래다 */ parent?: string | null }
-  | { type: "assistant"; id: string; at: number; text: string }
-  | { type: "thinking"; id: string; at: number; text: string }
-  | { type: "tool_use"; id: string; at: number; name: string; input: unknown }
+  | { type: "assistant"; id: string; at: number; text: string; /** 이 줄을 만든 응답의 출력 토큰 수 (부 버전 23부터, 옛 데몬은 보내지 않는다) */ output_tokens?: number }
+  | { type: "thinking"; id: string; at: number; text: string; /** 이 줄을 만든 응답의 출력 토큰 수 */ output_tokens?: number }
+  | { type: "tool_use"; id: string; at: number; name: string; input: unknown; /** 이 줄을 만든 응답의 출력 토큰 수 */ output_tokens?: number }
   | { type: "tool_result"; id: string; at: number; text: string; is_error?: boolean; truncated?: boolean; /** 결과에 든 그림 id (`agent_image` 에 쓴다) */ images?: string[] }
   /** kind: command(슬래시 명령) · command_output · compact · interrupted · error · info · turn(턴에 걸린 ms) · teammate(팀원이 보낸 글: 첫 줄 이름, 나머지 내용) */
   | { type: "notice"; id: string; at: number; kind: string; text: string };

@@ -105,3 +105,31 @@ describe("스킬 · 명령 묶음", () => {
     expect(slashItems("/", cmds)?.map((i) => i.group).filter((g, i, a) => g !== a[i - 1])).toEqual(["내장", "프로젝트", "플러그인", "계정"]);
   });
 });
+
+describe("문장 중간의 / 명령", () => {
+  it("앞에 글이 있어도 커서 앞이 `/낱말` 토큰이면 목록을 띄우고 그 자리만 바꾼다", async () => {
+    const { slashContext, claudeCommands } = await import("../src/chat/slash");
+    const cmds = claudeCommands(undefined, undefined, [], [{ name: "demo-video", desc: "시연 영상", group: "플러그인" }]);
+    const text = "이거 고치고 /demo 결과 보여 줘";
+    const ctx = slashContext(text, cmds, "이거 고치고 /demo".length);
+    expect(ctx?.start).toBe("이거 고치고 ".length);
+    expect(ctx?.end).toBe("이거 고치고 /demo".length);
+    expect(ctx?.items.map((i) => i.text)).toEqual(["/demo-video"]);
+    // 줄바꿈 뒤도 같은 토큰으로 본다
+    expect(slashItems("첫 줄\n/zzz", cmds)).toEqual([]);
+    expect(slashItems("첫 줄\n/demo", cmds)?.map((i) => i.text)).toEqual(["/demo-video"]);
+    // 글 가운데 글자라도 토큰이 아닌 `/` 뒤(글자 안)면 목록이 없다
+    expect(slashItems("a/demo", cmds)).toBeNull();
+  });
+
+  it("문장 중간에서도 값 목록은 커맨드 토큰부터 바꾼다", async () => {
+    const { slashContext, claudeCommands } = await import("../src/chat/slash");
+    const cmds = claudeCommands(undefined, undefined, [], []);
+    const text = "앞글 /model son 뒤글";
+    const caret = "앞글 /model son".length;
+    const ctx = slashContext(text, cmds, caret);
+    expect(ctx?.start).toBe("앞글 ".length);
+    expect(ctx?.end).toBe("앞글 /model son".length);
+    expect(ctx?.items.map((i) => i.text)).toEqual(["/model sonnet"]);
+  });
+});

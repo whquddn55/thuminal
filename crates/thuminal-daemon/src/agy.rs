@@ -126,17 +126,20 @@ pub(crate) fn line_items(line: &[u8], st: &mut ChatStatus) -> Vec<ChatItem> {
                 st.context_tokens = Some(input + tokens("cache_read_tokens").unwrap_or(0));
             }
             if let Some(t) = v.get("thinking").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
-                out.push(ChatItem::Thinking { id: format!("{id}:t"), at, text: t.to_string() });
+                out.push(ChatItem::Thinking { id: format!("{id}:t"), at, text: t.to_string(), output_tokens: None });
             }
             if !content.trim().is_empty() {
-                out.push(ChatItem::Assistant { id, at, text: content.trim().to_string() });
+                out.push(ChatItem::Assistant { id, at, text: content.trim().to_string(), output_tokens: None });
             }
             for (j, call) in v.get("tool_calls").and_then(Value::as_array).into_iter().flatten().enumerate() {
                 let Some(name) = call.get("name").and_then(Value::as_str) else { continue };
                 let empty = Map::new();
                 let args = call.get("args").and_then(Value::as_object).unwrap_or(&empty);
                 let (name, input) = tool_input(name, args);
-                out.push(ChatItem::ToolUse { id: format!("s{}", step + 1 + j as u64), at, name, input: clip_input(&input) });
+                out.push(ChatItem::ToolUse { id: format!("s{}", step + 1 + j as u64), at, name, input: clip_input(&input), output_tokens: None });
+            }
+            if let Some(n) = tokens("output_tokens").filter(|n| *n > 0) {
+                crate::chat::attach_tokens(&mut out, n);
             }
         }
         Some("GENERIC") => {
@@ -210,7 +213,7 @@ mod tests {
         let at = |s: &str| crate::images::parse_time_ms(s).unwrap();
         let mut it = chat.items.into_iter();
         assert_eq!(it.next(), Some(ChatItem::User { id: "s0".into(), at: at("2026-12-03T03:44:47Z"), text: "폴더 목록 보여 줘".into(), images: vec![], parent: None }));
-        assert_eq!(it.next(), Some(ChatItem::Thinking { id: "s1:t".into(), at: at("2026-12-03T03:44:48Z"), text: "목록을 먼저 본다.".into() }));
+        assert_eq!(it.next(), Some(ChatItem::Thinking { id: "s1:t".into(), at: at("2026-12-03T03:44:48Z"), text: "목록을 먼저 본다.".into(), output_tokens: Some(91) }));
         // 도구 호출 id 는 결과가 올 단계다
         let Some(ChatItem::ToolUse { id, name, input, .. }) = it.next() else { panic!() };
         assert_eq!((id.as_str(), name.as_str()), ("s2", "Bash"));
@@ -222,7 +225,7 @@ mod tests {
         let Some(ChatItem::ToolResult { id, text, .. }) = it.next() else { panic!() };
         assert_eq!((id.as_str(), text.as_str()), ("s3", "The search returned the following summary:\n없음"));
         assert_eq!(it.next(), Some(notice("s4", at("2026-12-03T03:44:53Z"), "error", "API error (attempt 1): UNAVAILABLE (code 503)")));
-        assert_eq!(it.next(), Some(ChatItem::Assistant { id: "s5".into(), at: at("2026-12-03T03:44:54Z"), text: "**a.txt**, b.txt 가 있어요.".into() }));
+        assert_eq!(it.next(), Some(ChatItem::Assistant { id: "s5".into(), at: at("2026-12-03T03:44:54Z"), text: "**a.txt**, b.txt 가 있어요.".into(), output_tokens: Some(23) }));
         let Some(ChatItem::Notice { kind, text, .. }) = it.next() else { panic!() };
         assert_eq!((kind.as_str(), text.as_str()), ("info", "Task id \"c/task-7\" finished with result:\n\nThe command exited with code 2."));
         let Some(ChatItem::ToolUse { id, .. }) = it.next() else { panic!() };
