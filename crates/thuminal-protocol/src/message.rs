@@ -100,6 +100,9 @@ pub struct SessionInfo {
     /// 마지막으로 BEL(0x07)이 온 때 (유닉스 시간 ms, 없으면 0). 세션마다 1초에 한 번까지만 바뀐다
     #[serde(default)]
     pub bell_at: u64,
+    /// claude 를 터미널 TUI 대신 `--print --output-format stream-json` 구조화 채팅으로 띄운 세션 (minor 24). 옛 데몬은 보내지 않는다
+    #[serde(default)]
+    pub structured: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +177,9 @@ pub struct AgentInfo {
     /// PostCompact 나 다른 훅이 오면 비운다
     #[serde(default)]
     pub compacting_since: Option<u64>,
+    /// 지금 권한 모드 (`default` · `acceptEdits` · `plan` · `auto` · `bypassPermissions`). 구조화 세션이 init · 제어 응답으로 받는다 (minor 24)
+    #[serde(default)]
+    pub permission_mode: Option<String>,
 }
 
 /// claude 가 상태 줄 명령(statusLine)에 넘겨 주는 값에서 뽑은 것 (`ReportAgentUsage`). 대화 보기 아래 상태 줄이 쓴다.
@@ -421,6 +427,50 @@ pub struct AgentChat {
     /// 읽은 줄에서 알아낸 모델 · 생각 강도 · 컨텍스트 (minor 12 의 뒤 빌드부터)
     #[serde(default)]
     pub status: ChatStatus,
+    /// 구조화 세션 대화 패치 번호 (minor 24). `agent_chat_patch` 이벤트의 `seq` 와 맞춘다. 옛 데몬은 0
+    #[serde(default)]
+    pub seq: u64,
+    /// 구조화 세션 대화인지 (`items` 가 데몬 메모리에서 온 실시간 조각이다) (minor 24)
+    #[serde(default)]
+    pub structured: bool,
+    /// 아직 답을 기다리는 claude 제어 요청 (권한 · 질문 · 다이얼로그). 구조화 세션만 든다 (minor 24)
+    #[serde(default)]
+    pub pending: Vec<PendingRequest>,
+}
+
+/// 구조화 세션이 답을 기다리는 claude 제어 요청 하나 (`can_use_tool` · `request_user_dialog`)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PendingRequest {
+    /// claude `control_request.request_id`. 답할 때 `chat_answer.request_id` 에 준다
+    pub id: String,
+    /// `can_use_tool` · `request_user_dialog` …
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default)]
+    pub input: serde_json::Value,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// 사용자가 직접 답해야 하는 도구(AskUserQuestion · ExitPlanMode)
+    #[serde(default)]
+    pub requires_user_interaction: bool,
+}
+
+/// 구조화 세션 대화의 한 조각이 바뀌었다 (`agent_chat_patch`)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ChatPatch {
+    /// 같은 종류 · id 의 조각을 바꿔 끼운다 (없으면 뒤에 붙인다)
+    Upsert { item: ChatItem },
+    /// 이 지점의 모델 · 생각 강도 · 컨텍스트 (값이 있는 칸만 덮는다)
+    Status { status: ChatStatus },
+    /// 답을 기다리는 제어 요청 목록 전체
+    Pending { requests: Vec<PendingRequest> },
+    /// 대화를 새로 시작했다 (`/clear` · 되감기 · 새 대화 이어 가기). 가진 조각을 버린다
+    Reset,
 }
 
 /// 에이전트 글 필드(프롬프트, 마지막 답)를 이 글자 수까지 남긴다
@@ -636,6 +686,57 @@ pub struct CreateSession {
     pub rows: u16,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// claude 를 구조화 채팅(`stream-json`)으로 띄울지 (minor 24). None 이면 `agent-settings.json` 의 `claude.structured` 를 따른다.
+    /// false 면 터미널 TUI 로 띄운다
+    #[serde(default)]
+    pub structured: Option<bool>,
+}
+
+/// 구조화 claude 세션에 보내는 제어 요청 (`ChatControl`, minor 24)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ChatControlOp {
+    /// 모델을 바꾼다 (claude `set_model`)
+    SetModel { model: String },
+    /// 권한 모드를 바꾼다 (claude `set_permission_mode`)
+    SetPermissionMode { mode: String },
+    /// 생각 강도를 바꾼다 (claude `apply_flag_settings` 의 `settings.effort`)
+    SetEffort { effort: String },
+    /// 진행 중인 턴을 멈춘다 (claude `interrupt`)
+    Interrupt {
+        #[serde(default)]
+        cancel_queued: bool,
+    },
+    /// 줄 서 있는 메시지 하나를 취소한다 (claude `cancel_async_message`)
+    CancelMessage { message_uuid: String },
+    /// 지금 컨텍스트 사용량을 묻는다 (claude `get_context_usage`)
+    ContextUsage,
+    /// 파일 변경을 `user_message_id` 지점으로 되돌린다 (claude `rewind_files`)
+    RewindFiles {
+        user_message_id: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// 대화를 `user_message_id` 지점으로 되감는다. 데몬이 `--resume --resume-session-at` 으로 프로세스를 다시 띄운다
+    Rewind {
+        #[serde(default)]
+        user_message_id: Option<String>,
+    },
+    /// 지금 대화를 복제해 새 세션으로 이어 간다 (`--fork-session`). `at` 이 있으면 그 지점에서
+    Fork {
+        #[serde(default)]
+        at: Option<String>,
+    },
+    /// 지난 대화 id 로 이어 간다 (`--resume <id>`)
+    Resume { session_id: String },
+    /// 백그라운드 작업을 멈춘다 (claude `stop_task`)
+    StopTask { task_id: String },
+    /// claude 제어 요청을 그대로 보낸다 (`params` 를 request 객체에 합친다)
+    Raw {
+        subtype: String,
+        #[serde(default)]
+        params: serde_json::Value,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -899,6 +1000,35 @@ pub enum Request {
         #[serde(default)]
         subagent: Option<String>,
     },
+    /// 구조화 세션에 사용자 글이나 슬래시 명령을 보낸다 (minor 24). claude 구조화 세션이 아니면 오류
+    ChatSend {
+        session: SessionId,
+        text: String,
+        /// 붙인 그림 파일 경로 (`SavePasteImage` 가 준 것). 데몬이 읽어 image 조각으로 보낸다
+        #[serde(default)]
+        images: Vec<String>,
+        /// 메시지 uuid (화면이 취소 · 대기와 짝짓는다). 없으면 데몬이 만든다
+        #[serde(default)]
+        uuid: Option<String>,
+        /// `now`(지금 끼어들기 · steer) · `next` · `later`(줄 세우기). 없으면 `now`
+        #[serde(default)]
+        priority: Option<String>,
+    },
+    /// 구조화 세션이 답을 기다리는 제어 요청(권한 · 질문 · 다이얼로그)에 답한다 (minor 24)
+    ChatAnswer {
+        session: SessionId,
+        request_id: String,
+        /// `allow` · `deny`
+        behavior: String,
+        /// 허용할 때 claude 에 돌려줄 바꾼 입력 (AskUserQuestion 의 answers 등)
+        #[serde(default)]
+        updated_input: Option<serde_json::Value>,
+        /// 거절할 때 claude 에게 보일 글
+        #[serde(default)]
+        message: Option<String>,
+    },
+    /// 구조화 세션에 claude 제어 요청을 보낸다 (모델 · 권한 모드 · 중단 · 되감기 등, minor 24)
+    ChatControl { session: SessionId, control: ChatControlOp },
     /// claude 가 고를 수 있는 모델 목록 (minor 12 의 뒤 빌드부터). claude 에게 물어 10분 기억한다. 못 얻으면 빈 목록
     ClaudeModels,
     /// 세션 에이전트와 같은 프로젝트에서 이어 갈 수 있는 지난 대화 목록, 최근 것부터 (minor 13).
@@ -1010,6 +1140,11 @@ pub enum Response {
     Processes { report: Box<ProcessReport> },
     AgentImages { images: Vec<AgentImage> },
     AgentChat { chat: AgentChat },
+    /// 구조화 세션 제어 요청의 결과 (`value` 는 claude `control_response` 의 `response`, 없으면 null) (minor 24)
+    ChatControl {
+        #[serde(default)]
+        value: serde_json::Value,
+    },
     ClaudeModels { models: Vec<ClaudeModel> },
     /// 프로파일 공급자에서 받은 모델 목록 (chat 모델만, 차례는 공급자 응답 순)
     ClaudeProfileModels { models: Vec<ClaudeProfileModel> },
@@ -1047,6 +1182,8 @@ pub enum Event {
     TerminalColorsChanged { colors: TerminalColors },
     /// 세션 에이전트의 대화 기록이 자랐거나 다른 기록으로 바뀌었다 (minor 12). 대화 보기가 `AgentChat` 으로 이어 읽는다
     AgentChatChanged { session: SessionId },
+    /// 구조화 세션 대화의 조각이 바뀌었다 (minor 24). `seq` 가 앞 이벤트 +1 이면 `ops` 를 이어 붙이고, 아니면 `agent_chat` 을 다시 읽는다
+    AgentChatPatch { session: SessionId, seq: u64, ops: Vec<ChatPatch> },
     /// 세션의 쓰다 만 글이 바뀌었다 (minor 14)
     ChatDraftChanged { session: SessionId, draft: ChatDraft },
     /// 세션 프로그램이 OSC 9 / OSC 777 로 데스크톱 알림을 청했다 (세션마다 1초에 한 번까지)
@@ -1371,11 +1508,13 @@ pub struct ClaudeSettings {
     pub teams: bool,
     /// thuminal claude 플러그인에서 끈 스킬 이름들. 없는 이름은 켜진 것이다 (새 스킬은 처음에 켜져 있다)
     pub disabled_skills: Vec<String>,
+    /// claude 새 세션을 구조화 채팅(`stream-json`)으로 띄운다 (기본 켬, minor 24). 끄면 지금처럼 터미널 TUI 로 돈다
+    pub structured: bool,
 }
 
 impl Default for ClaudeSettings {
     fn default() -> Self {
-        Self { skip_permissions: true, teams: true, disabled_skills: Vec::new() }
+        Self { skip_permissions: true, teams: true, disabled_skills: Vec::new(), structured: true }
     }
 }
 

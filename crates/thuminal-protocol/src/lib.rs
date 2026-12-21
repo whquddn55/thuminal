@@ -29,6 +29,10 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 21: 프로파일 공급자 사용량 조회 주소 (`ClaudeProfile.usage_url`)
 /// 22: 저장소별 티켓 보드 (`ticket` 요청, `TicketsChanged` 이벤트)
 /// 23: 대화 조각(`ChatItem` 의 assistant · thinking · tool_use)에 응답별 출력 토큰 수(`output_tokens`, 대화 보기 tok/s)
-pub const PROTOCOL_MINOR: u32 = 23;
+/// 24: claude 구조화 채팅 세션 (`SessionInfo.structured`, `CreateSession.structured`, `AgentInfo.permission_mode`,
+///     `ChatSend` · `ChatAnswer` · `ChatControl` 요청, `ChatControl` 응답, `AgentChatPatch` 이벤트, `AgentChat.seq` · `structured` · `pending`)
+pub const PROTOCOL_MINOR: u32 = 24;
+/// 구조화 claude 채팅 요청 부터 (`ChatSend` · `ChatAnswer` · `ChatControl` · `AgentChatPatch`)
+pub const STRUCTURED_CHAT_PROTOCOL_MINOR: u32 = 24;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
 pub const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR: u32 = 19;

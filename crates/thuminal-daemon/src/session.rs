@@ -35,6 +35,26 @@ pub enum Cmd {
     SetColors(TerminalColors),
     Kill,
     Stop,
+    /// 구조화 claude stdout 한 줄 (그 프로세스 세대 번호)
+    StructuredLine(u64, String),
+    /// 구조화 claude stderr 한 줄 (그 프로세스 세대 번호)
+    StructuredStderr(u64, String),
+    /// 구조화 claude stdout 이 닫혔다 (프로세스가 끝났다)
+    StructuredEof(u64),
+    /// 구조화 세션에 사용자 글을 보낸다 (`chat_send` 요청)
+    StructuredSend { text: String, images: Vec<String>, uuid: Option<String>, priority: Option<String>, reply: oneshot::Sender<Result<(), String>> },
+    /// 구조화 세션이 묻는 제어 요청에 답한다 (`chat_answer` 요청)
+    StructuredAnswer {
+        request_id: String,
+        behavior: String,
+        updated_input: Option<serde_json::Value>,
+        message: Option<String>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// 구조화 세션에 claude 제어 요청을 보낸다 (`chat_control` 요청)
+    StructuredControl { op: thuminal_protocol::ChatControlOp, reply: oneshot::Sender<Result<serde_json::Value, String>> },
+    /// 구조화 세션의 셸 모드(`!`) 명령이 끝났다 (그 프로세스 세대 번호 · 사용자 글 uuid · 출력 · 종료 코드)
+    StructuredShellDone { generation: u64, uuid: String, body: String, code: Option<i32> },
 }
 
 /// 매니저가 들고 있는 세션 손잡이
@@ -42,6 +62,8 @@ pub enum Cmd {
 pub struct SessionHandle {
     pub info: Arc<Mutex<SessionInfo>>,
     pub cmd: mpsc::Sender<Cmd>,
+    /// 구조화 claude 세션이면 그 대화 상태 (데몬 메모리에서 실시간으로 바뀐다). 보통 세션은 None
+    pub chat: Option<Arc<Mutex<crate::structured::ChatState>>>,
 }
 
 /// OSC 7 로 알린 작업 폴더를 경로로 바꾼다. `file://호스트/경로` 면 호스트를 떼고 `%XX` 를 푼다.
@@ -78,6 +100,23 @@ pub struct Restore {
     pub replay: Option<Vec<u8>>,
     /// 셸이 첫 출력을 낸 뒤 입력할 글 (예: `claude --resume <id>\r`)
     pub input: Option<Vec<u8>>,
+    /// 구조화 claude 세션을 되살릴 때의 정보
+    pub structured: Option<StructuredRestore>,
+}
+
+/// 구조화 claude 세션 되살리기 · 이어 붙이기 정보
+#[derive(Debug, Clone, Default)]
+pub struct StructuredRestore {
+    /// 프로파일 이름 (기본 claude 이면 None)
+    pub profile: Option<String>,
+    /// `--resume <id>`
+    pub resume: Option<String>,
+    /// `--resume-session-at <uuid>`
+    pub resume_at: Option<String>,
+    /// `--fork-session`
+    pub fork: bool,
+    /// 이어 읽을 기록(jsonl) 경로 (첫 스냅숏을 채운다)
+    pub seed_transcript: Option<String>,
 }
 
 /// 셸이 첫 출력을 내고 이만큼 지난 뒤 되살리기 입력을 넣는다 (셸이 설정을 다 읽기 전에 넣으면 사라질 수 있다)
@@ -188,7 +227,7 @@ pub fn start(
         })
         .expect("세션 스레드");
 
-    SessionHandle { info, cmd: tx }
+    SessionHandle { info, cmd: tx, chat: None }
 }
 
 struct Actor {
@@ -276,6 +315,17 @@ impl Actor {
                         warn!(event = "session_kill_failed", session = self.id.0, error = %e);
                     }
                 }
+                Cmd::StructuredLine(..) | Cmd::StructuredStderr(..) | Cmd::StructuredEof(_) => {}
+                Cmd::StructuredSend { reply, .. } => {
+                    let _ = reply.send(Err("구조화 claude 세션이 아니에요".into()));
+                }
+                Cmd::StructuredAnswer { reply, .. } => {
+                    let _ = reply.send(Err("구조화 claude 세션이 아니에요".into()));
+                }
+                Cmd::StructuredControl { reply, .. } => {
+                    let _ = reply.send(Err("구조화 claude 세션이 아니에요".into()));
+                }
+                Cmd::StructuredShellDone { .. } => {}
                 Cmd::Stop => break,
             }
         }

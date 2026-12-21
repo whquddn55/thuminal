@@ -130,43 +130,68 @@ fn run(request: &str, cwd: Option<&Path>, plugin_dir: Option<&Path>) -> Option<S
     reader.join().ok()?
 }
 
+/// `control_response` 한 줄(`initialize` · `list_models` 답)의 응답 값을 읽는다
+fn response_body<'a>(v: &'a Value) -> Option<&'a Value> {
+    if v.pointer("/response/subtype").and_then(Value::as_str) != Some("success") {
+        return None;
+    }
+    v.pointer("/response/response")
+}
+
+/// `initialize` 응답 값(control_response)에서 스킬 · 사용자 명령을 읽는다. claude 내장 명령(`builtin`)과 안에서만 쓰는 이름(`__…`)은 뺀다
+pub(crate) fn commands_from_value(v: &Value) -> Vec<ClaudeCommand> {
+    let Some(list) = response_body(v).and_then(|r| r.get("commands")).and_then(Value::as_array) else { return Vec::new() };
+    let text = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
+    let mut out: Vec<ClaudeCommand> = Vec::new();
+    for c in list {
+        let name = text(c, "name");
+        if name.is_empty() || name.starts_with("__") || c.get("builtin").and_then(Value::as_bool) == Some(true) || out.iter().any(|x| x.name == name) {
+            continue;
+        }
+        // claude 는 설명에 출처를 글로 붙인다: 플러그인은 앞에 `(이름) `, 프로젝트 · 사용자 것은 뒤에 ` (project)` · ` (user)`.
+        // 떼어 내고 출처 칸에 옮긴다 (정의 파일을 찾으면 [`locate`] 가 더 자세히 채운다)
+        let mut description = text(c, "description");
+        let mut source = String::new();
+        let mut plugin = String::new();
+        // 플러그인 것의 범위(설치한 곳)는 [`locate`] 가 채운다
+        if let Some((prefix, _)) = name.split_once(':')
+            && let Some(rest) = description.strip_prefix(&format!("({prefix}) "))
+        {
+            description = rest.to_string();
+            plugin = prefix.to_string();
+        }
+        for scope in ["project", "user"] {
+            if let Some(rest) = description.strip_suffix(&format!(" ({scope})")) {
+                description = rest.to_string();
+                source = scope.into();
+            }
+        }
+        // 설명은 목록 한 줄에 보일 만큼만 보낸다 (스킬 설명은 수백 자다)
+        let description = thuminal_protocol::clip_text(&description, 300).unwrap_or_default();
+        out.push(ClaudeCommand { name, description, argument_hint: text(c, "argumentHint"), kind: String::new(), source, plugin, path: String::new() });
+    }
+    out
+}
+
 /// `initialize` 답에서 스킬 · 사용자 명령을 읽는다. claude 내장 명령(`builtin`)과 안에서만 쓰는 이름(`__…`)은 뺀다
 pub fn parse_commands(stdout: &str) -> Vec<ClaudeCommand> {
     for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{') && l.contains("control_response")) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        let Some(list) = v.pointer("/response/response/commands").and_then(Value::as_array) else { continue };
-        let text = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
-        let mut out: Vec<ClaudeCommand> = Vec::new();
-        for c in list {
-            let name = text(c, "name");
-            if name.is_empty() || name.starts_with("__") || c.get("builtin").and_then(Value::as_bool) == Some(true) || out.iter().any(|x| x.name == name) {
-                continue;
-            }
-            // claude 는 설명에 출처를 글로 붙인다: 플러그인은 앞에 `(이름) `, 프로젝트 · 사용자 것은 뒤에 ` (project)` · ` (user)`.
-            // 떼어 내고 출처 칸에 옮긴다 (정의 파일을 찾으면 [`locate`] 가 더 자세히 채운다)
-            let mut description = text(c, "description");
-            let mut source = String::new();
-            let mut plugin = String::new();
-            // 플러그인 것의 범위(설치한 곳)는 [`locate`] 가 채운다
-            if let Some((prefix, _)) = name.split_once(':')
-                && let Some(rest) = description.strip_prefix(&format!("({prefix}) "))
-            {
-                description = rest.to_string();
-                plugin = prefix.to_string();
-            }
-            for scope in ["project", "user"] {
-                if let Some(rest) = description.strip_suffix(&format!(" ({scope})")) {
-                    description = rest.to_string();
-                    source = scope.into();
-                }
-            }
-            // 설명은 목록 한 줄에 보일 만큼만 보낸다 (스킬 설명은 수백 자다)
-            let description = thuminal_protocol::clip_text(&description, 300).unwrap_or_default();
-            out.push(ClaudeCommand { name, description, argument_hint: text(c, "argumentHint"), kind: String::new(), source, plugin, path: String::new() });
+        let out = commands_from_value(&v);
+        if !out.is_empty() {
+            return out;
         }
-        return out;
     }
     Vec::new()
+}
+
+/// 명령 목록에 정의 파일의 종류 · 범위 · 경로를 채운다 (구조화 세션의 `initialize` 응답으로 받은 목록을 다듬는다)
+pub(crate) fn locate_commands(list: &mut [ClaudeCommand], cwd: &Path, plugin_dir: Option<&Path>) {
+    let Some(home) = claude_home() else { return };
+    let plugins = plugin_dirs(&home, plugin_dir, cwd);
+    for c in list.iter_mut() {
+        locate(c, cwd, &home, &plugins);
+    }
 }
 
 /// claude 설정 폴더 (`CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`)
@@ -331,24 +356,27 @@ fn locate_in(c: &mut ClaudeCommand, cwd: &Path, home: &Path, managed: &Path, plu
     }
 }
 
+/// `list_models` · `initialize` 응답 값(control_response)의 모델 목록을 읽는다. 쓸 수 없다고 표시된 줄(`disabled`)은 뺀다
+pub(crate) fn models_from_value(v: &Value) -> Vec<ClaudeModel> {
+    let Some(list) = response_body(v).and_then(|r| r.get("models")).and_then(Value::as_array) else { return Vec::new() };
+    let text = |m: &Value, k: &str| m.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let mut out: Vec<ClaudeModel> = Vec::new();
+    for m in list {
+        let Some(value) = text(m, "value") else { continue };
+        if m.get("disabled").and_then(Value::as_bool) == Some(true) || out.iter().any(|x| x.value == value) {
+            continue;
+        }
+        let efforts = m.get("supportedEffortLevels").and_then(Value::as_array).map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        out.push(ClaudeModel { label: text(m, "displayName").unwrap_or_else(|| value.clone()), description: text(m, "description").unwrap_or_default(), resolved: text(m, "resolvedModel").unwrap_or_default(), efforts, value });
+    }
+    out
+}
+
 /// 출력에서 `control_response` 줄의 모델 목록을 읽는다. 쓸 수 없다고 표시된 줄(`disabled`)은 뺀다
 pub fn parse(stdout: &str) -> Vec<ClaudeModel> {
     for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{') && l.contains("control_response")) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if v.pointer("/response/subtype").and_then(Value::as_str) != Some("success") {
-            continue;
-        }
-        let Some(list) = v.pointer("/response/response/models").and_then(Value::as_array) else { continue };
-        let text = |m: &Value, k: &str| m.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        let mut out: Vec<ClaudeModel> = Vec::new();
-        for m in list {
-            let Some(value) = text(m, "value") else { continue };
-            if m.get("disabled").and_then(Value::as_bool) == Some(true) || out.iter().any(|x| x.value == value) {
-                continue;
-            }
-            let efforts = m.get("supportedEffortLevels").and_then(Value::as_array).map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            out.push(ClaudeModel { label: text(m, "displayName").unwrap_or_else(|| value.clone()), description: text(m, "description").unwrap_or_default(), resolved: text(m, "resolvedModel").unwrap_or_default(), efforts, value });
-        }
+        let out = models_from_value(&v);
         if !out.is_empty() {
             return out;
         }

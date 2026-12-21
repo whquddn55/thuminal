@@ -448,6 +448,8 @@ impl Teams {
             cols: COLS,
             rows: ROWS,
             labels,
+            // 팀원 세션은 받은 셸 명령을 그대로 돌리는 터미널이다
+            structured: Some(false),
         };
         // 칸 번호(`team.pane`)가 없으면 데몬이 새 세션 번호로 달고 `TMUX_PANE` 에 넣는다 (`Manager::create_with`)
         let info = self.manager.create(req).map_err(|e: ErrorBody| e.message)?;

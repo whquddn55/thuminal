@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
-import { AGENT_CHAT_PROTOCOL_MINOR, type AgentSession, AGY_CHAT_PROTOCOL_MINOR, CHAT_DRAFT_PROTOCOL_MINOR, type ChatDraftWire, CHAT_LISTS_PROTOCOL_MINOR, type ChatItem, type ClaudeCommand, type ChatStatus, type ClaudeModel, type HostApi, type SessionId, type SessionInfo } from "@thuminal/term-core";
+import { AGENT_CHAT_PROTOCOL_MINOR, type AgentSession, AGY_CHAT_PROTOCOL_MINOR, CHAT_DRAFT_PROTOCOL_MINOR, type ChatDraftWire, type ChatPatch, CHAT_LISTS_PROTOCOL_MINOR, type ChatItem, type ClaudeCommand, type ChatStatus, type ClaudeModel, type HostApi, type PendingRequest, type SessionId, type SessionInfo } from "@thuminal/term-core";
 
 export type AgentView = "chat" | "terminal";
 
@@ -148,6 +148,8 @@ export interface PendingSend {
   at: number;
   /** 같이 붙여 보낸 그림 (입력창으로 되돌릴 때 쓴다) */
   images: ChatDraft["images"];
+  /** 구조화 세션에 보낸 메시지 uuid (줄 서 있는 것을 취소할 때 쓴다) */
+  uuid?: string;
 }
 
 /** 대기 글이 없어질 때 그림 미리 보기 주소를 놓는다 */
@@ -165,9 +167,16 @@ export interface ChatSnapshot {
   status: ChatStatus;
   /** 감출 조각 id: 멈춰서 입력창으로 되돌린 글 (기록에는 남지만 claude 대화에서는 빠졌다) */
   hidden: ReadonlySet<string>;
+  /** 구조화 세션이 답을 기다리는 claude 제어 요청 (권한 · 질문 · 다이얼로그) */
+  pendingRequests: PendingRequest[];
+  /** 구조화 세션 대화인지 (패치가 조각을 조금씩 바꾼다) */
+  structured: boolean;
 }
 
-const EMPTY: ChatSnapshot = { items: [], more: false, loaded: false, pending: [], error: null, status: {}, hidden: new Set() };
+const EMPTY: ChatSnapshot = { items: [], more: false, loaded: false, pending: [], error: null, status: {}, hidden: new Set(), pendingRequests: [], structured: false };
+
+/** 대화 조각을 가르는 키 (종류 + id). 도구 호출과 결과는 id 가 같아도 종류가 다르다 */
+const itemKey = (i: ChatItem) => `${i.type}:${i.id}`;
 
 /** 되돌린 글이 기록에 늦게 나타나는 것을 기다리는 시간 (ms). 이 뒤에 같은 글을 다시 보내면 그것은 새 글이다 */
 const RETRACT_WAIT_MS = 2500;
@@ -201,6 +210,8 @@ export class ChatFeed {
   private nextPending = 1;
   /** 되돌렸지만 아직 기록에 나타나지 않은 글 (나타나면 감춘다) */
   private retracting: { key: string; until: number }[] = [];
+  /** 구조화 세션 마지막 패치 번호 (놓친 패치를 가려낸다) */
+  private lastSeq: number | null = null;
 
   constructor(
     private readonly host: HostApi,
@@ -232,6 +243,7 @@ export class ChatFeed {
   /** 데몬에 다시 붙었다: 처음부터 다시 읽는다 */
   reset() {
     this.known = null;
+    this.lastSeq = null;
     this.epoch++;
     this.changed();
   }
@@ -262,9 +274,9 @@ export class ChatFeed {
         }
         this.known = chat.transcript ? { transcript: chat.transcript, offset: chat.offset, stamp: chat.stamp ?? "" } : null;
         // 이어 읽은 조각이 이미 가진 것과 겹치면 버린다 (기록이 같은 자리에서 겹쳐 읽힌 경우)
-        const seen = new Set(this.snap.items.map((i) => `${i.type}:${i.id}`));
+        const seen = new Set(this.snap.items.map(itemKey));
         const fresh = chat.reset ? chat.items : chat.items.filter((i) => {
-          const key = `${i.type}:${i.id}`;
+          const key = itemKey(i);
           if (seen.has(key)) return false;
           seen.add(key);
           return true;
@@ -284,7 +296,18 @@ export class ChatFeed {
           this.retracting.splice(at, 1);
           hidden = new Set(hidden).add(i.id);
         }
-        this.emit({ items, hidden, more: chat.reset ? chat.more : this.snap.more, loaded: true, pending, error: null, status: mergeStatus(chat.reset ? {} : this.snap.status, chat.status) });
+        this.lastSeq = typeof chat.seq === "number" ? chat.seq : null;
+        this.emit({
+          items,
+          hidden,
+          more: chat.reset ? chat.more : this.snap.more,
+          loaded: true,
+          pending,
+          error: null,
+          status: mergeStatus(chat.reset ? {} : this.snap.status, chat.status),
+          pendingRequests: chat.pending ?? [],
+          structured: !!chat.structured || this.snap.structured,
+        });
       } while (this.dirty);
     } catch (e) {
       this.emit({ loaded: true, error: e instanceof Error ? e.message : String(e) });
@@ -318,10 +341,59 @@ export class ChatFeed {
     this.emit({ hidden });
   }
 
-  addPending(text: string, images: ChatDraft["images"] = []) {
+  /**
+   * 구조화 세션의 대화 패치(`agent_chat_patch`). `seq` 가 앞 패치 +1 이면 조각을 바꿔 끼우고,
+   * 아니면(패치를 놓쳤다) 전체 스냅숏을 다시 읽는다. `reset` 패치는 대화가 새로 시작된 것이다
+   */
+  patch(seq: number, ops: ChatPatch[]) {
+    if (!this.snap.loaded) return;
+    if (this.lastSeq === null || seq !== this.lastSeq + 1) {
+      this.known = null;
+      this.lastSeq = null;
+      this.epoch++;
+      void this.pull();
+      return;
+    }
+    this.lastSeq = seq;
+    let items = this.snap.items;
+    let status = this.snap.status;
+    let pendingRequests = this.snap.pendingRequests;
+    const fresh: ChatItem[] = [];
+    for (const op of ops) {
+      if (op.op === "upsert") {
+        const key = itemKey(op.item);
+        const at = items.findIndex((i) => itemKey(i) === key);
+        if (at >= 0) items = items.map((i, n) => (n === at ? op.item : i));
+        else {
+          items = [...items, op.item];
+          fresh.push(op.item);
+        }
+      } else if (op.op === "status") {
+        status = mergeStatus(status, op.status);
+      } else if (op.op === "pending") {
+        pendingRequests = op.requests;
+      } else if (op.op === "reset") {
+        // 대화가 새로 시작됐다(clear · 되감기 · fork). 기준점도 버리고 스냅숏을 다시 읽는다
+        this.known = null;
+        this.lastSeq = null;
+        this.epoch++;
+        this.emit({ items: [], hidden: new Set(), status: {}, pending: [], pendingRequests: [], structured: true });
+        void this.pull();
+        return;
+      }
+    }
+    const arrived = fresh.flatMap((i) => (i.type === "user" ? [norm(i.text)] : []));
+    const pending = arrived.length ? this.snap.pending.filter((p) => !arrived.some((t) => t.includes(norm(p.text).slice(0, 80)))) : this.snap.pending;
+    release(this.snap.pending.filter((p) => !pending.includes(p)));
+    // 다음 번 폴링이 같은 자리라고 알 수 있게 데몬의 패치 번호와 기준점을 맞춘다
+    if (this.known) this.known = { ...this.known, offset: seq, stamp: String(seq) };
+    this.emit({ items, status, pending, pendingRequests, loaded: true, structured: true });
+  }
+
+  addPending(text: string, images: ChatDraft["images"] = [], uuid?: string) {
     // 새로 보내는 글은 되돌린 글과 같아도 감추지 않는다
     this.retracting = [];
-    this.emit({ pending: [...this.snap.pending, { id: this.nextPending++, text, at: Date.now(), images }] });
+    this.emit({ pending: [...this.snap.pending, { id: this.nextPending++, text, at: Date.now(), images, uuid }] });
   }
 
   dropPending(id: number) {
@@ -439,6 +511,11 @@ export function chatFeed(host: HostApi, hostKey: string, session: SessionId, sub
 /** 데몬 이벤트 `agent_chat_changed` (화면 모델이 부른다) */
 export function chatChanged(hostKey: string, session: SessionId) {
   feeds.get(chatKey(hostKey, session))?.changed();
+}
+
+/** 데몬 이벤트 `agent_chat_patch` (구조화 세션 · 화면 모델이 부른다) */
+export function chatPatched(hostKey: string, session: SessionId, seq: number, ops: ChatPatch[]) {
+  feeds.get(chatKey(hostKey, session))?.patch(seq, ops);
 }
 
 /** 세션이 없어졌다 */

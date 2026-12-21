@@ -226,7 +226,7 @@ impl Server {
             },
             Request::Detach { session } => m.detach(session, conn).map(|_| Response::Ok),
             Request::Resize { session, cols, rows } => m.resize(session, cols, rows).await.map(|session| Response::Session { session }),
-            Request::SendText { session, text } => m.input(session, text.into_bytes()).map(|_| Response::Ok),
+            Request::SendText { session, text } => m.send_text(session, text).await.map(|()| Response::Ok),
             Request::ReadScreen { session, format, scrollback } => {
                 m.read_screen(session, format, scrollback).await.map(|text| Response::Screen { text })
             }
@@ -399,6 +399,13 @@ impl Server {
                     .and_then(|r| r)
                     .map(|sessions| Response::AgentSessions { sessions })
             }
+            Request::ChatSend { session, text, images, uuid, priority } => {
+                m.chat_send(session, text, images, uuid, priority).await.map(|()| Response::Ok)
+            }
+            Request::ChatAnswer { session, request_id, behavior, updated_input, message } => {
+                m.chat_answer(session, request_id, behavior, updated_input, message).await.map(|()| Response::Ok)
+            }
+            Request::ChatControl { session, control } => m.chat_control(session, control).await.map(|value| Response::ChatControl { value }),
             Request::GetChatDraft { session } => m.chat_draft(session).map(|draft| Response::ChatDraft { draft }),
             Request::SetChatDraft { session, draft } => m.set_chat_draft(session, draft).map(|draft| Response::ChatDraft { draft }),
             Request::Exec { command, cwd, timeout_ms, stdin } => {
@@ -696,6 +703,9 @@ fn request_kind(r: &Request) -> &'static str {
         Request::ClaudeProfileModels { .. } => "claude_profile_models",
         Request::AgentSessions { .. } => "agent_sessions",
         Request::ClaudeCommands { .. } => "claude_commands",
+        Request::ChatSend { .. } => "chat_send",
+        Request::ChatAnswer { .. } => "chat_answer",
+        Request::ChatControl { .. } => "chat_control",
         Request::GetChatDraft { .. } => "get_chat_draft",
         Request::SetChatDraft { .. } => "set_chat_draft",
         Request::Exec { .. } => "exec",
@@ -745,6 +755,9 @@ fn is_slow(r: &Request) -> bool {
             | Request::ClaudeProfileModels { .. }
             | Request::AgentSessions { .. }
             | Request::ClaudeCommands { .. }
+            | Request::ChatSend { .. }
+            | Request::ChatAnswer { .. }
+            | Request::ChatControl { .. }
     )
 }
 

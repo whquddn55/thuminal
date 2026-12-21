@@ -5,6 +5,7 @@
 import type {
   AgentChat,
   AgentSession,
+  ChatControlOp,
   ChatDraftWire,
   ClaudeCommand,
   ClaudeModel,
@@ -322,6 +323,15 @@ export interface HostApi {
    * 대화 보기가 쓴다 (터미널에 붙지 않고 그리므로 `input` 으로는 앱을 다시 켠 뒤의 칸에 닿지 않는다)
    */
   sendText(session: SessionId, text: string): Promise<void>;
+  /**
+   * 구조화 claude 세션에 사용자 글 · 슬래시 명령을 보낸다 (데몬 부 판 `STRUCTURED_CHAT_PROTOCOL_MINOR` 부터).
+   * images 는 `savePasteImage` 가 준 파일 경로, uuid 는 화면이 대기 · 취소와 짝지을 값이다
+   */
+  chatSend(session: SessionId, message: { text: string; images?: string[]; uuid?: string | null; priority?: "now" | "next" | "later" | null }): Promise<void>;
+  /** 구조화 세션이 답을 기다리는 제어 요청(권한 · 질문 · 다이얼로그)에 답한다 */
+  chatAnswer(session: SessionId, answer: { request_id: string; behavior: "allow" | "deny"; updated_input?: unknown; message?: string | null }): Promise<void>;
+  /** 구조화 세션에 claude 제어 요청(모델 · 권한 모드 · 중단 · 되감기 …)을 보낸다. claude 의 응답 값(없으면 null)을 돌려준다 */
+  chatControl(session: SessionId, control: ChatControlOp): Promise<unknown>;
   /** 대화 보기 입력창에 쓰다 만 글 (데몬이 든다). 옛 데몬은 오류를 낸다 */
   getChatDraft(session: SessionId): Promise<ChatDraftWire>;
   /** 쓰다 만 글을 바꾼다. 데몬이 든 것이 더 새것이면 그것을 돌려준다 */

@@ -8,6 +8,7 @@ pub mod background;
 pub mod browser_proxy;
 pub mod chat;
 pub mod claude_models;
+pub mod claude_stream;
 pub mod exec;
 pub mod images;
 pub mod interrupt;
@@ -24,6 +25,7 @@ pub mod repo_icon;
 pub mod server;
 pub mod session;
 pub mod shell;
+pub mod structured;
 pub mod sys;
 pub mod teams;
 pub mod tickets;
@@ -136,7 +138,7 @@ async fn save_loop(manager: Arc<manager::Manager>, layouts: Arc<layout::Layouts>
         tokio::select! {
             e = events.recv() => match e {
                 // 대화 기록이 자란 것은 남길 세션 정보가 아니다
-                Ok(thuminal_protocol::Event::AgentChatChanged { .. } | thuminal_protocol::Event::ChatDraftChanged { .. }) => {}
+                Ok(thuminal_protocol::Event::AgentChatChanged { .. } | thuminal_protocol::Event::AgentChatPatch { .. } | thuminal_protocol::Event::ChatDraftChanged { .. }) => {}
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => dirty = true,
                 Err(_) => return,
             },

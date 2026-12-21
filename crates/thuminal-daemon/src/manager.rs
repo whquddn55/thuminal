@@ -7,14 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use thuminal_engine::EngineFactory;
 use thuminal_protocol::{
-    AgentInfo, AgentSettings, AgentState, ClaudeProfile, CreateSession, ErrorBody, ErrorCode, Event, ScreenFormat, SessionId, SessionInfo, SessionState,
-    SnapshotFormat, TEAM_LEADER_LABEL, TEAM_PANE_LABEL, TerminalColors, valid_profile_alias, valid_profile_name,
+    AgentInfo, AgentSettings, AgentState, ChatControlOp, ClaudeProfile, CreateSession, ErrorBody, ErrorCode, Event, ScreenFormat, SessionId,
+    SessionInfo, SessionState, SnapshotFormat, TEAM_LEADER_LABEL, TEAM_PANE_LABEL, TerminalColors, valid_profile_alias, valid_profile_name,
 };
 use thuminal_pty::{PtySystem, SpawnSpec};
 use tokio::sync::{broadcast, oneshot};
 use tracing::{info, warn};
 
-use crate::session::{self, Cmd, ConnId, Outbox, Restore, SessionHandle, now_ms};
+use crate::session::{self, Cmd, ConnId, Outbox, Restore, SessionHandle, StructuredRestore, now_ms};
 use crate::shell::ShellIntegration;
 
 /// 데몬 환경에서 셸로 물려주지 않을 변수 앞머리.
@@ -88,6 +88,7 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
         tool_failed_at: None,
         usage: None,
         compacting_since: None,
+        permission_mode: None,
     });
     a.kind = r.kind;
     a.profile = r.profile;
@@ -213,6 +214,144 @@ fn resume_input(a: &AgentInfo, profiles: &[ClaudeProfile]) -> Option<Vec<u8>> {
     Some(format!("{program} {sid}\r").into_bytes())
 }
 
+/// 셸 입력 한 줄을 낱말로 나눈다. 셸 문법(파이프 · 리다이렉트 · 치환 …)이 있으면 None (사용자가 원하는 것은 셸이다)
+fn claude_shell_words(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.contains(['\n', '|', ';', '&', '<', '>', '`', '$', '(', ')', '{', '}', '*', '?', '#']) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut word = false;
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(x) => cur.push(x),
+                        None => return None,
+                    }
+                }
+            }
+            '"' => {
+                word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(x) => cur.push(x),
+                            None => return None,
+                        },
+                        Some(x) => cur.push(x),
+                        None => return None,
+                    }
+                }
+            }
+            '\\' => {
+                word = true;
+                match chars.next() {
+                    Some(x) => cur.push(x),
+                    None => return None,
+                }
+            }
+            c if c.is_whitespace() => {
+                if word {
+                    out.push(std::mem::take(&mut cur));
+                    word = false;
+                }
+            }
+            other => {
+                word = true;
+                cur.push(other);
+            }
+        }
+    }
+    if word {
+        out.push(cur);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// claude 명령 인자에서 구조화 세션이 직접 다루는 것(`--resume` · `--fork-session` · `--session-id` · `--effort`)을 뺀 나머지
+#[derive(Debug, Default, Clone)]
+struct ExtraClaudeArgs {
+    resume: Option<String>,
+    resume_at: Option<String>,
+    fork: bool,
+    session_id: Option<String>,
+    rest: Vec<String>,
+    effort: Option<String>,
+}
+
+fn parse_claude_args(args: &[String]) -> ExtraClaudeArgs {
+    let mut out = ExtraClaudeArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let take = |i: &mut usize| -> Option<String> {
+            *i += 1;
+            args.get(*i).cloned()
+        };
+        if a == "--resume" || a == "-r" {
+            if let Some(v) = take(&mut i) {
+                out.resume = Some(v);
+            }
+        } else if let Some(v) = a.strip_prefix("--resume=") {
+            out.resume = Some(v.to_string());
+        } else if a == "--resume-session-at" {
+            if let Some(v) = take(&mut i) {
+                out.resume_at = Some(v);
+            }
+        } else if let Some(v) = a.strip_prefix("--resume-session-at=") {
+            out.resume_at = Some(v.to_string());
+        } else if a == "--fork-session" {
+            out.fork = true;
+        } else if a == "--session-id" {
+            if let Some(v) = take(&mut i) {
+                out.session_id = Some(v);
+            }
+        } else if let Some(v) = a.strip_prefix("--session-id=") {
+            out.session_id = Some(v.to_string());
+        } else if a == "--effort" {
+            if let Some(v) = take(&mut i) {
+                out.effort = Some(v.clone());
+                out.rest.push(a.clone());
+                out.rest.push(v);
+            }
+        } else if let Some(v) = a.strip_prefix("--effort=") {
+            out.effort = Some(v.to_string());
+            out.rest.push(a.clone());
+        } else {
+            out.rest.push(a.clone());
+        }
+        i += 1;
+    }
+    out
+}
+
+fn find_effort_arg(args: &[String]) -> Option<String> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--effort" {
+            if let Some(v) = args.get(i + 1) {
+                return Some(v.clone());
+            }
+        } else if let Some(v) = args[i].strip_prefix("--effort=") {
+            return Some(v.to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
+/// claude 프로세스가 환경 변수로 받은 것과 같은 프로파일 설정에서 사용할 계정
+fn account_of(home: &Path, env: &BTreeMap<String, String>, has_usage_url: bool) -> Option<String> {
+    crate::structured::account_from_files(home, env, has_usage_url)
+}
+
 pub struct Manager {
     sessions: Mutex<BTreeMap<SessionId, SessionHandle>>,
     next_id: AtomicU64,
@@ -235,6 +374,10 @@ pub struct Manager {
     drafts_file: PathBuf,
     /// 저장소마다 하나씩 있는 티켓 보드 (`tickets.sqlite`)
     tickets: crate::tickets::Tickets,
+    /// 데몬 데이터 폴더 (구조화 세션의 사용량 캐시 · 프로파일)
+    home: PathBuf,
+    /// 구조화 세션에 `SendText`(CLI `term send` 같은 키 입력)로 들어온 글을 줄 단위로 모아 보낸다 (세션마다)
+    line_inputs: Mutex<BTreeMap<SessionId, String>>,
 }
 
 fn not_found(id: SessionId) -> ErrorBody {
@@ -268,6 +411,8 @@ impl Manager {
             drafts: Mutex::new(drafts),
             drafts_file,
             tickets: crate::tickets::Tickets::open(&home.join("tickets.sqlite")).expect("tickets.sqlite 를 열지 못했어요"),
+            home: home.to_path_buf(),
+            line_inputs: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -378,10 +523,27 @@ impl Manager {
         self.create_with(req, Restore::default(), None)
     }
 
-    /// 세션을 띄우고, `input` 이 있으면 셸이 첫 출력을 낸 뒤 입력하고 Enter 를 친다 (되살리기 입력과 같은 방식)
+    /// 세션을 띄우고, `input` 이 있으면 셸이 첫 출력을 낸 뒤 입력하고 Enter 를 친다 (되살리기 입력과 같은 방식).
+    /// `input` 이 `claude …` · 프로파일 별칭 명령 한 줄이면 셸 대신 claude 구조화 세션으로 띄운다 (프로토콜 부 버전 24 부터)
     pub fn create_with_input(&self, req: CreateSession, input: Option<String>) -> Result<SessionInfo, ErrorBody> {
+        if req.command.is_empty()
+            && let Some(line) = input.as_deref().map(str::trim).filter(|l| !l.is_empty())
+            && let Some(words) = claude_shell_words(line)
+            && self.shell.claude_command(&words).is_some()
+            && (req.structured == Some(true) || (req.structured != Some(false) && self.shell.settings().claude.structured))
+        {
+            let mut req = req;
+            req.command = words;
+            req.structured = Some(true);
+            return self.create_with(req, Restore::default(), None);
+        }
         let input = input.filter(|i| !i.is_empty()).map(|i| format!("{i}\r").into_bytes());
-        self.create_with(req, Restore { replay: None, input }, None)
+        self.create_with(req, Restore { replay: None, input, structured: None }, None)
+    }
+
+    /// 이 세션이 구조화 claude 세션인지
+    pub(crate) fn is_structured(&self, id: SessionId) -> bool {
+        self.handle(id).ok().is_some_and(|h| h.chat.is_some())
     }
 
     /// 데몬이 띄우는 프로세스(세션 · `exec`)의 환경: 바깥에서 물려받은 `THUMINAL_*` 등은 지우고 ([`SCRUBBED_ENV_PREFIXES`]),
@@ -406,6 +568,17 @@ impl Manager {
 
     fn create_with(&self, req: CreateSession, restore: Restore, restored_from: Option<SessionId>) -> Result<SessionInfo, ErrorBody> {
         let id = SessionId(self.next_id.fetch_add(1, Ordering::Relaxed));
+        let claude_cmd = self.shell.claude_command(&req.command);
+        let forced_restore = restore.structured.is_some();
+        let structured = match req.structured {
+            Some(false) => false,
+            Some(true) => claude_cmd.is_some() || forced_restore,
+            None => forced_restore || (claude_cmd.is_some() && self.shell.settings().claude.structured),
+        };
+        if structured {
+            return self.create_structured(id, req, restore, restored_from);
+        }
+        let mut req = req;
         let (mut env, mut env_remove) = self.child_env();
         env.insert("TERM".into(), "xterm-256color".into());
         env.insert("COLORTERM".into(), "truecolor".into());
@@ -425,7 +598,6 @@ impl Manager {
             }
         }
         // 에이전트 팀원: claude 가 아는 칸 번호를 정해 `TMUX_PANE` 으로 준다 (teams.rs)
-        let mut req = req;
         if req.labels.contains_key(TEAM_LEADER_LABEL) {
             let pane = req.labels.entry(TEAM_PANE_LABEL.into()).or_insert_with(|| format!("%{}", id.0)).clone();
             env.insert("TMUX_PANE".into(), pane);
@@ -462,11 +634,185 @@ impl Manager {
             agent: None,
             restored_from,
             bell_at: 0,
+            structured: false,
         };
         let colors = self.colors.lock().unwrap().clone();
         let handle = session::start(id, info.clone(), spawned, self.engine.clone(), self.events.clone(), restore, colors);
         self.sessions.lock().unwrap().insert(id, handle);
         info!(event = "session_created", session = id.0, pid, cols, rows, command = ?info.command);
+        let _ = self.events.send(Event::SessionCreated { session: info.clone() });
+        Ok(info)
+    }
+
+    /// claude 구조화 세션을 띄운다 (`--print --input-format stream-json --output-format stream-json`).
+    /// 프로파일 · 권한 · 팀 · 플러그인 · 상태 줄 설정은 `ShellIntegration::claude_spawn` 이 실행기 스크립트와 같은 계산으로 넘긴다
+    fn create_structured(&self, id: SessionId, req: CreateSession, restore: Restore, restored_from: Option<SessionId>) -> Result<SessionInfo, ErrorBody> {
+        let mut req = req;
+        let restore_info = restore.structured.clone().unwrap_or_default();
+        // 명령 첫 낱말에서 프로파일 별칭 · 기본 claude 를 알아낸다
+        let (profile_from_cmd, args_from_cmd) = match self.shell.claude_command(&req.command) {
+            Some(Some(name)) => (Some(name), req.command[1..].to_vec()),
+            Some(None) => (None, req.command[1..].to_vec()),
+            None => (None, req.command.clone()),
+        };
+        let env_profile = req.env.get("THUMINAL_AGENT_PROFILE").cloned().filter(|n| valid_profile_name(n));
+        let profile_name_raw = profile_from_cmd
+            .or_else(|| restore_info.profile.clone())
+            .or(env_profile)
+            .filter(|n| valid_profile_name(n));
+        let profile = profile_name_raw.as_deref().and_then(|n| self.shell.profile(n));
+        let profile_name = profile.as_ref().map(|p| p.name.clone());
+        let extra = parse_claude_args(&args_from_cmd);
+        let resume = restore_info.resume.clone().or(extra.resume.clone()).filter(|s| !s.is_empty());
+        let resume_at = restore_info.resume_at.clone().or(extra.resume_at.clone()).filter(|s| !s.is_empty());
+        let fork = restore_info.fork || extra.fork;
+        let (mut env, mut env_remove) = self.child_env();
+        if !env.contains_key("PATH")
+            && let Ok(path) = std::env::var("PATH")
+        {
+            env.insert("PATH".into(), path);
+        }
+        env.insert("TERM".into(), "xterm-256color".into());
+        env.insert("COLORTERM".into(), "truecolor".into());
+        env.insert("TERM_PROGRAM".into(), "thuminal".into());
+        env.insert("FORCE_HYPERLINK".into(), "1".into());
+        env.insert("THUMINAL_SESSION_ID".into(), id.to_string());
+        env.extend(req.env.clone());
+        // 에이전트 팀원: claude 로 보이는 가짜 tmux 칸 번호
+        if req.labels.contains_key(TEAM_LEADER_LABEL) {
+            let pane = req.labels.entry(TEAM_PANE_LABEL.into()).or_insert_with(|| format!("%{}", id.0)).clone();
+            env.insert("TMUX_PANE".into(), pane);
+        }
+        let plan = self.shell.claude_spawn(profile.as_ref(), &env);
+        env.extend(plan.env);
+        env_remove.extend(plan.remove);
+        // 프로파일 토큰을 쓰면 API 키는 물려주지 않는다
+        if env.contains_key("ANTHROPIC_AUTH_TOKEN") {
+            env.remove("ANTHROPIC_API_KEY");
+            if !env_remove.iter().any(|k| k == "ANTHROPIC_API_KEY") {
+                env_remove.push("ANTHROPIC_API_KEY".into());
+            }
+        }
+        env_remove.sort();
+        env_remove.dedup();
+        let common_args = plan.args.clone();
+        let mut args = common_args.clone();
+        if let Some(sid) = resume.as_deref() {
+            args.push("--resume".into());
+            args.push(sid.to_string());
+            if let Some(at) = resume_at.as_deref() {
+                args.push("--resume-session-at".into());
+                args.push(at.to_string());
+            }
+            if fork {
+                args.push("--fork-session".into());
+            }
+        } else if let Some(sid) = extra.session_id.as_deref().filter(|s| !s.is_empty()) {
+            args.push("--session-id".into());
+            args.push(sid.to_string());
+        }
+        args.extend(extra.rest.clone());
+        let cwd_path = req
+            .cwd
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .map(PathBuf::from)
+            .or_else(thuminal_protocol::paths::user_home)
+            .or_else(|| std::env::current_dir().ok());
+        let cwd = cwd_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let process = crate::claude_stream::spawn_claude(&args, &env, &env_remove, cwd_path.as_deref())
+            .map_err(|e| ErrorBody { code: ErrorCode::SpawnFailed, message: format!("claude 를 띄우지 못했어요: {e}") })?;
+        let pid = process.pid();
+        let now = now_ms();
+        let usage_url = profile.as_ref().and_then(|p| self.shell.profile_usage_url_for(p));
+        let profile_models = profile.as_ref().map(|p| p.models.clone()).unwrap_or_default();
+        let initial_effort = extra.effort.clone().or_else(|| find_effort_arg(&common_args));
+        let account = account_of(&self.home, &env, usage_url.is_some());
+        let state = Arc::new(Mutex::new(crate::structured::ChatState::new()));
+        {
+            let mut st = state.lock().unwrap();
+            st.configure(account.clone(), profile_models.clone(), initial_effort.clone());
+            if let Some(seed) = restore_info.seed_transcript.as_deref().filter(|p| Path::new(p).is_file()) {
+                st.seed_from_transcript(seed);
+            }
+            if let Some(sid) = resume.as_deref() {
+                st.session_id = Some(sid.to_string());
+            }
+        }
+        let title = req
+            .command
+            .first()
+            .map(|c| c.rsplit(['/', '\\']).next().unwrap_or(c).to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "claude".into());
+        let info = SessionInfo {
+            id,
+            title,
+            cwd: cwd.clone(),
+            command: req.command.clone(),
+            cols: req.cols.max(2),
+            rows: req.rows.max(2),
+            pid,
+            state: SessionState::Running,
+            created_at: now,
+            last_output_at: now,
+            attached: 0,
+            labels: req.labels.clone(),
+            agent: Some(AgentInfo {
+                kind: "claude".into(),
+                profile: profile_name.clone(),
+                session_id: resume.clone(),
+                transcript: restore_info.seed_transcript.clone(),
+                state: AgentState::Idle,
+                updated_at: now,
+                prompt: None,
+                last_assistant_message: None,
+                tool_name: None,
+                model: None,
+                turn_ended_at: None,
+                cwd: Some(cwd),
+                interrupted: false,
+                image_count: 0,
+                draft_images: 0,
+                background_tasks: 0,
+                tool_count: 0,
+                tool_failed_at: None,
+                usage: None,
+                compacting_since: None,
+                permission_mode: None,
+            }),
+            restored_from,
+            bell_at: 0,
+            structured: true,
+        };
+        let config = crate::structured::StructuredConfig {
+            common_args,
+            env,
+            env_remove,
+            cwd: cwd_path,
+            profile: profile_name,
+            usage_url,
+            home: self.home.clone(),
+            cli: std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(format!("thuminal{}", std::env::consts::EXE_SUFFIX)))).filter(|p| p.is_file()),
+            plugin_dir: self.shell.plugin_dir(),
+            profile_models,
+            initial_effort,
+            account,
+        };
+        let colors = self.colors.lock().unwrap().clone();
+        let handle = crate::structured::start(
+            id,
+            info.clone(),
+            process,
+            self.engine.clone(),
+            self.events.clone(),
+            Restore { replay: restore.replay, input: None, structured: None },
+            colors,
+            state,
+            config,
+        );
+        self.sessions.lock().unwrap().insert(id, handle);
+        info!(event = "session_created", session = id.0, pid, cols = info.cols, rows = info.rows, command = ?info.command, structured = true, profile = ?info.agent.as_ref().and_then(|a| a.profile.clone()));
         let _ = self.events.send(Event::SessionCreated { session: info.clone() });
         Ok(info)
     }
@@ -498,6 +844,14 @@ impl Manager {
     }
 
     pub fn input(&self, id: SessionId, data: Vec<u8>) -> Result<(), ErrorBody> {
+        if self.is_structured(id) {
+            // 원본(터미널) 보기는 읽기용 로그다. Esc · ⌃C 만 중단으로 받는다
+            if data.iter().any(|b| *b == 0x1b || *b == 0x03) {
+                let (reply, _rx) = oneshot::channel();
+                let _ = self.send(id, Cmd::StructuredControl { op: ChatControlOp::Interrupt { cancel_queued: false }, reply });
+            }
+            return Ok(());
+        }
         // 앱이 붙여넣은 그림 경로면 적어 두었다가 입력창의 `[Image #N]` 과 짝짓는다 (보내기 전 그림, images.rs)
         if memchr::memmem::find(&data, b"thuminal-paste").is_some() {
             let paths = crate::images::pasted_paths(&data);
@@ -506,6 +860,93 @@ impl Manager {
             }
         }
         self.send(id, Cmd::Input(data))
+    }
+
+    /// 구조화 세션에 사용자 글을 보낸다 (`chat_send` 요청)
+    pub async fn chat_send(
+        &self,
+        id: SessionId,
+        text: String,
+        images: Vec<String>,
+        uuid: Option<String>,
+        priority: Option<String>,
+    ) -> Result<(), ErrorBody> {
+        let h = self.handle(id)?;
+        if h.chat.is_none() {
+            return Err(ErrorBody { code: ErrorCode::InvalidRequest, message: "구조화 claude 세션이 아니에요".into() });
+        }
+        let (reply, rx) = oneshot::channel();
+        h.cmd
+            .send(Cmd::StructuredSend { text, images, uuid, priority, reply })
+            .map_err(|_| internal("세션 스레드가 끝났어요"))?;
+        rx.await.map_err(internal)?.map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message })
+    }
+
+    /// 구조화 세션이 답을 기다리는 제어 요청에 답한다 (`chat_answer` 요청)
+    pub async fn chat_answer(
+        &self,
+        id: SessionId,
+        request_id: String,
+        behavior: String,
+        updated_input: Option<serde_json::Value>,
+        message: Option<String>,
+    ) -> Result<(), ErrorBody> {
+        let h = self.handle(id)?;
+        if h.chat.is_none() {
+            return Err(ErrorBody { code: ErrorCode::InvalidRequest, message: "구조화 claude 세션이 아니에요".into() });
+        }
+        let (reply, rx) = oneshot::channel();
+        h.cmd
+            .send(Cmd::StructuredAnswer { request_id, behavior, updated_input, message, reply })
+            .map_err(|_| internal("세션 스레드가 끝났어요"))?;
+        rx.await.map_err(internal)?.map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message })
+    }
+
+    /// 구조화 세션에 claude 제어 요청을 보낸다 (`chat_control` 요청). claude 의 응답 `response` 를 돌려준다
+    pub async fn chat_control(&self, id: SessionId, op: ChatControlOp) -> Result<serde_json::Value, ErrorBody> {
+        let h = self.handle(id)?;
+        if h.chat.is_none() {
+            return Err(ErrorBody { code: ErrorCode::InvalidRequest, message: "구조화 claude 세션이 아니에요".into() });
+        }
+        let (reply, rx) = oneshot::channel();
+        h.cmd.send(Cmd::StructuredControl { op, reply }).map_err(|_| internal("세션 스레드가 끝났어요"))?;
+        // CLI 가 답하지 않는 제어 요청을 무한히 기다리지 않는다 (Orca 와 같은 30초)
+        match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
+            Ok(res) => res.map_err(internal)?.map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message }),
+            Err(_) => Err(internal("claude 가 제어 요청에 답하지 않아요")),
+        }
+    }
+
+    /// `SendText` 요청: 보통 세션은 터미널에 글을 넣는다. 구조화 세션은 키 입력처럼 들어온 글을 줄 단위로 모아
+    /// Enter(`\r` · `\n`)에서 한 메시지로 보낸다 (CLI `term send` 가 글과 Enter 를 따로 보내기 때문이다)
+    pub async fn send_text(&self, id: SessionId, text: String) -> Result<(), ErrorBody> {
+        if self.is_structured(id) {
+            if text.contains('\x03') || text.contains('\x1b') {
+                if text.contains('\x03') || text.trim() == "\x1b" {
+                    let _ = self.chat_control(id, ChatControlOp::Interrupt { cancel_queued: false }).await;
+                }
+                return Ok(());
+            }
+            let lines: Vec<String> = {
+                let mut all = self.line_inputs.lock().unwrap();
+                let buf = all.entry(id).or_default();
+                buf.push_str(&text);
+                let mut out = Vec::new();
+                while let Some(pos) = buf.find(['\r', '\n']) {
+                    let line = buf[..pos].to_string();
+                    buf.drain(..=pos);
+                    out.push(line);
+                }
+                out
+            };
+            for line in lines {
+                if !line.trim().is_empty() {
+                    self.chat_send(id, line, Vec::new(), None, None).await?;
+                }
+            }
+            return Ok(());
+        }
+        self.input(id, text.into_bytes())
     }
 
     pub async fn resize(&self, id: SessionId, cols: u16, rows: u16) -> Result<SessionInfo, ErrorBody> {
@@ -596,6 +1037,9 @@ impl Manager {
             .list()
             .into_iter()
             .filter_map(|i| {
+                if i.structured {
+                    return None;
+                }
                 let a = i.agent.filter(|a| a.kind == "claude" || a.kind == AGY)?;
                 let busy = matches!(a.state, AgentState::Working | AgentState::NeedsAttention);
                 busy.then_some((i.id, a.transcript?, a.updated_at, a.kind == AGY))
@@ -684,6 +1128,9 @@ impl Manager {
             .list()
             .into_iter()
             .filter_map(|i| {
+                if i.structured {
+                    return None;
+                }
                 let t = i.agent?.transcript?;
                 let len = std::fs::metadata(&t).map_or(0, |m| m.len());
                 Some((i.id, (t, len)))
@@ -746,6 +1193,32 @@ impl Manager {
         subagent: Option<&str>,
     ) -> Result<thuminal_protocol::AgentChat, ErrorBody> {
         let empty = || Ok(thuminal_protocol::AgentChat { reset: true, ..Default::default() });
+        let handle = self.handle(id)?;
+        if let Some(chat) = handle.chat.clone() {
+            let agent = handle.info.lock().unwrap().agent.clone();
+            let path = agent.as_ref().and_then(|a| a.transcript.clone());
+            let known = transcript.map(|t| (t, offset, stamp.unwrap_or("")));
+            if let Some(tool) = subagent {
+                // 서브에이전트 기록은 claude 가 정한 jsonl 에 있다 (기존 기록 읽기 경로)
+                let Some(path) = path else { return Ok(thuminal_protocol::AgentChat { reset: true, structured: true, seq: chat.lock().unwrap().seq, ..Default::default() }) };
+                return match crate::chat::subagent_path(&path, tool) {
+                    Some(sub) => crate::chat::read_subagent(&sub, known, tail).map_err(internal),
+                    None => Ok(thuminal_protocol::AgentChat { reset: true, structured: true, seq: chat.lock().unwrap().seq, ..Default::default() }),
+                };
+            }
+            let mut st = chat.lock().unwrap();
+            if !st.seeded
+                && let Some(path) = path.as_deref().filter(|p| Path::new(p).is_file())
+            {
+                if st.items.is_empty() {
+                    st.seed_from_transcript(path);
+                } else {
+                    // 실시간으로 받은 조각이 이미 있다. 뒤늦게 기록을 다시 읽어 덮어쓰지 않는다
+                    st.seeded = true;
+                }
+            }
+            return Ok(st.snapshot(id, known, tail));
+        }
         let agent = self.info(id)?.agent;
         let Some(path) = agent.as_ref().and_then(|a| a.transcript.clone()) else { return empty() };
         let known = transcript.map(|t| (t, offset, stamp.unwrap_or("")));
@@ -766,6 +1239,14 @@ impl Manager {
     /// 세션 에이전트의 폴더에서 claude 가 `/` 목록에 올리는 스킬 · 사용자 명령 (블로킹 스레드에서 부른다. 처음에는 몇 초 걸린다)
     pub fn claude_commands(&self, id: SessionId) -> Result<Vec<thuminal_protocol::ClaudeCommand>, ErrorBody> {
         let info = self.info(id)?;
+        if let Ok(h) = self.handle(id)
+            && let Some(chat) = h.chat.clone()
+        {
+            let list = chat.lock().unwrap().commands.clone();
+            if !list.is_empty() {
+                return Ok(list);
+            }
+        }
         if info.agent.as_ref().is_some_and(|a| a.kind == AGY) {
             return Ok(Vec::new());
         }
@@ -808,6 +1289,7 @@ impl Manager {
 
     pub fn remove(&self, id: SessionId) -> Result<(), ErrorBody> {
         let h = self.sessions.lock().unwrap().remove(&id).ok_or_else(|| not_found(id))?;
+        self.line_inputs.lock().unwrap().remove(&id);
         {
             let mut drafts = self.drafts.lock().unwrap();
             if drafts.remove(&id).is_some() {
@@ -839,6 +1321,44 @@ impl Manager {
             if old.labels.contains_key(TEAM_LEADER_LABEL) {
                 continue;
             }
+            if old.structured {
+                // 구조화 claude 세션은 셸 없이 `claude --resume <id>` 로 바로 되살린다
+                let agent = old.agent.clone();
+                let profile = agent.as_ref().and_then(|a| a.profile.clone()).filter(|n| valid_profile_name(n));
+                let resume = agent.as_ref().and_then(|a| a.session_id.clone()).filter(|s| !s.is_empty());
+                let seed = agent.as_ref().and_then(|a| a.transcript.clone());
+                let cwd = agent
+                    .as_ref()
+                    .and_then(|a| a.cwd.clone())
+                    .filter(|c| Path::new(c).is_dir())
+                    .unwrap_or_else(|| old.cwd.clone());
+                let command = if self.shell.claude_command(&old.command).is_some() { old.command.clone() } else { vec!["claude".to_string()] };
+                let req = CreateSession {
+                    command,
+                    cwd: Some(cwd),
+                    env: BTreeMap::new(),
+                    cols: old.cols,
+                    rows: old.rows,
+                    labels: old.labels.clone(),
+                    structured: Some(true),
+                };
+                let resumes = resume.is_some();
+                let restore = Restore {
+                    replay,
+                    input: None,
+                    structured: Some(StructuredRestore { profile, resume, resume_at: None, fork: false, seed_transcript: seed }),
+                };
+                match self.create_with(req, restore, Some(old.id)) {
+                    Ok(new) => {
+                        info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes, structured = true);
+                        if let Some(d) = old_drafts.get(&old.id) {
+                            moved.insert(new.id, d.clone());
+                        }
+                    }
+                    Err(e) => tracing::warn!(event = "session_restore_failed", from = old.id.0, error = %e.message),
+                }
+                continue;
+            }
             let input = old.agent.as_ref().and_then(|a| resume_input(a, &profiles));
             // claude 는 자기 폴더에서 이어 붙여야 기록을 찾는다. 셸이 알린 폴더는 `cd x && claude` 로 띄우면 옛 폴더다
             let cwd = old
@@ -855,9 +1375,10 @@ impl Manager {
                 cols: old.cols,
                 rows: old.rows,
                 labels: old.labels.clone(),
+                structured: None,
             };
             let resumes = input.is_some();
-            match self.create_with(req, Restore { replay, input }, Some(old.id)) {
+            match self.create_with(req, Restore { replay, input, structured: None }, Some(old.id)) {
                 Ok(new) => {
                     info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes);
                     if let Some(d) = old_drafts.get(&old.id) {
@@ -970,6 +1491,23 @@ mod tests {
         assert_eq!(resume_input(&with(AGY, "c1", "/no/such/file"), &[]), None);
         assert_eq!(resume_input(&with(AGY, "c1; rm", &f), &[]), None);
         assert_eq!(resume_input(&with("codex", "c1", &f), &[]), None);
+    }
+
+    #[test]
+    fn parses_claude_shell_lines_and_structured_args() {
+        let words = claude_shell_words("claude --resume s-1 --effort 'low' \"/tmp/a b\"").unwrap();
+        assert_eq!(words, vec!["claude", "--resume", "s-1", "--effort", "low", "/tmp/a b"]);
+        // 셸 문법이 있으면 셸에 맡긴다
+        assert!(claude_shell_words("echo hi; claude").is_none());
+        assert!(claude_shell_words("claude | cat").is_none());
+        let extra = parse_claude_args(&words[1..]);
+        assert_eq!(extra.resume.as_deref(), Some("s-1"));
+        assert_eq!(extra.effort.as_deref(), Some("low"));
+        assert_eq!(extra.rest, vec!["--effort".to_string(), "low".to_string(), "/tmp/a b".to_string()]);
+        let fork = parse_claude_args(&["--fork-session".into(), "--session-id".into(), "sid".into(), "x".into()]);
+        assert!(fork.fork);
+        assert_eq!(fork.session_id.as_deref(), Some("sid"));
+        assert_eq!(fork.rest, vec!["x".to_string()]);
     }
 
     #[test]

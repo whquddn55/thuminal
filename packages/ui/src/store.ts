@@ -50,7 +50,7 @@ import { activeTab, focusedPane, paneOfSession, panesOf, sameDoc, sessionsOf } f
 import type { Services } from "./services";
 import type { LinkTarget } from "./links";
 import { logNotice, markNoticesRead } from "./notice-log";
-import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatReconnected, chatRemoved, chatSupported, chatViewStore, setAgentView } from "./chat/chat-state";
+import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatPatched, chatReconnected, chatRemoved, chatSupported, chatViewStore, setAgentView } from "./chat/chat-state";
 import { ticketsChanged } from "./tickets/board";
 import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySettings, saveNotifySettings, teammatePending } from "./notifications";
 import { tabTitle } from "./tab-title";
@@ -879,6 +879,9 @@ export class AppModel {
         return;
       case "agent_chat_changed":
         chatChanged(this.hostKey, e.session);
+        return;
+      case "agent_chat_patch":
+        chatPatched(this.hostKey, e.session, e.seq, e.ops);
         return;
       case "layout_changed":
         this.markVisibleSeen();

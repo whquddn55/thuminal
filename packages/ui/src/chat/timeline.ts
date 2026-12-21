@@ -152,15 +152,35 @@ export interface Question {
   options: { label: string; description: string }[];
 }
 
-/** 묻는 도구(AskUserQuestion)의 질문 목록. 다른 도구면 null */
-export function questionsOf(t: ToolCall): Question[] | null {
-  if (t.name !== "AskUserQuestion" || !Array.isArray(t.input.questions)) return null;
-  const qs = t.input.questions.map((q) => {
+/** 묻는 도구 입력(AskUserQuestion 의 `input`)에서 질문 목록을 읽는다. 모양이 맞지 않으면 null */
+export function questionsOfInput(input: unknown): Question[] | null {
+  const i = obj(input);
+  if (!Array.isArray(i.questions)) return null;
+  const qs = i.questions.map((q) => {
     const o = obj(q);
     const options = Array.isArray(o.options) ? o.options.map((x) => ({ label: str(obj(x).label), description: str(obj(x).description) })) : [];
     return { question: str(o.question), header: str(o.header), multi: o.multiSelect === true, options };
   });
   return qs.length && qs.every((q) => q.options.length > 0 && q.options.length <= 8) ? qs : null;
+}
+
+/** 묻는 도구(AskUserQuestion)의 질문 목록. 다른 도구면 null */
+export function questionsOf(t: ToolCall): Question[] | null {
+  if (t.name !== "AskUserQuestion") return null;
+  return questionsOfInput(t.input);
+}
+
+/** 화면에서 고른 답(Answer[])을 claude `control_request` 의 `updatedInput.answers`(질문 글 → 고른 이름 글)로 바꾼다 */
+export function answersInput(qs: Question[], answers: Answer[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  qs.forEach((q, i) => {
+    const a = answers[i] ?? { picks: [], other: "" };
+    const picked = [...a.picks.map((n) => q.options[n]?.label ?? "").filter(Boolean)];
+    const other = a.other.trim();
+    if (other) picked.push(other);
+    if (picked.length) out[q.question] = picked.join(", ");
+  });
+  return out;
 }
 
 export interface Answer {

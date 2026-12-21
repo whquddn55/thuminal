@@ -27,6 +27,8 @@ export interface SessionInfo {
   restored_from: SessionId | null;
   /** 마지막 BEL 때 (ms, 없으면 0). 세션마다 1초에 한 번까지만 바뀐다 */
   bell_at: number;
+  /** claude 를 터미널 TUI 대신 `--print --output-format stream-json` 구조화 채팅으로 띄운 세션 (부 버전 24. 옛 데몬은 보내지 않는다) */
+  structured?: boolean;
 }
 
 export type AgentState = "idle" | "working" | "needs_attention" | "failed";
@@ -67,6 +69,8 @@ export interface AgentInfo {
   usage?: AgentUsage | null;
   /** 대화를 요약(compact)하는 중이면 시작한 때 (ms). claude 는 요약이 끝날 때까지 기록에 아무것도 쓰지 않는다 */
   compacting_since?: number | null;
+  /** 지금 권한 모드 (default · acceptEdits · plan · auto · bypassPermissions). 구조화 세션이 받는다 (부 버전 24) */
+  permission_mode?: string | null;
 }
 
 /** claude 가 상태 줄 명령에 넘겨 주는 값에서 뽑은 것. 모르는 값은 null */
@@ -121,6 +125,8 @@ export interface CreateSession {
   cols: number;
   rows: number;
   labels?: Record<string, string>;
+  /** claude 를 구조화 채팅(stream-json)으로 띄울지 (부 버전 24). 없으면 `agent-settings.json` 설정을 따르고 false 면 TUI */
+  structured?: boolean | null;
 }
 
 export interface RepoInfo {
@@ -288,6 +294,9 @@ export const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR = 19;
 /** 이 부 버전부터 데몬이 프로파일 공급자 사용량 조회 주소(`ClaudeProfile.usage_url`)를 실행기에 넘긴다 */
 export const CLAUDE_PROFILE_USAGE_PROTOCOL_MINOR = 21;
 
+/** 데몬 프로토콜 부 판이 이 값 이상이어야 claude 구조화 채팅(`chat_send` · `chat_answer` · `chat_control` · `agent_chat_patch`)이 된다 */
+export const STRUCTURED_CHAT_PROTOCOL_MINOR = 24;
+
 /** `exec` 결과 (Rust `ExecResult`). 출력은 하나마다 4MB 까지 */
 export interface ExecResult {
   /** 신호로 끝났거나 시간이 넘어 멈췄으면 null */
@@ -442,7 +451,52 @@ export interface AgentChat {
   stamp?: string;
   /** 읽은 줄에서 알아낸 모델 · 생각 강도 · 컨텍스트 (옛 빌드는 보내지 않는다) */
   status?: ChatStatus;
+  /** 구조화 세션 대화 패치 번호 (부 버전 24). `agent_chat_patch` 이벤트의 seq 와 맞춘다. 옛 데몬은 0 */
+  seq?: number;
+  /** 구조화 세션 대화인지 (items 가 데몬 메모리에서 온 실시간 조각이다). 옛 데몬은 false */
+  structured?: boolean;
+  /** 아직 답을 기다리는 claude 제어 요청 (권한 · 질문 · 다이얼로그). 구조화 세션만 */
+  pending?: PendingRequest[];
 }
+
+/** 구조화 세션이 답을 기다리는 claude 제어 요청 하나 (`can_use_tool` · `request_user_dialog`) */
+export interface PendingRequest {
+  /** claude control_request.request_id. 답할 때 chatAnswer 에 준다 */
+  id: string;
+  /** can_use_tool · request_user_dialog … */
+  kind: string;
+  tool_name?: string | null;
+  tool_use_id?: string | null;
+  input: unknown;
+  description?: string | null;
+  /** 사용자가 직접 답해야 하는 도구(AskUserQuestion · ExitPlanMode) */
+  requires_user_interaction?: boolean;
+}
+
+/** 구조화 세션 대화의 한 조각이 바뀌었다 (`agent_chat_patch` 이벤트) */
+export type ChatPatch =
+  | { op: "upsert"; item: ChatItem }
+  /** 값이 있는 칸만 덮는다 */
+  | { op: "status"; status: ChatStatus }
+  /** 답을 기다리는 제어 요청 목록 전체 */
+  | { op: "pending"; requests: PendingRequest[] }
+  /** 대화를 새로 시작했다 (`/clear` · 되감기 · 새 대화 이어 가기). 가진 조각을 버린다 */
+  | { op: "reset" };
+
+/** 구조화 세션에 보내는 제어 요청 (`chat_control`, 부 버전 24) */
+export type ChatControlOp =
+  | { op: "set_model"; model: string }
+  | { op: "set_permission_mode"; mode: string }
+  | { op: "set_effort"; effort: string }
+  | { op: "interrupt"; cancel_queued?: boolean }
+  | { op: "cancel_message"; message_uuid: string }
+  | { op: "context_usage" }
+  | { op: "rewind_files"; user_message_id: string; dry_run?: boolean }
+  | { op: "rewind"; user_message_id?: string | null }
+  | { op: "fork"; at?: string | null }
+  | { op: "resume"; session_id: string }
+  | { op: "stop_task"; task_id: string }
+  | { op: "raw"; subtype: string; params?: unknown };
 
 
 /** 세션 꼬리표 중 워크트리 경로를 담는 키 (데몬이 시작 폴더로 채운다) */
@@ -541,6 +595,8 @@ export type DaemonEvent =
   | { type: "session_notification"; session: SessionId; title: string; body: string }
   /** 세션 에이전트의 대화 기록이 자랐거나 바뀌었다. 대화 보기가 `agent_chat` 으로 이어 읽는다 */
   | { type: "agent_chat_changed"; session: SessionId }
+  /** 구조화 세션 대화의 조각이 바뀌었다 (부 버전 24). seq 가 앞 이벤트 +1 이면 ops 를 이어 붙이고, 아니면 agent_chat 을 다시 읽는다 */
+  | { type: "agent_chat_patch"; session: SessionId; seq: number; ops: ChatPatch[] }
   /** 세션의 쓰다 만 글이 바뀌었다 */
   | { type: "chat_draft_changed"; session: SessionId; draft: ChatDraftWire }
   /** 저장소의 티켓이 바뀌었다 */
@@ -711,6 +767,8 @@ export interface AgentSettings {
     teams: boolean;
     /** thuminal claude 플러그인에서 끈 스킬 이름들 (옛 데몬은 보내지 않는다) */
     disabled_skills?: string[];
+    /** claude 새 세션을 구조화 채팅(stream-json)으로 띄운다 (기본 켬, 부 버전 24). 끄면 터미널 TUI 로 돈다 */
+    structured?: boolean;
   };
   /** 별칭 명령(예: `qlaude`)으로 고르는 claude 프로파일들 (데몬 부 판 `CLAUDE_PROFILES_PROTOCOL_MINOR` 부터) */
   profiles?: ClaudeProfile[];

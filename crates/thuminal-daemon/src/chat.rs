@@ -131,6 +131,13 @@ pub(crate) fn notice(id: &str, at: u64, kind: &str, text: impl Into<String>) -> 
     ChatItem::Notice { id: id.to_string(), at, kind: kind.into(), text: text.into() }
 }
 
+/// 사용자 글 하나를 조각으로 (구조화 세션의 되돌려 받은 사용자 줄에도 쓴다)
+pub(crate) fn user_items(id: &str, at: u64, text: &str, images: Vec<String>, parent: Option<&str>) -> Vec<ChatItem> {
+    let mut out = Vec::new();
+    user_text(id, at, text, images, parent, &mut out);
+    out
+}
+
 /// 사용자 글 하나를 조각으로. 슬래시 명령 · 명령 출력 · 멈춤 표시는 알림으로, 그 밖은 사용자 글로 낸다
 fn user_text(id: &str, at: u64, text: &str, images: Vec<String>, parent: Option<&str>, out: &mut Vec<ChatItem>) {
     if let Some(name) = tag(text, "command-name") {
@@ -228,7 +235,7 @@ fn token_count(s: &str) -> Option<u64> {
 }
 
 /// 슬래시 명령 출력에서 상태를 읽는다: `/model` · `/effort` 가 알린 값, `/context` 의 `30.7k/1m tokens`
-fn status_from_output(text: &str, st: &mut ChatStatus) {
+pub(crate) fn status_from_output(text: &str, st: &mut ChatStatus) {
     let quoted = |after: &str| text.split(after).nth(1).and_then(|r| r.split('`').nth(1)).map(str::to_string);
     if let Some(m) = quoted("Set model to").or_else(|| quoted("Kept model as")) {
         st.model = Some(m);
@@ -554,7 +561,7 @@ pub(crate) fn read_lines(
         more = true;
     }
     let stamp = stamp_at(path, pos).unwrap_or_default();
-    Ok(AgentChat { transcript: path.to_string(), offset: pos, reset, more, items, status, stamp })
+    Ok(AgentChat { transcript: path.to_string(), offset: pos, reset, more, items, status, stamp, ..Default::default() })
 }
 
 /// 지난 대화 목록에 올리는 수

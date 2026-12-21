@@ -14,7 +14,7 @@ import { ArrowDownIcon, ArrowUpIcon, CaretRightIcon, CheckIcon, CopyIcon, FileIc
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
-import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, PASTE_FILE_PROTOCOL_MINOR, type SessionId, type WorkspaceId } from "@thuminal/term-core";
+import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, PASTE_FILE_PROTOCOL_MINOR, type PendingRequest, type SessionId, type WorkspaceId } from "@thuminal/term-core";
 
 import { appBridge } from "../app-bridge";
 import { Button } from "../components/ui/button";
@@ -30,7 +30,7 @@ import { type ChatDraft, chatFeed, type ChatFeed, chatViewStore, draftKey, useDr
 import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, profileModelChoices, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashContext, tokenLabel, unknownCommand } from "./slash";
 import { applySessionPick } from "./model-picker";
 import { ansiPieces, parseTuiMenu, rewindKeys, type TuiMenu } from "./tui-menu";
-import { type Answer, answerKeys, buildTimeline, dropAbandoned, duration, type Question, questionsOf, type Row, rowsTokens, type ToolCall, toolSummary, tuiInputBox } from "./timeline";
+import { type Answer, answerKeys, answersInput, buildTimeline, dropAbandoned, duration, type Question, questionsOf, questionsOfInput, type Row, rowsTokens, type ToolCall, toolSummary, tuiInputBox } from "./timeline";
 
 const Markdown = lazy(() => import("../markdown"));
 
@@ -127,8 +127,16 @@ function showLinkHover(range: Range | null) {
   else reg.delete("thm-link");
 }
 
-/** 세션에 키 · 글을 보내는 것들 */
-function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
+/** 메시지 uuid (구조화 세션에서 대기 · 취소를 짝짓는다) */
+function newUuid(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  const h = () => Math.random().toString(16).slice(2, 10).padEnd(8, "0");
+  return `${h()}-${h().slice(0, 4)}-4${h().slice(0, 3)}-8${h().slice(0, 3)}-${h()}${h().slice(0, 4)}`;
+}
+
+/** 세션에 키 · 글을 보내는 것들. 구조화 세션은 TUI 키 대신 claude 제어 요청 · chat_send 로 보낸다 */
+function useSender(host: HostApi, session: SessionId, feed: ChatFeed, structured: boolean) {
   return useMemo(() => {
     let reclaims = 0;
     // 마지막으로 보낸 슬래시 명령. 요약(`/compact`) 중에 멈추면 claude 가 이 명령을 자기 입력창에 되돌려 놓는다
@@ -141,13 +149,24 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
         await raw(k);
       }
     };
+    const control = (c: Parameters<HostApi["chatControl"]>[1]) => host.chatControl(session, c);
     return {
       raw,
       keys,
-      /** 입력창에 글을 넣고 Enter. 여러 줄이나 긴 글은 붙여넣기로 감싸 한 번에 넣는다 */
-      prompt: async (text: string, images: ChatDraft["images"] = []) => {
+      /**
+       * 입력창에 글을 넣고 Enter. 여러 줄이나 긴 글은 붙여넣기로 감싸 한 번에 넣는다.
+       * 구조화 세션은 `priority` 로 지금 턴에 끼어들기(`now`, steer) · 줄 세우기(`later`, queue)를 고른다
+       */
+      prompt: async (text: string, images: ChatDraft["images"] = [], priority: "now" | "next" | "later" = "now") => {
         // 슬래시 명령은 기록에 사용자 글로 남지 않는다
         lastCommand = text.startsWith("/") ? text.trim() : null;
+        if (structured) {
+          const uuid = newUuid();
+          if (!text.startsWith("/")) feed.addPending(text, images, uuid);
+          else for (const i of images) URL.revokeObjectURL(i.url);
+          await host.chatSend(session, { text, images: images.map((i) => i.path), uuid, priority });
+          return;
+        }
         if (!text.startsWith("/")) feed.addPending(text, images);
         else for (const i of images) URL.revokeObjectURL(i.url);
         // 그림은 파일 경로를 붙여 넣으면 claude 가 그 자리에 `[Image #N]` 을 넣는다 (터미널에 그림을 붙여 넣을 때와 같다).
@@ -191,12 +210,14 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
         if (/\\$/.test(text)) await raw(" ");
         await raw("\r");
       },
-      interrupt: () => raw("\x1b"),
+      interrupt: () =>
+        structured ? control({ op: "interrupt", cancel_queued: false }).then(() => undefined) : raw("\x1b"),
       /**
        * 되감기에서 대화를 되돌리면 claude 는 그 글을 자기 입력창에 되돌려 놓는다. 그 글이 기록의 사용자 글이면
        * claude 입력창은 비우고(⌃C) 그 글을 돌려준다 (대화 보기 입력창에 넣는다). 그 글부터 뒤는 화면에서 감춘다
        */
       reclaimRewound: async (): Promise<string | null> => {
+        if (structured) return null;
         for (const wait of RESTORE_CHECKS_MS) {
           await new Promise((r) => setTimeout(r, wait));
           const box = tuiInputBox(await host.readScreen(session, false).catch(() => ""));
@@ -216,6 +237,14 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
        * 화면의 입력창 글이 우리가 보낸 글과 같을 때만 한다 (claude 가 흐리게 보이는 제안 글 · 터미널에서 직접 친 글은 건드리지 않는다)
        */
       interruptAndReclaim: async (): Promise<ChatDraft | null> => {
+        if (structured) {
+          // 줄 서 있던 것들은 interrupt 의 cancel_queued 로 취소하고 입력창으로 거두어 돌려준다
+          const pend = [...feed.get().pending];
+          const taken = pend.map((p) => feed.takePending(p.id) ?? p);
+          await control({ op: "interrupt", cancel_queued: true }).catch(() => undefined);
+          if (!taken.length) return null;
+          return { text: taken.map((p) => p.text).filter(Boolean).join("\n"), images: taken.flatMap((p) => p.images) };
+        }
         // 잇달아 멈추면 맨 나중 것만 입력창을 비운다 (⌃C 가 두 번 가면 claude 가 끝난다)
         const mine = ++reclaims;
         await raw("\x1b");
@@ -259,7 +288,33 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed) {
         return null;
       },
     };
-  }, [host, session, feed]);
+  }, [host, session, feed, structured]);
+}
+
+/** 묻는 도구 이름인지: AskUserQuestion · RequestUserInput (데몬 `is_question_tool` 과 같다) */
+function isAskTool(name?: string | null): boolean {
+  const n = (name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return n === "askuserquestion" || n === "requestuserinput";
+}
+
+/** claude 권한 모드 이름을 화면의 모드 id 로 (`manual` 은 `default` 와 같다) */
+function normalizeMode(m?: string | null): ModeId | null {
+  if (!m) return null;
+  const id = m === "manual" ? "default" : m;
+  return MODES.find((x) => x.id === id)?.id ?? null;
+}
+
+const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/** 구조화 세션의 권한 · 다이얼로그 요청을 한 줄로 요약한다 */
+function pendingSummary(req: PendingRequest): string {
+  const i = asObj(req.input);
+  if (req.description?.trim()) return req.description.trim();
+  const keys = ["command", "file_path", "path", "pattern", "url", "query", "message", "text", "question", "prompt"];
+  const hit = keys.map((k) => i[k]).find((v) => typeof v === "string" && v.trim());
+  const text = typeof hit === "string" ? hit : req.tool_name ?? req.kind;
+  const line = text.split("\n")[0] ?? "";
+  return line.length > 160 ? `${line.slice(0, 160)}…` : line;
 }
 
 export function ChatView({
@@ -285,8 +340,11 @@ export function ChatView({
   const host = model.services.host;
   const feed = chatFeed(host, model.hostKey, session);
   const snap = useChat(feed);
-  const agent = useApp((s) => s.sessions[session]?.agent ?? null);
-  const send = useSender(host, session, feed);
+  const sessionInfo = useApp((s) => s.sessions[session]);
+  const agent = sessionInfo?.agent ?? null;
+  /** claude 구조화 채팅 세션인지 (터미널 TUI 대신 stream-json 으로 돈다). claude 가 아닌 에이전트(agy)는 기존 대화 화면이다 */
+  const structured = !!sessionInfo?.structured;
+  const send = useSender(host, session, feed, structured);
   // 쓰다 만 글은 세션마다 따로 둔다 (칸이 사라졌다 돌아와도 남는다)
   const draft = draftKey(model.hostKey, session, useApp((s) => s.sessions[session]?.created_at ?? 0));
   const timeline = useMemo(() => buildTimeline(snap.hidden.size ? dropAbandoned(snap.items).filter((i) => !snap.hidden.has(i.id)) : snap.items), [snap.items, snap.hidden]);
@@ -367,8 +425,9 @@ export function ChatView({
   // 목록에 없는 슬래시 명령을 방금 보냈다 (claude 가 터미널 화면에 창을 띄웠을 수 있다고 알리는 줄). 대화가 늘거나 턴이 시작되면 지운다
   const [slash, setSlash] = useState<string | null>(null);
   useEffect(() => setSlash(null), [snap.items, state]);
-  // 권한 모드는 claude 가 턴 사이에 어디에도 알리지 않아, 터미널 화면의 모드 줄 한 줄에서만 읽는다 (보이는 것은 thuminal 이 그린다)
-  const [mode, setMode] = usePermissionMode(host, session, state);
+  // 권한 모드는 claude 가 턴 사이에 어디에도 알리지 않아, 터미널 화면의 모드 줄 한 줄에서만 읽는다 (보이는 것은 thuminal 이 그린다).
+  // 구조화 세션은 init · 제어 응답으로 받은 `agent.permission_mode` 를 쓰고 `set_permission_mode` 제어 요청으로 바꾼다
+  const [mode, setMode] = usePermissionMode(host, session, state, structured, agent?.permission_mode ?? null);
   // 프로파일 세션은 공급자에서 불러 둔 프로파일 모델 목록을 쓴다 (기본 claude 에 물어 Anthropic 모델을 받지 않는다)
   const profiles = useApp((s) => s.claudeProfiles);
   const profile = agent?.profile ? profiles.find((p) => p.name === agent.profile) : undefined;
@@ -396,11 +455,17 @@ export function ChatView({
   const working = state === "working";
   // `/compact` 는 끝날 때까지 기록에 아무것도 남지 않아 훅이 알린 것으로 보인다
   const compacting = agent?.compacting_since ?? null;
-  const questions = waiting && timeline.open ? questionsOf(timeline.open) : null;
+  // 구조화 세션이 답을 기다리는 제어 요청 (권한 · 질문 · 계획 승인 · 다이얼로그)
+  const pendingAsk = structured ? (snap.pendingRequests.find((p) => isAskTool(p.tool_name)) ?? null) : null;
+  const pendingPlan = structured ? (snap.pendingRequests.find((p) => p.tool_name === "ExitPlanMode") ?? null) : null;
+  const pendingOther = structured ? (snap.pendingRequests.find((p) => p !== pendingAsk && p !== pendingPlan) ?? null) : null;
+  const questions = structured ? (pendingAsk ? questionsOfInput(pendingAsk.input) : null) : waiting && timeline.open ? questionsOf(timeline.open) : null;
   // claude 화면에 뜬 고르기 창 (권한 묻기 · 계획 승인 · 되감기). 기다리는 동안과 되감는 동안만 읽는다
   const [rewinding, setRewinding] = useState(false);
+  // 구조화 세션의 되감기 · 복제 고르기 카드
+  const [rewindOpen, setRewindOpen] = useState(false);
   const menuShown = useRef(false);
-  const tuiMenu = useTuiMenu(host, session, (waiting && !questions) || rewinding);
+  const tuiMenu = useTuiMenu(host, session, !structured && ((waiting && !questions) || rewinding));
   useEffect(() => {
     if (tuiMenu) menuShown.current = true;
     if (!rewinding || tuiMenu) return;
@@ -419,6 +484,10 @@ export function ChatView({
     });
   };
   const startRewind = () => {
+    if (structured) {
+      setRewindOpen(true);
+      return;
+    }
     menuShown.current = false;
     setRewinding(true);
     void (async () => {
@@ -440,6 +509,15 @@ export function ChatView({
     for (const i of snap.items) if (i.type === "user" && i.text.trim() && out[out.length - 1] !== i.text) out.push(i.text);
     return out.slice(-100);
   }, [snap.items]);
+  // 구조화 세션 되감기 카드에 보일 사용자 글 (최근 것부터)
+  const rewindItems = useMemo(
+    () =>
+      snap.items
+        .flatMap((i) => (i.type === "user" && !snap.hidden.has(i.id) && i.text.trim() ? [{ id: i.id, text: i.text }] : []))
+        .slice(-30)
+        .reverse(),
+    [snap.items, snap.hidden],
+  );
   const chatZoom = useApp((s) => s.zoom.chat ?? 0);
   const listFiles = useMemo(() => (isWorktreeWorkspace(ws) ? () => host.files.all(ws).then((r) => r.files) : null), [host, ws]);
   // 훅이 기록보다 먼저 온다. 묻는 도구가 기록에 나타날 틈을 주고, 그래도 없을 때만 "원본에서 확인" 카드를 띄운다
@@ -524,7 +602,18 @@ export function ChatView({
             ),
           )}
           {snap.pending.map((p) => (
-            <PendingRow key={p.id} p={p} working={working || !!compacting} onDrop={() => feed.dropPending(p.id)} host={host} session={session} />
+            <PendingRow
+              key={p.id}
+              p={p}
+              working={working || !!compacting}
+              onDrop={() => {
+                feed.dropPending(p.id);
+                // 구조화 세션에서 줄 서 있는 메시지를 지우면 claude 에도 취소를 알린다
+                if (structured && p.uuid) void host.chatControl(session, { op: "cancel_message", message_uuid: p.uuid }).catch(() => undefined);
+              }}
+              host={host}
+              session={session}
+            />
           ))}
           {(working || waiting || compacting) && (
             <WorkingRow
@@ -533,7 +622,9 @@ export function ChatView({
               label={compacting ? "컴팩트 중" : waiting ? "응답 대기" : "작업 중"}
             />
           )}
-          {state === "failed" && <p className="text-agent-failed">턴이 오류로 끝났어요. 원본에서 내용을 확인해 주세요.</p>}
+          {state === "failed" && (
+            <p className="text-agent-failed">{structured ? "턴이 오류로 끝났어요." : "턴이 오류로 끝났어요. 원본에서 내용을 확인해 주세요."}</p>
+          )}
         </div>
       </div>
       {!atBottom && (
@@ -546,7 +637,48 @@ export function ChatView({
         </button>
       )}
       <div className={cn("mx-auto w-full max-w-3xl shrink-0", compact ? "px-2 pb-2" : "px-4 pb-3")}>
-        {tuiMenu && !questions ? (
+        {structured ? (
+          rewindOpen ? (
+            <StructuredRewindCard
+              items={rewindItems}
+              host={host}
+              session={session}
+              onClose={() => setRewindOpen(false)}
+              onError={model.fail}
+            />
+          ) : pendingAsk && questions ? (
+            <AskCard
+              key={pendingAsk.id}
+              questions={questions}
+              onAnswer={(answers) =>
+                void host
+                  .chatAnswer(session, {
+                    request_id: pendingAsk.id,
+                    behavior: "allow",
+                    updated_input: { ...asObj(pendingAsk.input), answers: answersInput(questions, answers) },
+                  })
+                  .catch(model.fail)
+              }
+              onCancel={() =>
+                void host.chatAnswer(session, { request_id: pendingAsk.id, behavior: "deny", message: "사용자가 취소했어요" }).catch(model.fail)
+              }
+              onTerminal={onTerminal}
+            />
+          ) : pendingPlan ? (
+            <StructuredPlanCard
+              request={pendingPlan}
+              host={host}
+              session={session}
+              ws={ws}
+              scroller={scroller}
+              actions={actions}
+              onTerminal={onTerminal}
+              onError={model.fail}
+            />
+          ) : pendingOther ? (
+            <StructuredPermissionCard request={pendingOther} host={host} session={session} onTerminal={onTerminal} onError={model.fail} />
+          ) : null
+        ) : tuiMenu && !questions ? (
           <TuiMenuCard
             menu={tuiMenu}
             plan={
@@ -585,15 +717,17 @@ export function ChatView({
           key={draft}
           draft={draft}
           host={host}
-          keyboard={keyboard && !questions}
+          keyboard={structured ? keyboard && !rewindOpen && !pendingAsk && !pendingPlan && !pendingOther : keyboard && !questions}
           working={working || !!compacting}
           compact={compact}
-          onSend={(t, images) => {
+          onSend={(t, images, steer) => {
             toBottom();
-            void send.prompt(t, images).catch(model.fail);
+            const busy = working || waiting || !!compacting;
+            void send.prompt(t, images, structured && (steer || !busy) ? "now" : structured ? "later" : "now").catch(model.fail);
             // 목록에 없는 명령(/resume, /config …)은 claude 가 터미널 화면에 창을 띄우기도 한다. 기록에 남지 않으므로
-            // 보기는 그대로 두고 원본으로 가는 길만 알린다 (Orca 도 이런 명령은 터미널에 맡긴다)
-            setSlash(unknownCommand(t, commands));
+            // 보기는 그대로 두고 원본으로 가는 길만 알린다 (Orca 도 이런 명령은 터미널에 맡긴다).
+            // 구조화 세션은 claude 가 stream-json 에서도 명령을 처리하므로 알리지 않는다
+            setSlash(structured ? null : unknownCommand(t, commands));
           }}
           onInterrupt={() => send.interruptAndReclaim().catch(() => null)}
           onError={model.fail}
@@ -616,9 +750,13 @@ export function ChatView({
                 mode={mode}
                 onMode={(target) => void setMode(target).then((ok) => ok || model.notice("이 세션에서는 그 권한 모드로 바꿀 수 없어요"))}
                 onPick={(command, c) =>
-                  void applySessionPick(host, session, command === "model" ? { model: { value: c.value, label: c.desc || undefined } } : { effort: c.value })
-                    .then((why) => why && model.notice(why))
-                    .catch(model.fail)
+                  structured
+                    ? void host
+                        .chatControl(session, command === "model" ? { op: "set_model", model: c.value } : { op: "set_effort", effort: c.value })
+                        .catch(model.fail)
+                    : void applySessionPick(host, session, command === "model" ? { model: { value: c.value, label: c.desc || undefined } } : { effort: c.value })
+                        .then((why) => why && model.notice(why))
+                        .catch(model.fail)
                 }
               />
             ) : null
@@ -1251,32 +1389,54 @@ function modeOnScreen(screen: string): ModeId | null {
 }
 
 /**
- * 지금 권한 모드와, 모드를 바꾸는 함수. claude 는 권한 모드를 shift+tab 으로 돌려 가며 바꾸고, 바뀐 모드를 다음 턴 전에는
+ * 지금 권한 모드와, 모드를 바꾸는 함수. 보통 세션의 claude 는 권한 모드를 shift+tab 으로 돌려 가며 바꾸고, 바뀐 모드를 다음 턴 전에는
  * 기록 · 훅 · 상태 줄 어디에도 알리지 않는다. 그래서 화면의 모드 줄을 읽어 확인한다: 바꿀 때는 shift+tab 을 한 번씩 보내며
- * 원하는 모드가 될 때까지 본다 (한 바퀴 돌아도 없으면 그 세션에서 쓸 수 없는 모드다. 처음 모드로 돌아와 있다)
+ * 원하는 모드가 될 때까지 본다 (한 바퀴 돌아도 없으면 그 세션에서 쓸 수 없는 모드다. 처음 모드로 돌아와 있다).
+ * 구조화 세션은 init · 제어 응답이 알린 `agent.permission_mode` 를 쓰고 `set_permission_mode` 로 바꾼다
  */
-function usePermissionMode(host: HostApi, session: SessionId, state: string | undefined): [ModeId | null, (target: ModeId) => Promise<boolean>] {
-  const [mode, setMode] = useState<ModeId | null>(null);
+function usePermissionMode(
+  host: HostApi,
+  session: SessionId,
+  state: string | undefined,
+  structured = false,
+  structuredMode?: string | null,
+): [ModeId | null, (target: ModeId) => Promise<boolean>] {
+  const [mode, setMode] = useState<ModeId | null>(() => (structured ? normalizeMode(structuredMode) : null));
   const read = useCallback(
     () =>
-      host.readScreen(session, false).then(
-        (text) => {
-          const m = modeOnScreen(text);
-          if (m) setMode(m);
-          return m;
-        },
-        () => null,
-      ),
-    [host, session],
+      structured
+        ? Promise.resolve(normalizeMode(structuredMode))
+        : host.readScreen(session, false).then(
+            (text) => {
+              const m = modeOnScreen(text);
+              if (m) setMode(m);
+              return m;
+            },
+            () => null,
+          ),
+    [host, session, structured, structuredMode],
   );
   // 원본 화면에서 바꾼 것도 따라가게 가끔 다시 읽는다. 턴이 시작 · 끝나면 바로 읽는다
   useEffect(() => {
+    if (structured) {
+      setMode(normalizeMode(structuredMode));
+      return;
+    }
     void read();
     const t = window.setInterval(() => void read(), 5000);
     return () => window.clearInterval(t);
-  }, [read, state]);
+  }, [read, state, structured, structuredMode]);
   const change = useCallback(
     async (target: ModeId) => {
+      if (structured) {
+        try {
+          await host.chatControl(session, { op: "set_permission_mode", mode: target });
+          setMode(target);
+          return true;
+        } catch {
+          return false;
+        }
+      }
       const start = await read();
       if (!start) return false;
       let now: ModeId | null = start;
@@ -1295,7 +1455,7 @@ function usePermissionMode(host: HostApi, session: SessionId, state: string | un
       }
       return now === target;
     },
-    [host, session, read],
+    [host, session, read, structured],
   );
   return [mode, change];
 }
@@ -1330,6 +1490,184 @@ function WaitCard({ tool, agent, onAllow, onDeny, onTerminal }: { tool: ToolCall
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** 구조화 세션의 권한 · 다이얼로그 요청: 허용 · 거절을 claude `control_request` 답으로 보낸다 */
+function StructuredPermissionCard({
+  request,
+  host,
+  session,
+  onTerminal,
+  onError,
+}: {
+  request: PendingRequest;
+  host: HostApi;
+  session: SessionId;
+  onTerminal: () => void;
+  onError: (e: unknown) => void;
+}) {
+  const name = request.tool_name ?? (request.kind === "request_user_dialog" ? "질문" : request.kind);
+  const summary = pendingSummary(request);
+  const answer = (behavior: "allow" | "deny") =>
+    void (behavior === "allow"
+      ? host.chatAnswer(session, { request_id: request.id, behavior, updated_input: request.input })
+      : host.chatAnswer(session, { request_id: request.id, behavior, message: "사용자가 거절했어요" })
+    ).catch(onError);
+  return (
+    <div className="mb-2 flex flex-col gap-2 rounded-lg border border-agent-attention/50 bg-card p-3">
+      <p className="font-medium">{request.kind === "request_user_dialog" ? "claude가 물어요" : `claude가 ${name} 실행을 허용할지 물어요`}</p>
+      {summary && <p className="truncate font-mono text-xs text-muted-foreground">{summary}</p>}
+      <div className="flex items-center gap-2">
+        <Button size="xs" onClick={() => answer("allow")}>
+          허용
+        </Button>
+        <Button size="xs" variant="outline" onClick={() => answer("deny")}>
+          거절
+        </Button>
+        <button className="ml-auto text-xs text-muted-foreground hover:text-foreground" onClick={onTerminal}>
+          원본
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** 구조화 세션의 계획 승인(ExitPlanMode) 카드: 계획을 보여 주고 승인 · 거절을 보낸다 */
+function StructuredPlanCard({
+  request,
+  host,
+  session,
+  ws,
+  scroller,
+  actions,
+  onTerminal,
+  onError,
+}: {
+  request: PendingRequest;
+  host: HostApi;
+  session: SessionId;
+  ws: WorkspaceId;
+  scroller: React.RefObject<HTMLDivElement | null>;
+  actions: ChatActions;
+  onTerminal: () => void;
+  onError: (e: unknown) => void;
+}) {
+  const input = asObj(request.input);
+  const plan = str(input.plan);
+  const answer = (behavior: "allow" | "deny") =>
+    void (behavior === "allow"
+      ? host.chatAnswer(session, { request_id: request.id, behavior, updated_input: request.input })
+      : host.chatAnswer(session, { request_id: request.id, behavior, message: "사용자가 계획을 거절했어요" })
+    ).catch(onError);
+  return (
+    <div className="mb-2 flex flex-col gap-2 rounded-lg border border-agent-attention/50 bg-card p-3">
+      {plan && (
+        <div className="thm-chat-md thm-scroll max-h-72 overflow-y-auto rounded border bg-background/60 px-3 py-2">
+          <Suspense fallback={<div className="whitespace-pre-wrap">{plan}</div>}>
+            <Markdown host={host} worktree={ws} file="" text={plan} scroller={() => scroller.current} openFile={actions.openFile} openUrl={actions.openUrl} notice={actions.notice} terminalLinks />
+          </Suspense>
+        </div>
+      )}
+      <p className="font-medium">claude가 계획을 승인할지 물어요</p>
+      {!plan && <p className="font-mono text-xs break-words whitespace-pre-wrap text-muted-foreground">{JSON.stringify(request.input, null, 2)}</p>}
+      <div className="flex items-center gap-2">
+        <Button size="xs" onClick={() => answer("allow")}>
+          승인
+        </Button>
+        <Button size="xs" variant="outline" onClick={() => answer("deny")}>
+          거절
+        </Button>
+        <button className="ml-auto text-xs text-muted-foreground hover:text-foreground" onClick={onTerminal}>
+          원본
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** 구조화 세션의 되감기 · 복제 카드: 되돌릴 사용자 글을 골라 대화 되감기 · fork · 파일 되감기를 한다 */
+function StructuredRewindCard({
+  items,
+  host,
+  session,
+  onClose,
+  onError,
+}: {
+  items: { id: string; text: string }[];
+  host: HostApi;
+  session: SessionId;
+  onClose: () => void;
+  onError: (e: unknown) => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const run = (key: string, p: Promise<unknown>, done: (v: unknown) => boolean = () => true) => {
+    setBusy(key);
+    void p
+      .then((v) => {
+        if (done(v)) onClose();
+      })
+      .catch(onError)
+      .finally(() => setBusy(null));
+  };
+  return (
+    <div className="mb-2 flex flex-col gap-2 rounded-lg border border-agent-attention/50 bg-card p-3">
+      <p className="font-medium">되감기 · 복제</p>
+      <p className="text-xs text-muted-foreground">고른 사용자 글 지점으로 대화를 되돌리거나(되감기) 복제해(fork) 새 대화로 이어 가요. 파일 되감기는 그 지점의 파일 변경을 되돌려요.</p>
+      <div className="thm-scroll flex max-h-60 flex-col gap-1 overflow-y-auto">
+        {!items.length && <p className="text-xs text-muted-foreground">되돌릴 사용자 글이 없어요.</p>}
+        {items.map((it) => (
+          <div key={it.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5">
+            <span className="min-w-0 flex-1 truncate text-xs">{it.text.split("\n")[0]}</span>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!!busy}
+              title="이 글 지점으로 대화를 되돌려요"
+              onClick={() => run(`rewind:${it.id}`, host.chatControl(session, { op: "rewind", user_message_id: it.id }))}
+            >
+              되감기
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!!busy}
+              title="이 글 지점부터 새 대화로 복제해요"
+              onClick={() => run(`fork:${it.id}`, host.chatControl(session, { op: "fork", at: it.id }))}
+            >
+              복제
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!!busy}
+              title="이 글 지점의 파일 변경을 되돌려요"
+              onClick={() =>
+                run(
+                  `files:${it.id}`,
+                  host.chatControl(session, { op: "rewind_files", user_message_id: it.id, dry_run: false }),
+                  (v) => {
+                    const o = asObj(v);
+                    if (o.canRewind === false) {
+                      onError(String(o.error ?? "이 세션에서는 파일 되감기를 쓸 수 없어요"));
+                      return false;
+                    }
+                    return true;
+                  },
+                )
+              }
+            >
+              파일
+            </Button>
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <Button size="xs" variant="outline" onClick={onClose}>
+          닫기
+        </Button>
+      </div>
     </div>
   );
 }
@@ -1386,7 +1724,8 @@ function Composer({
   keyboard: boolean;
   working: boolean;
   compact?: boolean;
-  onSend: (text: string, images: ChatDraft["images"]) => void;
+  /** 세 번째 값은 진행 중인 턴에 끼어들기(steer) 여부 (⌘/Ctrl+Enter) */
+  onSend: (text: string, images: ChatDraft["images"], steer?: boolean) => void;
   /** 멈춘다. claude 가 입력창에 되돌려 놓은 글이 있으면 그것을 돌려준다 */
   onInterrupt: () => Promise<ChatDraft | null>;
   onError: (e: unknown) => void;
@@ -1557,10 +1896,10 @@ function Composer({
     if (slashing) onSlash();
   }, [slashing]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const send = (t: string) => {
+  const send = (t: string, steer = false) => {
     if (!t && !images.length) return;
     // 그림 미리 보기 주소는 보낸 글이 기록에 나타날 때 놓는다 (멈추면 입력창으로 되돌린다)
-    onSend(t, images);
+    onSend(t, images, steer);
     setImages([]);
     setText("");
   };
@@ -1571,7 +1910,7 @@ function Composer({
       setText((cur) => (cur ? `${back.text}\n${cur}` : back.text));
       setImages((cur) => [...back.images, ...cur]);
     });
-  const submit = () => {
+  const submit = (steer = false) => {
     const t = text.trim();
     // 값이 있어야 하는 명령(/model, /effort)은 값 없이 보내지 않는다 (claude 가 터미널 화면에 고르는 창을 띄운다). 값 목록을 띄운다
     const bare = needsArg(t, commands);
@@ -1579,7 +1918,7 @@ function Composer({
       setClosedFor(null);
       return setText(`/${bare.name} `);
     }
-    send(t);
+    send(t, steer);
   };
   // 커서 자리에 경로를 넣는다 (쉘에서 읽기 좋게 공백 · 따옴표를 감싼다)
   const quotePath = (p: string) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
@@ -1789,7 +2128,7 @@ function Composer({
               if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
                 e.preventDefault();
                 recall.current = null;
-                submit();
+                submit(e.metaKey || e.ctrlKey);
               } else if (e.key === "Escape" && working) {
                 e.preventDefault();
                 interrupt();
@@ -1813,7 +2152,7 @@ function Composer({
             className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground/45 disabled:opacity-100"
             title="보내기 (Enter)"
             disabled={!text.trim() && !images.length}
-            onClick={submit}
+            onClick={() => submit()}
           >
             <ArrowUpIcon weight="bold" className="size-3.5" />
           </button>

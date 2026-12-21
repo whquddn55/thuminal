@@ -493,6 +493,18 @@ export class TauriHostApi implements HostApi {
     return this.req({ type: "send_text", session, text });
   }
 
+  chatSend(session: SessionId, message: { text: string; images?: string[]; uuid?: string | null; priority?: "now" | "next" | "later" | null }): Promise<void> {
+    return this.req({ type: "chat_send", session, text: message.text, images: message.images ?? [], uuid: message.uuid ?? null, priority: message.priority ?? null });
+  }
+
+  chatAnswer(session: SessionId, answer: { request_id: string; behavior: "allow" | "deny"; updated_input?: unknown; message?: string | null }): Promise<void> {
+    return this.req({ type: "chat_answer", session, request_id: answer.request_id, behavior: answer.behavior, updated_input: answer.updated_input ?? null, message: answer.message ?? null });
+  }
+
+  chatControl(session: SessionId, control: unknown): Promise<unknown> {
+    return this.req({ type: "chat_control", session, control }, (r) => r.value ?? null);
+  }
+
   getChatDraft(session: SessionId): Promise<ChatDraftWire> {
     return this.req({ type: "get_chat_draft", session }, (r) => r.draft);
   }

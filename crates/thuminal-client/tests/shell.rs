@@ -104,8 +104,9 @@ async fn zsh_and_bash_read_user_config_and_wrap_claude() {
     );
 
     // `term new -- claude …` 처럼 바로 띄우는 claude 에도 붙는다
+    // 터미널 TUI 실행기 경로를 본다 (구조화 세션은 stream-json 으로 다른 길로 띄운다)
     let s = c
-        .create(CreateSession { command: vec![bin.join("claude").to_string_lossy().into_owned(), "direct".into()], cols: 200, rows: 5, ..Default::default() })
+        .create(CreateSession { command: vec![bin.join("claude").to_string_lossy().into_owned(), "direct".into()], cols: 200, rows: 5, structured: Some(false), ..Default::default() })
         .await
         .unwrap();
     let screen = wait_screen(&c, s.id, "FAKE-CLAUDE").await;

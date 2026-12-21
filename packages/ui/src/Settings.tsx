@@ -381,6 +381,9 @@ function AgentSection() {
         <Toggle checked={settings.claude.teams} onChange={(v) => change({ ...settings, claude: { ...settings.claude, teams: v } })} title="에이전트 팀">
           팀을 만들라고 시키면 팀원 claude를 실행해요. 리더 칸의 [팀원 N]을 누르면 팀원 터미널을 볼 수 있어요.
         </Toggle>
+        <Toggle checked={settings.claude.structured !== false} onChange={(v) => change({ ...settings, claude: { ...settings.claude, structured: v } })} title="구조화 채팅">
+          claude 칸을 터미널 TUI 대신 stream-json 구조화 세션으로 띄워요. 토큰이 오는 대로 실시간으로 그리고, 권한 · 질문 · 모델 · 사용량을 카드와 상태 줄로 다뤄요. 끄면 지금처럼 터미널 TUI 로 돌고 기록을 읽어 대화를 그려요. 이 설정을 지원하지 않는 옛 데몬은 그대로 터미널 TUI 로 돌아요.
+        </Toggle>
       </Group>
       {!oldProfiles && (
         <Group
