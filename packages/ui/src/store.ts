@@ -325,6 +325,7 @@ export const hostStateIsError = (s: RemoteHostState) => s === "unauthorized" || 
 
 /** 원격 호스트 알림을 누르면 돌아올 번호를 이 수부터 센다 (로컬 세션 번호와 겹치지 않게) */
 const REMOTE_NOTICE_BASE = 1_000_000_000;
+const NOTICE_IDS_KEY = "thuminal.noticeIds";
 
 export class AppModel {
   readonly store: StoreApi<AppState>;
@@ -385,6 +386,7 @@ export class AppModel {
       updating: null,
       ...(parent ? pickWindow(this.root.get()) : {}),
     }));
+    if (!parent) this.loadNoticeIds();
     if (parent) {
       // 창 전체 상태를 root 에서 비춰 받는다 (root 가 바뀌면 같은 차례 안에 바로 따라 바뀐다)
       this.unmirror = this.root.store.subscribe((st, prev) => {
@@ -1351,6 +1353,11 @@ export class AppModel {
 
   /** 이 호스트의 워크스페이스를 메인 면에 고른다 (호스트도 바뀐다) */
   select = (ws: WorkspaceId, fromHistory = false) => {
+    // 플로팅 워크스페이스는 메인 면 자리가 아니다. 고르면 플로팅 패널을 연다 (안 읽음 카드 · 옛 방문 기록에서 온다)
+    if (ws === FLOATING_WORKSPACE) {
+      void this.openFloating();
+      return;
+    }
     const root = this.root;
     const key = this.placeKey(ws);
     const before = this.activeModel();
@@ -1520,6 +1527,33 @@ export class AppModel {
   private readonly notices = new Map<number, { host: string; session: SessionId }>();
   private nextNotice = REMOTE_NOTICE_BASE;
 
+  /** 저장해 둔 원격 알림 번호 표를 불러온다 (앱을 다시 켠 뒤 알림 센터의 옛 알림을 눌러도 그 호스트로 간다) */
+  private loadNoticeIds() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(NOTICE_IDS_KEY) ?? "{}") as unknown;
+      if (!raw || typeof raw !== "object") return;
+      for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        const id = Number(key);
+        const v = value as { host?: unknown; session?: unknown } | null;
+        if (!Number.isFinite(id) || id < REMOTE_NOTICE_BASE || !v || typeof v.host !== "string" || typeof v.session !== "number") continue;
+        this.notices.set(id, { host: v.host, session: v.session });
+        if (id >= this.nextNotice) this.nextNotice = id + 1;
+      }
+    } catch {
+      // 깨진 저장값은 무시한다
+    }
+  }
+
+  private saveNoticeIds() {
+    try {
+      const out: Record<string, { host: string; session: SessionId }> = {};
+      for (const [id, v] of this.notices) out[String(id)] = v;
+      localStorage.setItem(NOTICE_IDS_KEY, JSON.stringify(out));
+    } catch {
+      // 저장소가 막혀 있으면 이번 실행 동안만 기억한다
+    }
+  }
+
   /** 알림에 실을 번호. 누르면 이 번호가 돌아온다 */
   private noticeId(host: string, session: SessionId): number {
     if (!host) return session;
@@ -1528,13 +1562,15 @@ export class AppModel {
     this.notices.set(id, { host, session });
     // 오래된 것부터 버린다
     if (this.notices.size > 500) this.notices.delete(this.notices.keys().next().value!);
+    this.saveNoticeIds();
     return id;
   }
 
   /** 알림을 눌렀다 (root) */
   private onNoticeClick(id: number) {
     const hit = this.notices.get(id);
-    if (!hit) return this.revealSession(id);
+    // 원격 호스트 알림 번호는 로컬 세션 번호와 섞지 않는다 (옛 표가 없으면 그 칸을 찾을 수 없다)
+    if (!hit) return id >= REMOTE_NOTICE_BASE ? undefined : this.revealSession(id);
     this.hostModel(hit.host)?.revealSession(hit.session);
   }
 
@@ -1543,14 +1579,20 @@ export class AppModel {
     const s = this.get();
     const at = paneOfSession(Object.values(s.layouts), session);
     if (!at) return;
+    const show = () => {
+      if (activeTab(at.layout)?.id !== at.tab.id) this.selectTab(at.tab.id);
+      // 알림 · 안 읽음 목록에서 골라 그 탭을 여는 것은 본 것으로 친다
+      this.markSessionsSeen([session]);
+      this.focusPane(at.pane.id);
+    };
     const ws = at.layout.workspace;
     if (ws === FLOATING_WORKSPACE) {
-      if (!this.floatingShown(s)) void this.openFloating();
-    } else if (ws !== s.active || s.activeHost !== this.hostKey) this.select(ws);
-    if (activeTab(at.layout)?.id !== at.tab.id) this.selectTab(at.tab.id);
-    // 알림 · 안 읽음 목록에서 골라 그 탭을 여는 것은 본 것으로 친다
-    this.markSessionsSeen([session]);
-    this.focusPane(at.pane.id);
+      // 플로팅 패널을 이 호스트로 열고(이미 열려 있으면 키보드만 옮기고) 그 안의 탭 · 칸을 고른다
+      void this.openFloating().then(show);
+      return;
+    }
+    if (ws !== s.active || s.activeHost !== this.hostKey) this.select(ws);
+    show();
   };
 
   // ---- 에이전트 팀 (팀원은 칸이 아니라 리더 칸에 딸린 패널에 그린다) ----
@@ -1795,6 +1837,7 @@ export class AppModel {
     const s = root.get();
     if (s.floating.open && s.floating.host === this.hostKey) {
       if (toggle) root.set({ floating: { ...s.floating, open: false }, focusArea: "main" });
+      else if (s.focusArea !== "floating") root.set({ focusArea: "floating" });
       return;
     }
     root.set({ floating: { ...s.floating, open: true, host: this.hostKey }, focusArea: "floating" });
