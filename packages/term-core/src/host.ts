@@ -319,6 +319,11 @@ export interface HostApi {
    */
   agentChat(session: SessionId, known: { transcript: string; offset: number; stamp?: string } | null, tail: number, subagent?: string): Promise<AgentChat>;
   /**
+   * 지금 앞에 있는 창에서 보고 있는 세션들 (보이는 탭의 터미널). 없으면 빈 배열.
+   * 데몬은 이 세션들에는 폰 알림(`push.rs`)을 보내지 않는다. 데몬 부 판 `WATCHING_PROTOCOL_MINOR` 부터
+   */
+  setWatching?(sessions: SessionId[]): Promise<void>;
+  /**
    * 세션에 글 · 키를 넣는다 (`send_text` 요청). `input` 과 달리 이 연결에서 터미널로 붙지 않은 세션에도 들어간다.
    * 대화 보기가 쓴다 (터미널에 붙지 않고 그리므로 `input` 으로는 앱을 다시 켠 뒤의 칸에 닿지 않는다)
    */

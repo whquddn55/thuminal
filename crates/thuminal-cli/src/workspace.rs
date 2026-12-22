@@ -121,7 +121,7 @@ pub async fn find_worktree(c: &Client, target: &str, nested: bool) -> Res<Worktr
         .ok_or_else(|| format!("워크트리를 찾지 못했다: {target}").into())
 }
 
-async fn resolve_repo(c: &Client, repo: Option<String>) -> Res<RepoInfo> {
+pub(crate) async fn resolve_repo(c: &Client, repo: Option<String>) -> Res<RepoInfo> {
     match repo {
         None => repo_here(c).await,
         Some(r) => c

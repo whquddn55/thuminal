@@ -31,8 +31,13 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 23: 대화 조각(`ChatItem` 의 assistant · thinking · tool_use)에 응답별 출력 토큰 수(`output_tokens`, 대화 보기 tok/s)
 /// 24: claude 구조화 채팅 세션 (`SessionInfo.structured`, `CreateSession.structured`, `AgentInfo.permission_mode`,
 ///     `ChatSend` · `ChatAnswer` · `ChatControl` 요청, `ChatControl` 응답, `AgentChatPatch` 이벤트, `AgentChat.seq` · `structured` · `pending`)
-pub const PROTOCOL_MINOR: u32 = 24;
+/// 25: 화면이 보고 있는 세션(`SetWatching` 요청). 폰 알림은 이 세션은 보내지 않는다
+pub const PROTOCOL_MINOR: u32 = 25;
 /// 구조화 claude 채팅 요청 부터 (`ChatSend` · `ChatAnswer` · `ChatControl` · `AgentChatPatch`)
 pub const STRUCTURED_CHAT_PROTOCOL_MINOR: u32 = 24;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
 pub const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR: u32 = 19;
+/// 저장소별 티켓 보드 (`ticket` 요청, `TicketsChanged` 이벤트) 부터
+pub const TICKETS_PROTOCOL_MINOR: u32 = 22;
+/// 화면이 보고 있는 세션(`set_watching` 요청, 폰 알림 거르기) 부터
+pub const WATCHING_PROTOCOL_MINOR: u32 = 25;

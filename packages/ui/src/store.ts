@@ -25,6 +25,7 @@ import {
   OTHER_WORKSPACE,
   OUTSIDE_FILES_PROTOCOL_MINOR,
   type PaneRef,
+  WATCHING_PROTOCOL_MINOR,
   type RemoteHost,
   type RemoteHostState,
   type RepoGroup,
@@ -521,6 +522,12 @@ export class AppModel {
   private loaded = false;
   private loading = false;
   private startOpts: { gitStatus?: boolean } = {};
+  /** 창이 앞에 있는지. WebKitGTK 같은 곳에서 `document.hasFocus()` 가 실제 포커스와 어긋날 수 있어 focus · blur 이벤트로 따로 든다 */
+  private windowFocused = true;
+  /** 이 호스트 데몬에 마지막으로 알린 보고 있는 세션들 ("," 로 이은 키). 폰 알림에서 거르게 한다 */
+  private watchingSent: string | null = null;
+  /** 데몬이 `set_watching` 을 아는지. 처음 한 번 묻고 다시 붙으면 다시 본다 */
+  private watchingSupported: Promise<boolean> | null = null;
 
   /** gitStatus 를 끄면 git 상태를 주기적으로 읽지 않는다 (폰 화면은 쓰지 않는다) */
   async start(opts: { gitStatus?: boolean } = {}): Promise<void> {
@@ -534,13 +541,15 @@ export class AppModel {
       this.root.updateBadge();
       this.root.syncNoticesRead();
     });
+    const offWatching = this.store.subscribe(() => this.reportWatching());
     // 플로팅 패널은 메인 면에서 고르는 곳이 아니라 select 의 읽음 처리를 타지 않는다. 패널을 열 때와 닫을(다른 호스트로 바꿀) 때
     // 그 호스트의 플로팅 워크스페이스를 읽음으로 한다 (안 하면 한 번 끝난 턴이 사이드바 · Dock 에 계속 안 읽음으로 남는다)
     const offFloatSeen = this.isRoot
       ? this.store.subscribe((st, prev) => {
           if (st.floating.open === prev.floating.open && st.floating.host === prev.floating.host) return;
-          if (prev.floating.open) this.hostModel(prev.floating.host)?.markActiveTabSeen(FLOATING_WORKSPACE);
-          if (st.floating.open) this.floatingModel().markActiveTabSeen(FLOATING_WORKSPACE);
+          // 플로팅 패널을 열고 닫을 때는 그 워크스페이스 전체를 읽음으로 한다. 활성 탭만 읽으면 다른 탭의 알림이 계속 남는다
+          if (prev.floating.open) this.hostModel(prev.floating.host)?.markRead(FLOATING_WORKSPACE);
+          if (st.floating.open) this.floatingModel().markRead(FLOATING_WORKSPACE);
           // 패널을 닫으면 키보드가 메인으로 돌아온다: 그 호스트의 고른 워크스페이스 활성 탭을 본 것으로 친다
           else {
             const main = this.activeModel();
@@ -549,13 +558,29 @@ export class AppModel {
         })
       : undefined;
     // 창이 다시 앞에 오면 보이는 칸을 본 것으로 친다 (탭 안 읽음 · 알림 목록 · 사이드바가 같은 기준을 쓴다)
+    const reportAllWatching = () => {
+      for (const m of this.root.models()) m.reportWatching();
+    };
     const onFocus = () => {
+      this.root.windowFocused = true;
+      this.markVisibleSeen();
+      this.syncNoticesRead();
+      reportAllWatching();
+    };
+    const onBlur = () => {
+      this.root.windowFocused = false;
+      reportAllWatching();
+    };
+    const onVisibility = () => {
+      reportAllWatching();
+      if (document.visibilityState === "hidden") return;
       this.markVisibleSeen();
       this.syncNoticesRead();
     };
     if (this.isRoot) {
       window.addEventListener("focus", onFocus);
-      document.addEventListener("visibilitychange", onFocus);
+      window.addEventListener("blur", onBlur);
+      document.addEventListener("visibilitychange", onVisibility);
     }
     const offHosts = this.isRoot ? host.hosts?.onChange((list) => this.syncHosts(list)) : undefined;
     this.unsubscribe = () => {
@@ -564,9 +589,11 @@ export class AppModel {
       offBrowser?.();
       offClick?.();
       offBadge();
+      offWatching();
       offHosts?.();
       window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
     // 테마는 데몬 답을 기다리지 않고 입힌다 (엔진 기본색도 터미널이 붙기 전에 맞춘다)
     void this.applyTheme();
@@ -604,6 +631,7 @@ export class AppModel {
       this.markVisibleSeen();
       if (this.get().zoom.ui !== 1) void host.setUiZoom?.(this.get().zoom.ui).catch(() => undefined);
     }
+    this.reportWatching();
     // 0.1.26 앞 버전은 플로팅 워크스페이스의 읽은 때를 남기지 않았다. 없으면 한 번만 지금으로 남기고 보이는 탭을 읽는다
     if (!(this.placeKey(FLOATING_WORKSPACE) in this.get().seen)) {
       this.set((s) => ({ seen: { ...s.seen, [this.placeKey(FLOATING_WORKSPACE)]: Date.now() } }));
@@ -665,6 +693,11 @@ export class AppModel {
     this.timers = [];
     this.unsubscribe?.();
     this.unsubscribe = null;
+    // 보고 있던 세션을 빼 둔다 (연결이 살아 있을 때 다음 화면이 새로 알린다)
+    if (this.watchingSent) {
+      this.watchingSent = null;
+      void this.watchingSupported?.then((ok) => (ok ? this.services.host.setWatching?.([]) : undefined))?.catch(() => undefined);
+    }
     for (const child of this.children.values()) child.stop();
     if (!this.isRoot) {
       // 원격 호스트를 지웠다: 붙기를 놓고 그 호스트 브라우저 칸을 닫는다
@@ -921,6 +954,9 @@ export class AppModel {
         return;
       case "daemon_reconnected":
         chatReconnected(this.hostKey);
+        this.watchingSupported = null;
+        this.watchingSent = null;
+        this.reportWatching();
         void this.reload();
         return;
     }
@@ -1149,7 +1185,7 @@ export class AppModel {
    */
   private watchedSessionIds(s: AppState = this.get()): Set<SessionId> {
     const ids = new Set<SessionId>();
-    if (!document.hasFocus() || document.visibilityState === "hidden") return ids;
+    if (!(this.root.windowFocused || document.hasFocus()) || document.visibilityState === "hidden") return ids;
     const add = (tab: Tab | null) => {
       if (!tab) return;
       for (const p of panesOf(tab.root)) if (p.type === "terminal") ids.add(p.session);
@@ -1157,6 +1193,36 @@ export class AppModel {
     if (s.activeHost === this.hostKey && s.focusArea === "main") add(activeTab(s.layouts[s.active]));
     if (s.floating.open && this.floatingModel() === this && s.focusArea === "floating") add(activeTab(s.layouts[FLOATING_WORKSPACE]));
     return ids;
+  }
+
+  /**
+   * 지금 보고 있는 세션들을 데몬에 알린다. 데몬은 이 세션들에는 폰 알림을 보내지 않는다
+   * (데스크톱 화면이 띄운 알림과 겹치지 않게 `watchedSessionIds` 하나를 기준으로 삼는다)
+   */
+  private reportWatching() {
+    const host = this.services.host;
+    if (typeof host.setWatching !== "function") return;
+    const current = () => [...this.watchedSessionIds(this.get())].sort((a, b) => a - b);
+    const keyOf = (sessions: SessionId[]) => sessions.join(",");
+    const key = keyOf(current());
+    if (this.watchingSent === key) return;
+    this.watchingSupported ??= host.daemon().then(
+      (d) => (d.protocol?.[0] ?? 0) >= 1 && (d.protocol?.[1] ?? 0) >= WATCHING_PROTOCOL_MINOR,
+      () => {
+        this.watchingSupported = null;
+        return false;
+      },
+    );
+    void this.watchingSupported.then((ok) => {
+      if (!ok) return;
+      const sessions = current();
+      const next = keyOf(sessions);
+      if (this.watchingSent === next) return;
+      this.watchingSent = next;
+      void host.setWatching?.(sessions).catch(() => {
+        if (this.watchingSent === next) this.watchingSent = null;
+      });
+    });
   }
 
   /** 세션 하나의 알릴 일이 생긴 때. 팀 리더가 팀원을 기다리는 동안의 중간 턴은 빼고 본다 */
@@ -1371,7 +1437,7 @@ export class AppModel {
     localStorage.setItem(RECENT_KEY, JSON.stringify(recent));
     this.set({ active: ws, activeHost: this.hostKey, focusArea: "main", recent });
     // 새로 고른 워크스페이스의 활성 탭만 읽음으로 둔다. 다른 탭의 안 읽음은 남는다
-    this.markVisibleSeen();
+    this.markActiveTabSeen(ws);
     void this.refreshStatus(ws);
   };
 
@@ -1441,7 +1507,7 @@ export class AppModel {
     before.markVisibleSeen();
     this.set({ focusArea: a });
     const next = a === "floating" ? this.root.floatingModel() : this.root.activeModel();
-    next.markVisibleSeen();
+    next.markActiveTabSeen(a === "floating" ? FLOATING_WORKSPACE : next.get().active);
   };
 
   // ---- 알림 ----
@@ -1511,7 +1577,8 @@ export class AppModel {
       const m = this.hostModel(e.host);
       // 아직 읽지 못한 호스트는 칸이 있는지 알 수 없다
       if (!m?.loaded || m.loading || e.kind === "test") return false;
-      return m.watching(e.session) || !paneOfSession(Object.values(m.get().layouts), e.session);
+      // 보고 있는 칸이거나, 이미 안 읽은 알림이 아니면(다음 턴이 시작됐거나 읽음 처리됨) 목록에서도 읽음으로 맞춘다
+      return m.watching(e.session) || !m.sessionUnread(e.session, m.get());
     });
   }
 
@@ -1757,7 +1824,12 @@ export class AppModel {
     const ws = this.currentWorkspace();
     void this.op({ op: "equalize", tab: { by: "active", value: ws } });
   };
-  selectTab = (id: number) => void this.op({ op: "select_tab", tab: { by: "id", value: id } });
+  selectTab = (id: number) => {
+    // 누른 탭은 창 포커스 상태와 상관없이 본 것으로 친다 (포커스 판정이 늦거나 어긋나도 알림이 남지 않게)
+    const tab = Object.values(this.get().layouts).flatMap((l) => l.tabs).find((t) => t.id === id);
+    if (tab) this.markSessionsSeen(panesOf(tab.root).flatMap((p) => (p.type === "terminal" ? [p.session] : [])));
+    void this.op({ op: "select_tab", tab: { by: "id", value: id } });
+  };
   closeTab = (id: number) => {
     const tab = Object.values(this.get().layouts).flatMap((l) => l.tabs).find((t) => t.id === id);
     this.guardClose(tab ? panesOf(tab.root).map((p) => p.id) : [], "탭을", () => void this.op({ op: "close_tab", tab: { by: "id", value: id } }));

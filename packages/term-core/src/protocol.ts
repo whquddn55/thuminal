@@ -297,6 +297,9 @@ export const CLAUDE_PROFILE_USAGE_PROTOCOL_MINOR = 21;
 /** 데몬 프로토콜 부 판이 이 값 이상이어야 claude 구조화 채팅(`chat_send` · `chat_answer` · `chat_control` · `agent_chat_patch`)이 된다 */
 export const STRUCTURED_CHAT_PROTOCOL_MINOR = 24;
 
+/** 데몬 프로토콜 부 판이 이 값 이상이어야 화면이 보고 있는 세션(`set_watching`)을 알려 폰 알림에서 거른다 */
+export const WATCHING_PROTOCOL_MINOR = 25;
+
 /** `exec` 결과 (Rust `ExecResult`). 출력은 하나마다 4MB 까지 */
 export interface ExecResult {
   /** 신호로 끝났거나 시간이 넘어 멈췄으면 null */

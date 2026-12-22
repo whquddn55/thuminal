@@ -405,11 +405,11 @@ impl Workspace {
     }
 
     /// 티켓에 연결된 워크트리를 그 티켓 상태의 그룹에 넣는다. 연결이 없는 워크트리는 그룹 밖으로 뺀다.
-    /// 그룹은 언제나 티켓 상태 셋이라 사용자가 만든 그룹은 이때 사라진다
+    /// 그룹은 티켓 상태 셋 중 워크트리가 든 것만 남긴다 (빈 상태 그룹은 사이드바에 보이지 않는다)
     pub fn sync_ticket_groups(&self, repo: &str, assign: &std::collections::BTreeMap<String, String>) -> Result<(), WorkspaceError> {
         let root = self.repo_path(repo)?;
         let list = self.worktrees(Some(repo))?;
-        self.worktree_groups.lock().unwrap().insert(root.clone(), Self::ticket_groups());
+        let mut used = std::collections::HashSet::new();
         {
             let mut meta = self.meta.lock().unwrap();
             for w in &list {
@@ -417,9 +417,21 @@ impl Workspace {
                     continue;
                 }
                 let group = assign.get(&w.path).and_then(|s| Self::ticket_group_id(s)).map(str::to_string);
+                if let Some(g) = &group {
+                    used.insert(g.clone());
+                }
                 meta.entry(PathBuf::from(&w.path)).or_default().group = group;
             }
             meta.retain(|_, m| !m.is_empty());
+        }
+        let groups: Vec<WorktreeGroup> = Self::ticket_groups().into_iter().filter(|g| used.contains(&g.id)).collect();
+        {
+            let mut all = self.worktree_groups.lock().unwrap();
+            if groups.is_empty() {
+                all.remove(&root);
+            } else {
+                all.insert(root.clone(), groups);
+            }
         }
         let repos = self.repos.lock().unwrap().clone();
         self.save(&repos)?;

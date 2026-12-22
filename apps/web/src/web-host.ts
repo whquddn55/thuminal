@@ -395,6 +395,10 @@ export class WebHostApi implements HostApi {
     return this.req({ type: "set_labels", session: id, labels });
   }
 
+  setWatching(sessions: SessionId[]): Promise<void> {
+    return this.req({ type: "set_watching", sessions });
+  }
+
   kill(id: SessionId): Promise<void> {
     return this.req({ type: "kill", session: id });
   }

@@ -365,6 +365,10 @@ export class TauriHostApi implements HostApi {
     return this.call("set_labels", { id, labels });
   }
 
+  setWatching(sessions: SessionId[]): Promise<void> {
+    return this.req({ type: "set_watching", sessions });
+  }
+
   kill(id: SessionId): Promise<void> {
     return this.call("kill", { id });
   }

@@ -172,6 +172,7 @@ impl Server {
             }
         }
         self.manager.detach_all(conn);
+        self.remote.push.clear_watching(conn);
         if let Some(e) = events {
             e.abort();
         }
@@ -231,6 +232,10 @@ impl Server {
                 m.read_screen(session, format, scrollback).await.map(|text| Response::Screen { text })
             }
             Request::SetLabels { session, labels } => m.set_labels(session, labels).map(|session| Response::Session { session }),
+            Request::SetWatching { sessions } => {
+                self.remote.push.set_watching(conn, sessions);
+                Ok(Response::Ok)
+            }
             Request::ReportAgentUsage { session, usage } => m.report_usage(session, usage).map(|()| Response::Ok),
             Request::ReportAgent {
                 session,
@@ -545,14 +550,19 @@ impl Server {
             | Request::WriteFile { worktree, .. } => Some(worktree.clone()),
             _ => None,
         };
+        let manager = self.manager.clone();
         let result = tokio::task::spawn_blocking(move || -> Result<Response, WorkspaceError> {
             Ok(match req {
                 Request::AddRepo { path } => {
                     let repo = ws.add_repo(std::path::Path::new(&path))?;
+                    manager.sync_ticket_groups(&repo.id);
                     Response::Repo { repo }
                 }
                 Request::AddRepos { path } => {
                     let repos = ws.add_repos(std::path::Path::new(&path))?;
+                    for r in &repos {
+                        manager.sync_ticket_groups(&r.id);
+                    }
                     Response::Repos { repos }
                 }
                 Request::UpdateWorktree { path, name, pinned, parent, group } => {
@@ -649,6 +659,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::SendText { .. } => "send_text",
         Request::ReadScreen { .. } => "read_screen",
         Request::SetLabels { .. } => "set_labels",
+        Request::SetWatching { .. } => "set_watching",
         Request::ReportAgent { .. } => "report_agent",
         Request::Kill { .. } => "kill",
         Request::Remove { .. } => "remove",

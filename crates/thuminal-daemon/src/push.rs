@@ -7,7 +7,7 @@
 //!   데몬 · 폰에만 있다. 데몬 폴더에 `fcm-service-account.json` 이 있으면 그것을 먼저 쓴다 (개발 빌드). 둘 다 없으면 보내지 않는다.
 //! - 2분 안에 이 컴퓨터 앞(웹 화면 밖의 데스크톱 앱 · CLI)에서 입력이 있었으면 보내지 않는다. 그때는 데스크톱 앱이 알린다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -76,6 +76,8 @@ pub struct Push {
     access: tokio::sync::Mutex<Option<(String, u64)>>,
     /// 웹 화면 밖 연결에서 마지막으로 입력한 때 (ms)
     desk_input_at: AtomicU64,
+    /// 연결마다 그 화면이 지금 보고 있는 세션들 (`SetWatching`). 이 세션은 폰으로 보내지 않는다
+    watching: Mutex<HashMap<u64, HashSet<SessionId>>>,
     http: OnceLock<reqwest::Client>,
 }
 
@@ -92,6 +94,7 @@ impl Push {
             phones: Mutex::new(phones),
             access: Default::default(),
             desk_input_at: AtomicU64::new(0),
+            watching: Mutex::new(HashMap::new()),
             http: OnceLock::new(),
         })
     }
@@ -136,6 +139,27 @@ impl Push {
         if client != WEB_CLIENT {
             self.desk_input_at.store(now_ms(), Ordering::Relaxed);
         }
+    }
+
+    /// 이 연결의 화면이 지금 보고 있는 세션들을 바꾼다. 빈 목록이면 지운다
+    pub fn set_watching(&self, conn: u64, sessions: Vec<SessionId>) {
+        let sessions: HashSet<SessionId> = sessions.into_iter().collect();
+        let mut all = self.watching.lock().unwrap();
+        if sessions.is_empty() {
+            all.remove(&conn);
+        } else {
+            all.insert(conn, sessions);
+        }
+    }
+
+    /// 연결이 끝났다. 그 연결이 보고 있다고 알린 세션을 뺀다
+    pub fn clear_watching(&self, conn: u64) {
+        self.watching.lock().unwrap().remove(&conn);
+    }
+
+    /// 어느 연결이든 이 세션을 보고 있으면 폰 알림을 보내지 않는다 (데스크톱 화면이 띄운 알림과 겹치지 않게)
+    fn is_watched(&self, session: SessionId) -> bool {
+        self.watching.lock().unwrap().values().any(|s| s.contains(&session))
     }
 
     fn client(&self) -> &reqwest::Client {
@@ -516,6 +540,7 @@ pub async fn watch(server: Arc<Server>) {
         };
         if push.phones.lock().unwrap().is_empty()
             || now_ms().saturating_sub(push.desk_input_at.load(Ordering::Relaxed)) < DESK_QUIET_MS
+            || push.is_watched(session)
         {
             continue;
         }
@@ -629,6 +654,22 @@ mod tests {
         let ask = session(Some(agent(AgentState::NeedsAttention, None)));
         let working = mate(AgentState::Working, None, now - 10_000, 0);
         assert_eq!(notice_for(Some(&leader_working), &ask, &[working], None, now).unwrap().kind, "attention");
+    }
+
+    #[test]
+    fn watching_sessions_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let push = Push::load(dir.path());
+        push.set_watching(1, vec![SessionId(5), SessionId(7)]);
+        push.set_watching(2, vec![SessionId(7)]);
+        assert!(push.is_watched(SessionId(5)));
+        assert!(push.is_watched(SessionId(7)));
+        assert!(!push.is_watched(SessionId(6)));
+        push.clear_watching(1);
+        assert!(!push.is_watched(SessionId(5)));
+        assert!(push.is_watched(SessionId(7)));
+        push.set_watching(2, Vec::new());
+        assert!(!push.is_watched(SessionId(7)));
     }
 
     #[test]

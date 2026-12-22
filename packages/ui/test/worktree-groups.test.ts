@@ -52,13 +52,20 @@ describe("arrangeWorktrees", () => {
     expect(paths(r.loose)).toEqual(["/b"]);
   });
 
-  it("티켓 상태 그룹은 워크트리가 있어도 사이드바에 묶지 않는다 (워크트리 목록이 상태별로 섞이지 않는다)", () => {
+  it("워크트리가 든 티켓 상태 그룹만 보이고 비어 있는 상태 그룹은 숨긴다", () => {
     const groups = [g("ticket:todo"), g("ticket:doing"), g("ticket:done")];
-    const all = [wt("/m", { main: true }), wt("/a", { group: "ticket:done" }), wt("/b", { group: "ticket:todo" })];
+    const all = [wt("/m", { main: true }), wt("/a", { group: "ticket:done" }), wt("/b", { group: "ticket:doing" })];
     const r = arrangeWorktrees(all, all, groups);
-    expect(r.groups).toEqual([]);
+    expect(r.groups.map((x) => [x.group.id, paths(x.members)])).toEqual([
+      ["ticket:doing", ["/b"]],
+      ["ticket:done", ["/a"]],
+    ]);
     expect(paths(r.main)).toEqual(["/m"]);
-    expect(paths(r.loose)).toEqual(["/a", "/b"]);
+    expect(paths(r.loose)).toEqual([]);
+    // 워크트리가 하나도 연결되지 않으면 상태 그룹 셋 다 안 보인다
+    const none = arrangeWorktrees([wt("/m", { main: true }), wt("/a")], [wt("/m", { main: true }), wt("/a")], groups);
+    expect(none.groups).toEqual([]);
+    expect(paths(none.loose)).toEqual(["/a"]);
   });
 });
 

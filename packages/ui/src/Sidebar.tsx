@@ -87,7 +87,7 @@ import { TICKETS_PROTOCOL_MINOR } from "@thuminal/term-core";
 import { openTickets } from "./tickets/board";
 import { type AppModel, type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
-import { arrangeWorktrees, effectiveGroup, groupColorVar, groupFoldKey, visibleWorktreeGroups } from "./worktree-groups";
+import { arrangeWorktrees, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
 
 function copy(text: string) {
   void navigator.clipboard.writeText(text).catch(() => undefined);
@@ -845,7 +845,7 @@ function WorktreeCard({ w, subtitle, host, unreadOnly }: { w: WorktreeInfo; subt
   const parentChoices = siblings.filter((x) => !below.has(x.path) && x.path !== w.parent);
   // 워크트리 그룹: 옛 데몬은 저장소에 groups 를 주지 않는다 (그때는 메뉴를 숨긴다)
   const repoGroups = useApp((s: AppState) => s.repos.find((r) => r.id === w.repo)?.groups);
-  const groups = visibleWorktreeGroups(repoGroups ?? []);
+  const groups = repoGroups ?? [];
   const mine = effectiveGroup(w, [w, ...siblings], groups);
   const mineGroup = groups.find((g) => g.id === mine);
   return (
@@ -994,7 +994,20 @@ function WorkspaceCard({
         !active && "thm-card-hover",
         dropHere && "border-drop/60 bg-drop/15",
       )}
-      onClick={() => model.select(ws)}
+      onClick={() => {
+        // 안 읽음 묶음에서 카드를 누르면 워크스페이스만 고르지 않고 안 읽은 탭으로 바로 간다
+        if (unreadOnly) {
+          const unreadTab = model
+            .unreadTabs()
+            .filter((x) => x.ws === ws)
+            .sort((a, b) => b.at - a.at)[0];
+          if (unreadTab) {
+            model.revealSession(unreadTab.session);
+            return;
+          }
+        }
+        model.select(ws);
+      }}
       onKeyDown={onKeyDown}
     >
       <div className="flex w-full min-w-0 items-start gap-0.5">

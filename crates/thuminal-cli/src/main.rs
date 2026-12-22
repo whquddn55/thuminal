@@ -10,6 +10,7 @@ mod guard;
 mod layout;
 mod profile;
 mod remote;
+mod tickets;
 mod workspace;
 
 use std::collections::BTreeMap;
@@ -54,6 +55,8 @@ enum Command {
     /// 워크트리 만들기, 지우기, 보기
     #[command(subcommand, alias = "worktree")]
     Wt(workspace::WtCmd),
+    /// 저장소 티켓 보기, 만들기, 고치기, 옮기기 (예: thuminal ticket ls)
+    Ticket(tickets::TicketArgs),
     /// 원격 접속 (폰·다른 컴퓨터 브라우저가 Tailscale 로 붙는다)
     #[command(subcommand)]
     Remote(RemoteCmd),
@@ -1027,6 +1030,7 @@ async fn run(cli: Cli) -> Res<ExitCode> {
         Command::Term(cmd) => return term(cmd).await,
         Command::Repo(cmd) => workspace::repo(&connect().await?, cmd).await?,
         Command::Wt(cmd) => workspace::wt(&connect().await?, cmd).await?,
+        Command::Ticket(args) => tickets::run(&connect().await?, args).await?,
         Command::Pane(args) => layout::pane(&connect().await?, args).await?,
         Command::Tab(args) => layout::tab(&connect().await?, args).await?,
         Command::Layout(args) => layout::layout(&connect().await?, args).await?,

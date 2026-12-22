@@ -762,6 +762,8 @@ pub enum Request {
         scrollback: bool,
     },
     SetLabels { session: SessionId, labels: BTreeMap<String, String> },
+    /// 화면이 지금 보고 있는 세션들 (앞에 있는 창의 보이는 탭). 폰 알림(`push.rs`)은 이 세션은 보내지 않는다 (minor 25)
+    SetWatching { sessions: Vec<SessionId> },
     /// 에이전트 훅이 보내는 알림. `event` 는 훅 이름 (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse,
     /// PostToolUseFailure, PermissionRequest, Notification, Stop, StopFailure, SessionEnd).
     /// 나머지 필드는 훅 JSON 에서 그대로 옮긴 것이고 없으면 비운다

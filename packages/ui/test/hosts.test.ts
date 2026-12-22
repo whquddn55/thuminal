@@ -46,7 +46,7 @@ Object.assign(globalThis, {
 /** 창 포커스가 바뀐 것을 화면에 알린다 */
 function setFocus(on: boolean) {
   focused = on;
-  for (const cb of windowListeners.get("focus") ?? []) cb();
+  for (const cb of windowListeners.get(on ? "focus" : "blur") ?? []) cb();
   for (const cb of documentListeners.get("visibilitychange") ?? []) cb();
 }
 
@@ -97,15 +97,20 @@ interface Fake {
   api: HostApi;
   emit(e: DaemonEvent): void;
   ops: unknown[];
+  /** 데몬에 알린 시청 세션들 (보낸 차례) */
+  watching: number[][];
 }
 
 function fakeHost(hostId: string | undefined, data: { sessions: SessionInfo[]; worktrees: WorktreeInfo[]; layouts: WorkspaceLayout[] }): Fake {
   const listeners = new Set<(e: DaemonEvent) => void>();
   const ops: unknown[] = [];
+  const watching: number[][] = [];
   const api = {
     hostId,
     isRemote: hostId !== undefined,
+    daemon: async () => ({ engine: "ghostty", version: "0.3.0", protocol: [1, 25] }),
     onEvent: (cb: (e: DaemonEvent) => void) => (listeners.add(cb), () => listeners.delete(cb)),
+    setWatching: async (sessions: number[]) => void watching.push([...sessions].sort((a, b) => a - b)),
     listSessions: async () => data.sessions,
     listRepos: async () => [{ id: "r1", name: "proj", path: WT }],
     listGroups: async () => [],
@@ -119,7 +124,7 @@ function fakeHost(hostId: string | undefined, data: { sessions: SessionInfo[]; w
       return { layouts: [], created: [] };
     },
   } as unknown as HostApi;
-  return { api, emit: (e) => listeners.forEach((l) => l(e)), ops };
+  return { api, emit: (e) => listeners.forEach((l) => l(e)), ops, watching };
 }
 
 const remoteHost = (id: string, state: RemoteHost["state"] = "connected"): RemoteHost => ({
@@ -426,7 +431,7 @@ describe("호스트 모델", () => {
 
   it("알림: 창이 뒤에 있으면 활성 탭 알림도 안 읽음이고, 창이 앞에 오면 함께 읽음이 된다", async () => {
     const { root, local, notify, layout3 } = await setupTabs();
-    focused = false;
+    setFocus(false);
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
     local.emit({ type: "session_updated", session: session(1, { agent }) });
@@ -471,6 +476,96 @@ describe("호스트 모델", () => {
       { tab: 103, session: 3 },
     ]);
     expect(root.unreadTabCount(WT)).toBe(2);
+  });
+
+  it("보는 중: 보고 있는 탭의 세션을 데몬에 알리고, 다른 탭·창 뒤로 가면 바꾼다", async () => {
+    const { root, local, layout3 } = await setupTabs();
+    await flush();
+    expect(local.watching.at(-1)).toEqual([1]);
+    const next = { ...layout3, active_tab: 102 };
+    Object.assign(local.api, { layout: async () => ({ layouts: [next], created: [] }) });
+    root.selectTab(102);
+    await flush();
+    expect(local.watching.at(-1)).toEqual([2]);
+    setFocus(false);
+    await flush();
+    expect(local.watching.at(-1)).toEqual([]);
+    setFocus(true);
+    await flush();
+    expect(local.watching.at(-1)).toEqual([2]);
+  });
+
+  it("알림: 창이 앞에 있으면 document.hasFocus 가 false 여도 보고 있는 탭은 알리지 않는다", async () => {
+    const { root, local, notify, layout3 } = await setupTabs();
+    // WebKitGTK 처럼 document.hasFocus() 가 실제 창 포커스와 어긋나도 window focus 이벤트로 따로 든 focus 상태를 본다
+    focused = false;
+    const at = Date.now() + 1000;
+    const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
+    local.emit({ type: "session_updated", session: session(1, { agent }) });
+    await flush();
+    expect(notify).not.toHaveBeenCalled();
+    expect(root.unreadTab(WT, layout3.tabs[0])).toBe(false);
+    expect(noticeEntries()).toHaveLength(0);
+  });
+
+  it("알림: 턴이 끝난 뒤 새 턴이 시작되면 탭 종은 사라지고 알림 목록의 옛 알림도 읽음이 된다", async () => {
+    const { root, local } = await setupTabs();
+    const at = Date.now() + 1000;
+    const done = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
+    local.emit({ type: "session_updated", session: session(2, { agent: done }) });
+    await flush();
+    expect(root.unreadTab(WT, { id: 102, title: null, root: { type: "pane", pane: { id: 202, type: "terminal", session: 2 } }, focused: 202, zoomed: null })).toBe(true);
+    expect(noticeEntries().filter((e) => !e.read)).toHaveLength(1);
+    // 새 프롬프트로 상태가 working 이 되면 turn_ended_at 이 비고, 그 세션은 더 안 읽음이 아니다
+    const working = { ...done, state: "working" as const, updated_at: at + 1000, turn_ended_at: null };
+    local.emit({ type: "session_updated", session: session(2, { agent: working }) });
+    await flush();
+    expect(root.unreadTabs()).toEqual([]);
+    expect(noticeEntries().every((e) => e.read)).toBe(true);
+  });
+
+  it("안 읽음: 창이 뒤에 있어도 탭을 직접 고르면 그 탭은 읽음이 된다", async () => {
+    const { root, local, layout3 } = await setupTabs();
+    Object.assign(local.api, { layout: async () => ({ layouts: [layout3], created: [] }) });
+    setFocus(false);
+    const at = Date.now() + 1000;
+    const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
+    local.emit({ type: "session_updated", session: session(2, { agent }) });
+    await flush();
+    expect(root.unreadTab(WT, layout3.tabs[1])).toBe(true);
+    root.selectTab(102);
+    await flush();
+    expect(root.unreadTab(WT, layout3.tabs[1])).toBe(false);
+  });
+
+  it("안 읽음: 플로팅 패널을 열면 플로팅의 모든 안 읽은 탭이 읽음이 된다", async () => {
+    const floating: WorkspaceLayout = {
+      workspace: "floating",
+      tabs: [
+        { id: 201, title: null, root: { type: "pane", pane: { id: 301, type: "terminal", session: 11 } }, focused: 301, zoomed: null },
+        { id: 202, title: null, root: { type: "pane", pane: { id: 302, type: "terminal", session: 12 } }, focused: 302, zoomed: null },
+      ],
+      active_tab: 201,
+    };
+    const local = fakeHost(undefined, {
+      sessions: [session(1), session(11), session(12)],
+      worktrees: [worktree(WT)],
+      layouts: [layout(WT, 1, 1, 1), floating],
+    });
+    Object.assign(local.api, { notify: vi.fn(async () => undefined) });
+    const services = { host: local.api, engines: {}, renderer: () => null, scrollback: 100 } as unknown as Store.AppModel["services"];
+    const root = new S.AppModel(services);
+    await root.start({ gitStatus: false });
+    await flush();
+    const at = Date.now() + 1000;
+    const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
+    local.emit({ type: "session_updated", session: session(11, { agent }) });
+    local.emit({ type: "session_updated", session: session(12, { agent }) });
+    await flush();
+    expect(root.unread("floating")).toBe(true);
+    await root.toggleFloating();
+    await flush();
+    expect(root.unread("floating")).toBe(false);
   });
 
   it("알림: 읽지 않은 탭의 알림은 하나만 남고, 모두 읽기로 탭 · 기록을 함께 지운다", async () => {
