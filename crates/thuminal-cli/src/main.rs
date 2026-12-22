@@ -511,15 +511,31 @@ fn usage_from_statusline_with_size(v: &serde_json::Value, account: Option<String
     let int = |p: &str| v.pointer(p).and_then(|x| x.as_u64().or_else(|| x.as_f64().map(|f| f.max(0.0) as u64)));
     let pct = |p: &str| v.pointer(p).and_then(|x| x.as_f64()).map(|f| f.clamp(0.0, 100.0).round() as u32);
     let cents = |p: &str| v.pointer(p).and_then(|x| x.as_f64()).map(|f| (f.max(0.0) * 100.0).round() as u64);
-    let used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| int(&format!("/context_window/current_usage/{k}"))).sum::<u64>();
-    let context_pct = pct("/context_window/used_percentage");
-    let context_size = int("/context_window/context_window_size").filter(|&n| n > 0).or(env_size);
-    // 쓴 양이 없고 비율만 오면 창 크기로 되돌려 센다 (공급자 호환 서버의 상태 줄 JSON)
-    let context_tokens = (used > 0).then_some(used).or_else(|| {
-        let p = context_pct?;
+    let current = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+        .iter()
+        .filter_map(|k| int(&format!("/context_window/current_usage/{k}")))
+        .sum::<u64>();
+    let explicit_size = int("/context_window/context_window_size").filter(|&n| n > 0);
+    let context_size = explicit_size.or(env_size);
+    // used_percentage 는 auto-compact 창 기준이다 (앱도 그 기준으로 보여 준다)
+    let raw_pct = pct("/context_window/used_percentage");
+    // 마지막 요청이 쓴 양. current_usage 가 잠깐 null 이면(새 요청을 보내는 동안) 옛 값을 지우지 않게 비운다
+    let used = (current > 0)
+        .then_some(current)
+        .or_else(|| int("/context_window/total_input_tokens").filter(|&n| n > 0));
+    let has_current = v.pointer("/context_window/current_usage").is_some();
+    let context_tokens = used.or_else(|| {
+        // current_usage 없이 비율만 오는 공급자 호환 서버의 상태 줄 JSON. 전체 창 크기가 오면 비율이
+        // auto-compact 창 기준일 수 있어 창 크기로 되돌려 세지 않는다 (과하게 부풀려진다)
+        if has_current || explicit_size.is_some() {
+            return None;
+        }
+        let p = raw_pct?;
         let s = context_size?;
         (p > 0).then(|| ((s as f64) * (p as f64) / 100.0).round() as u64).filter(|&n| n > 0)
     });
+    // 비율 0 은 새 요청을 보내는 동안 current_usage 가 빈 잠깐일 때 온다. 실제 쓴 양이 없으면 비운다
+    let context_pct = raw_pct.filter(|p| *p > 0 || context_tokens.is_some());
     thuminal_protocol::AgentUsage {
         model_id: text("/model/id"),
         model_name: text("/model/display_name"),
@@ -1373,6 +1389,18 @@ mod tests {
         );
         // 첫 답 전에는 쓴 토큰이 없다
         assert_eq!(usage_from_statusline_with_size(&serde_json::json!({"context_window": {"current_usage": null}}), None, None).context_tokens, None);
+        // 새 요청을 보내는 동안 current_usage 가 null 로 오고 used_percentage 가 0 이어도 옛 컨텍스트를 0% 로 덮지 않는다
+        let v = serde_json::json!({"context_window": {"context_window_size": 1_000_000, "used_percentage": 0, "current_usage": null}});
+        let u = usage_from_statusline_with_size(&v, None, None);
+        assert_eq!((u.context_tokens, u.context_pct), (None, None));
+        // 비율은 auto-compact 창 기준 그대로 쓴다 (전체 창 1M 으로 다시 세지 않는다)
+        let v = serde_json::json!({"context_window": {"context_window_size": 1_000_000, "used_percentage": 34, "current_usage": {"input_tokens": 1000, "cache_read_input_tokens": 135000}}});
+        let u = usage_from_statusline_with_size(&v, None, None);
+        assert_eq!((u.context_tokens, u.context_size, u.context_pct), (Some(136_000), Some(1_000_000), Some(34)));
+        // 전체 창 크기와 비율만 오면(auto-compact 기준) 창 크기로 토큰을 되돌려 세지 않는다
+        let v = serde_json::json!({"context_window": {"context_window_size": 1_000_000, "used_percentage": 34, "current_usage": null}});
+        let u = usage_from_statusline_with_size(&v, None, None);
+        assert_eq!((u.context_tokens, u.context_pct), (None, Some(34)));
         // 공급자 호환 서버처럼 창 크기가 오지 않으면 프로파일 env 의 값으로 대신하고, 비율만 있으면 쓴 양을 센다
         let v = serde_json::json!({"context_window": {"used_percentage": 10}});
         let u = usage_from_statusline_with_size(&v, None, Some(470_000));

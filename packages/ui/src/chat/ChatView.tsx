@@ -2267,7 +2267,9 @@ function StatusLine({
   const effort = u?.effort ?? status.effort ?? null;
   const used = u?.context_tokens ?? status.context_tokens ?? null;
   const size = u?.context_size ?? status.context_window ?? null;
+  // 비율은 데몬이 준 auto-compact 창 기준 값을 쓴다 (모델의 전체 창으로 다시 세면 실제보다 작게 보인다)
   const pct = u?.context_pct ?? (used !== null && size ? Math.min(100, Math.round((used / size) * 100)) : null);
+  const usedLabel = used === null ? "–" : tokenLabel(used);
   const tone = (p: number) => (p >= 85 ? "text-agent-failed" : p >= 60 ? "text-agent-attention" : "");
   const trigger =
     "flex h-[22px] items-center gap-1 rounded-full border border-primary/10 bg-primary/5 px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
@@ -2341,7 +2343,7 @@ function StatusLine({
         {spend}
         <span
           className="inline-flex items-center gap-1.5 tabular-nums"
-          title={used === null ? "컨텍스트 사용량" : `컨텍스트 ${tokenLabel(used)}${size ? ` / ${tokenLabel(size)} (${pct}%)` : ""}`}
+          title={used === null ? "컨텍스트 사용량" : `컨텍스트 ${used.toLocaleString("en-US")} 토큰${pct !== null ? ` · auto-compact 기준 ${pct}%` : ""}`}
         >
           <span className={cn(pct !== null && tone(pct))}>컨텍스트</span>
           {pct !== null && (
@@ -2352,7 +2354,8 @@ function StatusLine({
               />
             </span>
           )}
-          <span className={cn("tabular-nums", pct !== null && tone(pct))}>{pct !== null ? `${pct}%` : used === null ? "–" : tokenLabel(used)}</span>
+          <span className={cn(pct !== null && tone(pct))}>{usedLabel}</span>
+          {pct !== null && <span className={cn("tabular-nums", tone(pct))}>{pct}%</span>}
         </span>
         {u?.account && <span className="max-w-40 truncate" title={u.account}>{u.account.split("@")[0]}</span>}
       </span>

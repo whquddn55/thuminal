@@ -1037,10 +1037,31 @@ impl Manager {
         let info = {
             let mut i = h.info.lock().unwrap();
             let Some(a) = i.agent.as_mut() else { return Ok(()) };
-            if a.usage.as_ref() == Some(&usage) {
+            // 상태 줄은 새 요청을 보내는 동안 컨텍스트를 비워 보내기도 한다. 같은 모델이면 옛 컨텍스트 값을 남긴다
+            let mut next = usage;
+            if let Some(old) = a.usage.as_ref()
+                && (next.model_id.is_none() || old.model_id.is_none() || next.model_id == old.model_id)
+            {
+                if next.context_tokens.is_none() {
+                    next.context_tokens = old.context_tokens;
+                }
+                if next.context_size.is_none() {
+                    next.context_size = old.context_size;
+                }
+                if next.context_pct.is_none() {
+                    next.context_pct = old.context_pct;
+                }
+            }
+            // 토큰과 창을 알면 비율을 다시 센다 (옛 비율 · 상태 줄의 auto-compact 기준 비율이 남지 않게)
+            if let (Some(t), Some(s)) = (next.context_tokens, next.context_size)
+                && s > 0
+            {
+                next.context_pct = Some(((t as f64 / s as f64) * 100.0).round().clamp(0.0, 100.0) as u32);
+            }
+            if a.usage.as_ref() == Some(&next) {
                 return Ok(());
             }
-            a.usage = Some(usage);
+            a.usage = Some(next);
             i.clone()
         };
         let _ = self.events.send(Event::SessionUpdated { session: info });

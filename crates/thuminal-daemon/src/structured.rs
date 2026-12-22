@@ -527,6 +527,7 @@ impl ChatState {
         if let Some(total) = num("totalTokens").filter(|n| *n > 0) {
             self.status.context_tokens = Some(total);
         }
+        // maxTokens 는 auto-compact 창 크기다 (퍼센트의 기준). 전체 모델 창(modelUsage.contextWindow)보다 이 값을 쓴다
         if let Some(max) = num("maxTokens").filter(|n| *n > 0) {
             self.status.context_window = Some(max);
             self.usage.context_size = Some(max);
@@ -534,7 +535,6 @@ impl ChatState {
         if let Some(p) = body.get("percentage").and_then(|v| v.as_f64()) {
             self.usage.context_pct = Some(p.clamp(0.0, 100.0).round() as u32);
         }
-        // 퍼센트를 응답 값으로 쓴 뒤 refresh_usage 가 토큰 · 창에서 다시 계산하지 않게 둘을 맞춘다
         self.push_status(out, before);
     }
 
@@ -1196,7 +1196,10 @@ impl ChatState {
                 if self.status.model.as_deref().is_none_or(|m| m.is_empty() || m.starts_with('<')) {
                     self.status.model = Some(id.clone());
                 }
-                if let Some(cw) = info.get("contextWindow").and_then(Value::as_u64).filter(|w| *w > 0) {
+                if let Some(cw) = info.get("contextWindow").and_then(Value::as_u64).filter(|w| *w > 0)
+                    && self.status.context_window.is_none()
+                {
+                    // auto-compact 창(get_context_usage.maxTokens)을 알기 전에만 전체 창을 대신 쓴다
                     self.status.context_window = Some(cw);
                     self.usage.context_size = Some(cw);
                     if let Some(canonical) = info.get("canonicalModel").and_then(Value::as_str) {
@@ -2679,6 +2682,12 @@ mod tests {
         let mut out = Outcome::default();
         st.apply_context_usage(&json!({"totalTokens":30000,"maxTokens":1000000,"percentage":3}), &mut out);
         assert_eq!((st.status.context_tokens, st.status.context_window), (Some(30000), Some(1000000)));
+        // maxTokens 는 auto-compact 창 크기다. 이것을 퍼센트 기준으로 쓴다
+        st.apply_context_usage(&json!({"totalTokens":136436,"maxTokens":400000,"percentage":34}), &mut out);
+        assert_eq!(
+            (st.status.context_tokens, st.status.context_window, st.usage.context_size, st.usage.context_pct),
+            (Some(136436), Some(400000), Some(400000), Some(34))
+        );
         st.apply_usage_body(&json!({"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":100},"seven_day":{"used_percentage":34}}}), &mut out);
         assert_eq!((st.usage.five_hour_pct, st.usage.five_hour_resets, st.usage.seven_day_pct), (Some(12), Some(100), Some(34)));
         // 실제 get_usage 응답: utilization 은 0~100, resets_at 은 ISO 문자열, 초과 사용량은 extra_usage(센트)
