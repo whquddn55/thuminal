@@ -9,6 +9,7 @@
 
 import {
   ArrowCircleUpIcon,
+  ArrowUpIcon,
   BellIcon,
   DesktopIcon,
   BellSimpleRingingIcon,
@@ -226,6 +227,27 @@ export function Sidebar() {
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
   const remoteHosts = useApp((s) => s.remoteHosts);
   const repoById = new Map(repos.map((r) => [r.id, r]));
+  const unreadTabs = useUnreadTabs();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [unreadHidden, setUnreadHidden] = useState(false);
+  // 안 읽음 묶음이 스크롤 위로 완전히 사라졌으면 위로 가라는 화살표를 띄운다 (sticky 로 공간을 차지하지 않는다)
+  const checkUnreadHidden = () => {
+    const scroller = scrollRef.current;
+    if (!scroller) {
+      setUnreadHidden(false);
+      return;
+    }
+    const section = scroller.querySelector<HTMLElement>("[data-unread-group]");
+    if (!section) {
+      setUnreadHidden(false);
+      return;
+    }
+    setUnreadHidden(section.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top + 2);
+  };
+  useEffect(() => {
+    checkUnreadHidden();
+  }, [unreadTabs.length, collapsed, width, repos.length, remoteHosts.length, update]);
+  const jumpToUnread = () => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
 
   /** 새 워크스페이스를 만들고(프로젝트 `move` 를 옮겨 넣고) 바로 이름을 고치게 한다 */
   const newGroup = async (move: string[] = []) => {
@@ -284,8 +306,9 @@ export function Sidebar() {
         </Tooltip>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-1 pb-2 pl-1 thm-scroll" data-host="">
-        <UnreadGroup localName={groups.find((g) => g.id === DEFAULT_GROUP)?.name ?? ""} />
+      <div className="relative min-h-0 flex-1">
+        <div ref={scrollRef} onScroll={checkUnreadHidden} className="h-full min-h-0 overflow-y-auto overflow-x-hidden pr-1 pb-2 pl-1 thm-scroll" data-host="">
+        <UnreadGroup localName={groups.find((g) => g.id === DEFAULT_GROUP)?.name ?? ""} tabs={unreadTabs} />
         {pinned.length > 0 && (
           <Group label="고정" icon={<PushPinIcon className="size-3" />} collapsed={collapsed.has("@pinned")} onToggle={() => toggle("@pinned")}>
             {pinned.map((w) => (
@@ -352,6 +375,18 @@ export function Sidebar() {
         {repos.length === 0 && (
           <button className="mx-2 mt-2 w-[calc(100%-1rem)] rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-foreground" onClick={() => model.setDialog({ kind: "import-orca" })}>
             Orca에서 프로젝트와 claude 세션 가져오기
+          </button>
+        )}
+        </div>
+        {unreadHidden && (
+          <button
+            type="button"
+            aria-label="위로 스크롤해 안 읽음 보기"
+            title="안 읽은 알림으로 가기"
+            className="absolute top-2 left-1/2 z-10 flex size-7 -translate-x-1/2 items-center justify-center rounded-full bg-orange-500 text-white shadow-[0_4px_12px_rgb(249_115_22/0.45)] ring-2 ring-sidebar transition-colors hover:bg-orange-600 focus-visible:outline-none focus-visible:ring-ring motion-safe:animate-bounce"
+            onClick={jumpToUnread}
+          >
+            <ArrowUpIcon weight="bold" className="size-3.5" />
           </button>
         )}
       </div>
@@ -483,9 +518,8 @@ function UnreadWorktreeCard({ ws, host }: { ws: WorkspaceId; host?: string }) {
 }
 
 /** 안 읽은 탭을 맨 위에 모은다 (설정 · 알림 "안 읽음 묶음"). 프로젝트 목록과 같은 Group · WorktreeCard · AgentRow 를 그대로 쓴다 */
-function UnreadGroup({ localName }: { localName: string }) {
+function UnreadGroup({ localName, tabs }: { localName: string; tabs: ReturnType<typeof useUnreadTabs> }) {
   const on = useApp((s) => s.notify.pinUnread);
-  const tabs = useUnreadTabs();
   const hosts = useApp((s) => s.remoteHosts);
   if (!on || !tabs.length) return null;
   type Entry = { m: AppModel; ws: WorkspaceId; tab: Tab; session: SessionId; at: number; pkey: string; wkey: string };
@@ -507,7 +541,7 @@ function UnreadGroup({ localName }: { localName: string }) {
   }
   // 다른 묶음과 갈리게 알림 색 테두리 · 바탕을 깔고 머리에 개수를 단다 (탭 수를 센다)
   return (
-    <section className="mx-1 mt-1 mb-2 rounded-lg border border-agent-attention/50 bg-agent-attention/10">
+    <section data-unread-group="" className="mx-1 mt-1 mb-2 rounded-lg border border-agent-attention/50 bg-agent-attention/10">
       <div className="flex h-7 items-center gap-2 pr-2 pl-2 text-agent-attention">
         <BellIcon weight="fill" className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-4">안 읽음</span>
