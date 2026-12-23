@@ -47,7 +47,7 @@ import type { Services } from "./services";
 import { agentStatus, type Status, StatusIndicator, statusOf } from "./Sidebar";
 import { AppModel, type AppState, FLOATING_WORKSPACE, ModelContext, OTHER_WORKSPACE, TEAM_LEADER_LABEL, TEAM_NAME_LABEL, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { SizeTakenOverlay, useSizeTaken } from "./size-overlay";
-import { rendererOptions } from "./terminal-font";
+import { createRenderer, NoRenderer } from "./Workspace";
 import { Header } from "./mobile-parts";
 import { FONT_KEY, MOBILE_FONT_SIZE, SettingsScreen, type SettingsPage } from "./MobileSettings";
 import "./styles.css";
@@ -618,14 +618,16 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
 }
 
 /** 폰 글자 크기로 렌더러 하나를 띄운다 (데스크톱 TerminalSurface 와 같고 글자 크기만 바꿀 수 있다) */
-function useRenderer(ref: React.RefObject<HTMLDivElement | null>, fontSize: number): Renderer | null {
+function useRenderer(ref: React.RefObject<HTMLDivElement | null>, fontSize: number): { renderer: Renderer | null; failed: boolean } {
   const model = useModel();
   const [renderer, setRenderer] = useState<Renderer | null>(null);
+  const [failed, setFailed] = useState(false);
   const font = useApp((s) => s.terminalFont);
   useEffect(() => {
-    const { services } = model;
-    const r = services.renderer(ref.current!, rendererOptions(font, fontSize));
+    const r = createRenderer(model, ref.current!, font, fontSize);
     setRenderer(r);
+    setFailed(!r);
+    if (!r) return;
     let raf = 0;
     const loop = () => {
       r.frame();
@@ -638,7 +640,7 @@ function useRenderer(ref: React.RefObject<HTMLDivElement | null>, fontSize: numb
       r.dispose();
     };
   }, [model, ref, font, fontSize]);
-  return renderer;
+  return { renderer, failed };
 }
 
 /**
@@ -758,7 +760,7 @@ function RawTerminalScreen({ ws, session, go, back, canChat, onForget }: { ws: W
   const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem(FONT_KEY)) || MOBILE_FONT_SIZE);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
-  const renderer = useRenderer(surfaceRef, fontSize);
+  const { renderer, failed } = useRenderer(surfaceRef, fontSize);
   const [ctrl, setCtrl] = useState(false);
   const [line, setLine] = useState("");
   const c = model.controller(session);
@@ -859,6 +861,7 @@ function RawTerminalScreen({ ws, session, go, back, canChat, onForget }: { ws: W
       />
       <div ref={surfaceRef} className="relative min-h-0 flex-1" style={{ touchAction: "none" }}>
         <div ref={hostRef} className="absolute inset-x-1 inset-y-0.5" />
+        {failed && <NoRenderer />}
         {/* 데스크톱이나 다른 기기가 세션 크기를 가져갔으면 덮는다. [세션 가져오기] 를 눌러야 폰 크기로 돌아온다 */}
         <SizeTakenOverlay c={c} cols={s?.cols} rows={s?.rows} />
         {(selected || copied) && (

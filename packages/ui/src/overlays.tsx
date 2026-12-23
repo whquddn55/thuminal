@@ -59,23 +59,24 @@ function HostDialogs() {
       return <MarkdownPalette onClose={close} />;
     case "import-orca":
       return <ImportOrcaDialog onClose={close} />;
-    case "confirm":
+    case "confirm": {
+      const back = () => model.setDialog(dialog.back ?? null);
       return (
-        <Dialog open onOpenChange={(o) => !o && close()}>
+        <Dialog open onOpenChange={(o) => !o && back()}>
           <DialogContent className="sm:max-w-[420px]" showCloseButton={false}>
             <DialogHeader>
               <DialogTitle>{dialog.title}</DialogTitle>
               <DialogDescription>{dialog.body}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button variant="outline" onClick={close}>
+              <Button variant="outline" onClick={back}>
                 취소
               </Button>
               <Button
                 variant="destructive"
                 autoFocus
                 onClick={() => {
-                  close();
+                  back();
                   dialog.run();
                 }}
               >
@@ -85,6 +86,7 @@ function HostDialogs() {
           </DialogContent>
         </Dialog>
       );
+    }
     default:
       return null;
   }

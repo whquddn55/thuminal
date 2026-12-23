@@ -43,8 +43,16 @@ export function useIdleScreen(root: AppModel): React.ReactNode {
   /** 띄우기 전 키보드를 받던 요소. 닫으면 돌려준다 */
   const focusRef = useRef<HTMLElement | null>(null);
 
+  /** 닫으면 다시 열 설정창 ([지금 보기] 를 눌렀거나 열어 둔 채 자리를 비웠다) */
+  const settingsRef = useRef<ReturnType<AppModel["get"]>["dialog"]>(null);
+
   const show = () => {
     if (shownRef.current) return;
+    // 열린 메뉴와 창을 닫는다. 남아 있으면 키보드를 도로 가져가고(암호를 치지 못한다), 클릭이 밑의 창으로 간다
+    const { dialog } = root.get();
+    settingsRef.current = dialog?.kind === "settings" ? dialog : null;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    if (root.get().dialog) root.setDialog(null);
     shownRef.current = true;
     const el = document.activeElement;
     focusRef.current = el instanceof HTMLElement && el !== document.body ? el : null;
@@ -65,7 +73,10 @@ export function useIdleScreen(root: AppModel): React.ReactNode {
     setAsking(null);
     const el = focusRef.current;
     focusRef.current = null;
-    if (refocus && el?.isConnected) el.focus();
+    const settings = settingsRef.current;
+    settingsRef.current = null;
+    if (refocus && settings) root.setDialog(settings);
+    else if (refocus && el?.isConnected) el.focus();
   };
   const run = (after: After) => {
     if (after.kind === "close") return hide();
@@ -95,6 +106,16 @@ export function useIdleScreen(root: AppModel): React.ReactNode {
       showNow = null;
     };
   }, []);
+
+  // 떠 있는 동안 새로 열린 창(업데이트 확인 등)도 닫는다
+  useEffect(() => {
+    if (!shown) return;
+    const close = () => {
+      if (shownRef.current && root.get().dialog) root.setDialog(null);
+    };
+    close();
+    return root.store.subscribe(close);
+  }, [root, shown]);
 
   // 암호를 잊었으면 데이터 폴더의 파일로 푼다 (앱을 다시 켤 때 한 번 본다)
   useEffect(() => {

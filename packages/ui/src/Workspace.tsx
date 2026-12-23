@@ -16,7 +16,7 @@ import {
   TerminalWindowIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { isWorktreeWorkspace, type Pane, type PaneNode, type Renderer, type SessionId, type SessionInfo, type Tab, type WorkspaceId } from "@thuminal/term-core";
@@ -29,9 +29,9 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { beginDrag, useDrag } from "./dnd";
 import { activeTab, dropRect, panesOf } from "./layout";
 import { cn } from "./lib/utils";
-import { keyLabel } from "./platform";
+import { IS_WINDOWS, keyLabel } from "./platform";
 import { NewTabMenu } from "./NewTabMenu";
-import { FLOATING_WORKSPACE, teamView, teammatesOf, useApp, useModel } from "./store";
+import { type AppModel, FLOATING_WORKSPACE, teamView, teammatesOf, useApp, useModel } from "./store";
 import { rendererOptions } from "./terminal-font";
 import { agentStatus, StatusIndicator, statusOf } from "./Sidebar";
 import { GalleryButton } from "./ImagePanel";
@@ -44,7 +44,26 @@ import { paneTitle, tabTitle } from "./tab-title";
 
 type Surface = "main" | "floating";
 
-export const RendererContext = createContext<{ renderer: Renderer | null; surface: Surface }>({ renderer: null, surface: "main" });
+/** failed: 이 브라우저에서 그림판을 만들지 못했다 (WebGL2 가 없다) */
+export const RendererContext = createContext<{ renderer: Renderer | null; surface: Surface; failed?: boolean }>({ renderer: null, surface: "main" });
+
+/** 그림판을 만든다. 만들지 못하면 null: 터미널만 못 그리고 나머지 화면(대화 · 파일 · 설정)은 그대로 쓴다 */
+export function createRenderer(model: AppModel, el: HTMLElement, font: Parameters<typeof rendererOptions>[0], fontSize: number): Renderer | null {
+  try {
+    return model.services.renderer(el, rendererOptions(font, fontSize));
+  } catch (e) {
+    console.error("[thuminal]", e);
+    return null;
+  }
+}
+
+export function NoRenderer() {
+  return (
+    <div className="absolute inset-0 grid place-items-center p-4 text-center text-sm text-muted-foreground" role="alert">
+      이 브라우저에서는 WebGL2를 쓸 수 없어 터미널을 그리지 못해요. 브라우저 설정에서 하드웨어 가속을 켜거나 다른 브라우저로 열어 주세요.
+    </div>
+  );
+}
 
 /** 터미널 그림판 하나를 띄우고 그 안에 children 을 그린다. children 의 칸 자리는 모두 이 면 안에 있어야 한다 */
 export function TerminalSurface({ surface, className, children }: { surface: Surface; className?: string; children: React.ReactNode }) {
@@ -52,13 +71,15 @@ export function TerminalSurface({ surface, className, children }: { surface: Sur
   const model = useModel().root;
   const ref = useRef<HTMLDivElement>(null);
   const [renderer, setRenderer] = useState<Renderer | null>(null);
+  const [failed, setFailed] = useState(false);
   // 글꼴이 바뀌면 렌더러를 새로 만든다 (칸 크기를 새 글꼴로 다시 잰다. 터미널 칸은 새 렌더러에 다시 붙는다)
   const font = useApp((s) => s.terminalFont);
   const fontSize = useApp((s) => model.terminalFontSize(s));
   useEffect(() => {
-    const { services } = model;
-    const r = services.renderer(ref.current!, rendererOptions(font, fontSize));
+    const r = createRenderer(model, ref.current!, font, fontSize);
     setRenderer(r);
+    setFailed(!r);
+    if (!r) return;
     let raf = 0;
     const loop = () => {
       r.frame();
@@ -72,7 +93,7 @@ export function TerminalSurface({ surface, className, children }: { surface: Sur
   }, [model, font, fontSize]);
   return (
     <div ref={ref} className={cn("relative min-h-0 min-w-0", className)}>
-      <RendererContext.Provider value={{ renderer, surface }}>{children}</RendererContext.Provider>
+      <RendererContext.Provider value={{ renderer, surface, failed }}>{children}</RendererContext.Provider>
     </div>
   );
 }
@@ -594,7 +615,7 @@ export function TerminalPane({
   layer?: number;
 }) {
   const model = useModel();
-  const { renderer, surface } = useContext(RendererContext);
+  const { renderer, surface, failed } = useContext(RendererContext);
   const ref = useRef<HTMLDivElement>(null);
   const generation = useApp((s) => s.generation);
   // 키보드를 받을 칸: 이 면이 키보드를 받고, 이 칸이 포커스 칸이고, 창이 열려 있지 않을 때
@@ -630,6 +651,7 @@ export function TerminalPane({
   return (
     <>
       <div ref={ref} className="absolute inset-0" />
+      {failed && <NoRenderer />}
       <SizeTakenOverlay c={model.controller(session)} cols={info?.cols} rows={info?.rows} />
     </>
   );
@@ -638,8 +660,14 @@ export function TerminalPane({
 function DocPane({ ws, paneId, doc, onFocus }: { ws: WorkspaceId; paneId: number; doc: DocSpec; onFocus: () => void }) {
   const model = useModel();
   const status = useApp((s) => s.status[ws]);
-  // git 상태가 바뀔 때마다 다시 읽는다
-  const generation = JSON.stringify(status ?? null).length + (status?.files.length ?? 0);
+  // git 상태가 바뀔 때마다 다시 읽는다 (store 는 내용이 달라졌을 때만 새 객체를 넣는다).
+  // 이미 바뀐 파일을 또 고치면 git 상태는 그대로라, 보고 있는 동안 몇 초마다도 읽는다
+  const [generation, reread] = useReducer((n: number) => n + 1, 0);
+  useEffect(reread, [status]);
+  useEffect(() => {
+    const t = window.setInterval(() => document.visibilityState === "visible" && reread(), IS_WINDOWS ? 15_000 : 3_000);
+    return () => window.clearInterval(t);
+  }, []);
   const actions = useMemo<DocActions>(
     () => ({
       update: (doc) => void model.op({ op: "update_doc", pane: { by: "id", value: paneId }, doc: { ...doc } }).catch(model.fail),

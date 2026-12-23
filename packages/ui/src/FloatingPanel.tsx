@@ -124,6 +124,8 @@ export function FloatingPanel() {
       style={style}
       data-floating-panel
       data-browser-cover
+      // 원격 컴퓨터를 비추는 동안 여기에 놓은 것이 로컬로 가지 않게 한다 (dnd.ts)
+      data-host={fm.hostKey}
       onPointerDownCapture={() => !focused && model.setFocusArea("floating")}
     >
       {/* 브라우저 칸 웹뷰를 밑에 깔면 패널 바탕은 이 판이 칠하고 칸 자리만 비운다 (browser-layer.tsx) */}

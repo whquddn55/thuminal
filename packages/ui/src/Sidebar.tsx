@@ -1008,7 +1008,8 @@ function WorkspaceCard({
   const dropHere = useDrag((d) => d.target?.kind === "workspace" && d.target.workspace === ws);
   const status = statusOf(withTeams(sessions, all));
   const agents = sessions.filter((s) => s.agent);
-  const plain = sessions.filter((s) => !s.agent);
+  // 에이전트 없는 터미널은 안 읽은 것만 보는 목록에서만 줄로 보인다 (줄이 "새 알림" 표시라 늘 그리면 모두 새 알림이 된다)
+  const plain = unreadOnly ? sessions.filter((s) => !s.agent) : [];
   const card = useRef<HTMLDivElement>(null);
   // 고른 워크트리가 목록 밖에 있으면 (알림 누르기 · ⌘1~9 로 옮겨 갔다) 보이는 데까지 스크롤한다
   useEffect(() => {

@@ -26,6 +26,7 @@ import {
   OUTSIDE_FILES_PROTOCOL_MINOR,
   type PaneRef,
   WATCHING_PROTOCOL_MINOR,
+  WORKTREE_GROUPS_PROTOCOL_MINOR,
   type RemoteHost,
   type RemoteHostState,
   type RepoGroup,
@@ -54,6 +55,7 @@ import { logNotice, markNoticesRead } from "./notice-log";
 import { chatCapable, chatChanged, chatDraftChanged, chatKey, chatPatched, chatReconnected, chatRemoved, chatSupported, chatViewStore, setAgentView } from "./chat/chat-state";
 import { ticketsChanged } from "./tickets/board";
 import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySettings, saveNotifySettings, teammatePending } from "./notifications";
+import { replayEvents } from "./reload";
 import { tabTitle } from "./tab-title";
 import { TerminalController } from "./terminal-controller";
 import { updateConfirmBody } from "./update-copy";
@@ -120,7 +122,8 @@ export type Dialog =
   | { kind: "open-markdown" }
   | { kind: "import-orca" }
   /** 되돌릴 수 없는 일을 하기 전에 묻는 창 */
-  | { kind: "confirm"; title: string; body: string; action: string; run: () => void }
+  /** back: 답한 뒤 돌아갈 창 (설정창에서 물었으면 설정창) */
+  | { kind: "confirm"; title: string; body: string; action: string; run: () => void; back?: Dialog }
   | null;
 
 export interface FloatingRect {
@@ -728,27 +731,29 @@ export class AppModel {
     }
   }
 
+  /** 지금 읽는 중인 `reloadAll` 마다 그동안 온 이벤트 */
+  private reading = new Set<DaemonEvent[]>();
+
   /** 데몬 것을 모두 읽는다. track 이면 시작 화면 진행 막대가 하나씩 센다 */
   private async reloadAll(track = false) {
     const host = this.services.host;
     const t = <T,>(p: Promise<T>) => (track ? bootTrack("목록 불러오는 중", p) : p);
-    const [sessions, repos, groups, worktrees, layouts] = await Promise.all([
-      t(host.listSessions()),
-      t(host.listRepos()),
-      t(this.loadGroups()),
-      t(host.listWorktrees()),
-      t(host.getLayout()),
-    ]);
-    const { seenSessions, sessionPings } = this.reconcileSessionSeen(sessions, layouts);
-    this.set({
-      sessions: Object.fromEntries(sessions.map((s) => [s.id, s])),
-      repos,
-      groups,
-      worktrees,
-      layouts: Object.fromEntries(layouts.map((l) => [l.workspace, l])),
-      seenSessions,
-      sessionPings,
-    });
+    const missed: DaemonEvent[] = [];
+    this.reading.add(missed);
+    try {
+      const [sessions, repos, groups, worktrees, layouts] = await Promise.all([
+        t(host.listSessions()),
+        t(host.listRepos()),
+        t(this.loadGroups()),
+        t(host.listWorktrees()),
+        t(host.getLayout()),
+      ]);
+      const now = replayEvents(sessions, layouts, missed);
+      const { seenSessions, sessionPings } = this.reconcileSessionSeen(Object.values(now.sessions), Object.values(now.layouts));
+      this.set({ ...now, repos, groups, worktrees, seenSessions, sessionPings });
+    } finally {
+      this.reading.delete(missed);
+    }
     localStorage.setItem(SEEN_SESSIONS_KEY, JSON.stringify(this.root.get().seenSessions));
     localStorage.setItem(SESSION_PINGS_KEY, JSON.stringify(this.root.get().sessionPings));
   }
@@ -800,19 +805,26 @@ export class AppModel {
     this.set({ repos, groups, worktrees, ...(gone ? { active: OTHER_WORKSPACE } : {}) });
   }
 
-  /** 옛 데몬은 모르는 요청을 받으면 연결을 끊는다. 한 번 실패하면 이 앱 실행 동안 다시 묻지 않는다 (안 그러면 붙자마자 끊기길 되풀이한다) */
+  /** 옛 데몬은 모르는 요청을 받으면 연결을 끊는다. 그런 데몬이면 다시 붙을 때까지 묻지 않는다 (안 그러면 붙자마자 끊기길 되풀이한다) */
   private groupsUnsupported = false;
 
   /** 워크스페이스 목록. 옛 데몬이라 모르면 빈 목록(모두 기본)으로 본다 */
-  private loadGroups(): Promise<RepoGroup[]> {
-    if (this.groupsUnsupported) return Promise.resolve([]);
-    return this.services.host.listGroups().then(
-      (groups) => (this.syncHostName(groups), groups),
-      () => {
-        this.groupsUnsupported = true;
-        return [];
-      },
-    );
+  private async loadGroups(): Promise<RepoGroup[]> {
+    if (this.groupsUnsupported) return [];
+    try {
+      const groups = await this.services.host.listGroups();
+      this.syncHostName(groups);
+      return groups;
+    } catch (e) {
+      const minor = await this.services.host.daemon().then(
+        (d) => d.protocol?.[1] ?? 0,
+        () => null,
+      );
+      // 아는 데몬이 잠깐 실패한 것이면 빈 목록으로 보지 않는다. 그 위에서 묶음을 고치면 데몬 것을 덮어쓴다
+      if (minor === null || minor >= WORKTREE_GROUPS_PROTOCOL_MINOR) throw e;
+      this.groupsUnsupported = true;
+      return [];
+    }
   }
 
   /**
@@ -873,6 +885,7 @@ export class AppModel {
   }
 
   private onEvent(e: DaemonEvent) {
+    for (const missed of this.reading) missed.push(e);
     switch (e.type) {
       case "session_created":
       case "session_updated": {
@@ -2252,6 +2265,15 @@ export class AppModel {
 
   removeWorktree = async (w: WorktreeInfo, opts: { force: boolean; deleteBranch: boolean; forceBranch: boolean }) => {
     try {
+      if (!opts.force) {
+        // 탭을 닫은 뒤에 git 이 거절하면 워크트리는 남고 돌던 터미널만 사라진다. 창이 본 상태는 옛것일 수 있어 새로 읽는다
+        // (폴더가 이미 없으면 읽지 못한다. 그때는 데몬에 맡긴다)
+        const st = await this.services.host.git.status(w.path).catch(() => null);
+        if (st?.files.length) {
+          this.fail(`커밋하지 않은 변경이 ${st.files.length}개 있어 워크트리를 지우지 않았어요. 그래도 지우려면 "바뀐 파일이 있어도 지우기"를 켜 주세요.`);
+          return;
+        }
+      }
       for (const id of sessionsOf(this.get().layouts[w.path])) await this.services.host.remove(id);
       const note = await this.services.host.removeWorktree(w.repo, w.path, opts);
       if (note) this.notice(note);

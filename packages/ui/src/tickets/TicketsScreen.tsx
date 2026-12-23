@@ -113,6 +113,11 @@ function useHostModel(root: AppModel, hostKey: string) {
   return { hm, worktrees, sessions, repos };
 }
 
+/** 티켓을 지울지 묻는다. Tauri 웹뷰의 `confirm()` 은 답을 기다리지 않아 쓰지 않는다 */
+function askDelete(hm: AppModel, t: { key: string; title: string }) {
+  hm.setDialog({ kind: "confirm", title: `${t.key} 티켓을 지울까요?`, body: t.title, action: "지우기", run: () => void deleteTicket(t.key) });
+}
+
 export function TicketsScreen() {
   const root = useModel();
   const { open, hostKey, repo, board, detail, loading, error, view } = useTicketBoard();
@@ -360,9 +365,7 @@ export function TicketsScreen() {
                           }}
                           onDragStart={(e) => beginDrag(e, t)}
                           onMove={(next) => move(t.key, next)}
-                          onDelete={async () => {
-                            if (window.confirm(`${t.key} 티켓을 지울까요?`)) await deleteTicket(t.key);
-                          }}
+                          onDelete={() => askDelete(hm, t)}
                         />
                       ))}
                   </div>
@@ -640,9 +643,7 @@ function TicketDetailPanel({
           variant="ghost"
           size="icon-sm"
           aria-label="삭제"
-          onClick={async () => {
-            if (window.confirm(`${t.key} 티켓을 지울까요?`)) await deleteTicket(t.key);
-          }}
+          onClick={() => askDelete(hm, t)}
         >
           <TrashIcon className="size-4" />
         </Button>

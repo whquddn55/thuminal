@@ -481,7 +481,7 @@ export function GymScreen({
   const d = new Date(now);
 
   return (
-    <div data-browser-cover className="fixed inset-0 z-[80] bg-[#07090d] font-[Pretendard,'Apple_SD_Gothic_Neo',-apple-system,'Segoe_UI',sans-serif] text-[13px] text-[#e8eef7] select-none">
+    <div data-browser-cover className="pointer-events-auto fixed inset-0 z-[80] bg-[#07090d] font-[Pretendard,'Apple_SD_Gothic_Neo',-apple-system,'Segoe_UI',sans-serif] text-[13px] text-[#e8eef7] select-none">
       <canvas ref={canvasRef} className="absolute inset-0 block size-full" />
       <div className="pointer-events-none absolute top-3 left-3.5 flex items-center gap-2.5 rounded-full border border-[#1c2533] bg-[rgba(10,13,20,0.78)] px-3.5 py-1.5 backdrop-blur-sm">
         <span className="size-[9px] flex-none animate-pulse rounded-full bg-[#7cf2c8]" />

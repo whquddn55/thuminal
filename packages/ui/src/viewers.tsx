@@ -25,13 +25,23 @@ export function parseDiff(diff: string): DiffLine[] {
   const out: DiffLine[] = [];
   let o = 0;
   let n = 0;
+  // 덩어리(@@)에 남은 줄 수. 덩어리 안에서는 `--- ` 로 시작해도 머리가 아니라 지운 줄(`-- 주석`)이다
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of diff.split("\n")) {
-    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    const inside = oldLeft > 0 || newLeft > 0;
+    const h = inside ? null : /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (inside) {
+      if (line[0] !== "+" && line[0] !== "\\") oldLeft--;
+      if (line[0] !== "-" && line[0] !== "\\") newLeft--;
+    }
     if (h) {
       o = Number(h[1]);
-      n = Number(h[2]);
+      n = Number(h[3]);
+      oldLeft = Number(h[2] ?? 1);
+      newLeft = Number(h[4] ?? 1);
       out.push({ kind: "hunk", text: line });
-    } else if (/^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode)/.test(line)) {
+    } else if (!inside && /^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode)/.test(line)) {
       out.push({ kind: "meta", text: line });
     } else if (line.startsWith("+")) out.push({ kind: "add", text: line.slice(1), new: n++ });
     else if (line.startsWith("-")) out.push({ kind: "del", text: line.slice(1), old: o++ });
@@ -114,10 +124,9 @@ function DiffView({ host, worktree, doc, generation }: { host: HostApi; worktree
 
   useEffect(() => {
     let alive = true;
-    setError(null);
     host.git
       .diff(worktree, doc.file, staged)
-      .then((d) => alive && setDiff(d))
+      .then((d) => alive && (setDiff(d), setError(null)))
       .catch((e) => alive && setError(String(e)));
     return () => {
       alive = false;
@@ -173,7 +182,12 @@ function DiffView({ host, worktree, doc, generation }: { host: HostApi; worktree
  * 저장하지 않은 고친 글. 칸이 탭을 옮기거나 닫혔다 다시 열려도 남게 칸 밖(호스트 · 워크트리 · 파일마다)에 둔다.
  * 앱을 끄면 사라진다
  */
-const drafts = new Map<string, string>();
+const drafts = new Map<string, Draft>();
+/** base: 고치기 시작할 때 파일의 바뀐 때. 다시 열었을 때 다르면 그사이 다른 곳에서 고친 것이다 */
+interface Draft {
+  text: string;
+  base: number | null;
+}
 function draftKey(host: HostApi, worktree: string, file: string): string {
   return `${host.hostId ?? ""}\n${worktree}\n${file}`;
 }
@@ -205,11 +219,11 @@ function FileView({ host, worktree, doc, generation, actions }: { host: HostApi;
 
   // ---- 고친 글 · 저장 ----
   const key = draftKey(host, worktree, doc.file);
-  const [draft, setDraftState] = useState<string | null>(() => drafts.get(key) ?? null);
-  useEffect(() => setDraftState(drafts.get(key) ?? null), [key]);
+  const [draft, setDraftState] = useState<string | null>(() => drafts.get(key)?.text ?? null);
+  useEffect(() => setDraftState(drafts.get(key)?.text ?? null), [key]);
   const setDraft = (t: string | null) => {
     if (t === null) drafts.delete(key);
-    else drafts.set(key, t);
+    else drafts.set(key, { text: t, base: drafts.get(key)?.base ?? file?.modified ?? null });
     setDraftState(t);
   };
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
@@ -222,18 +236,18 @@ function FileView({ host, worktree, doc, generation, actions }: { host: HostApi;
   useEffect(() => {
     if (asMedia) return;
     let alive = true;
-    setError(null);
     host.files
       .read(worktree, doc.file)
       .then((f) => {
         if (!alive) return;
+        setError(null);
+        const base = drafts.get(key)?.base;
+        if (base != null && f.modified != null && f.modified !== base) setOutside(true);
         // 고치는 중이면 편집기 글은 그대로 두고, 파일이 바뀌었는지만 알린다 (저장할 때 바뀐 때로 다시 막는다)
         setFile((old) => {
-          if (dirtyRef.current && old) {
-            if (f.modified != null && f.modified !== old.modified) setOutside(true);
-            return old;
-          }
-          return f;
+          if (dirtyRef.current && old) return old;
+          // 그대로면 다시 그리지 않는다
+          return old && f.modified != null && f.modified === old.modified && f.size === old.size ? old : f;
         });
       })
       .catch((e) => alive && setError(String(e)));
@@ -241,17 +255,19 @@ function FileView({ host, worktree, doc, generation, actions }: { host: HostApi;
       alive = false;
     };
     // generation: git 상태가 바뀔 때마다 다시 읽는다
-  }, [host, worktree, doc.file, generation, asMedia]);
+  }, [host, worktree, doc.file, key, generation, asMedia]);
 
   const editable = markdown && supported === true && file !== null && !file.binary && !file.truncated;
   const doSave = (force = false) => {
     if (!file || draft === null || !editable || save.kind === "saving") return;
     const text = draft;
     setSave({ kind: "saving" });
-    host.files.write(worktree, doc.file, text, force ? null : file.modified).then(
+    host.files.write(worktree, doc.file, text, force ? null : (drafts.get(key)?.base ?? file.modified)).then(
       (saved) => {
         setFile({ ...file, text, size: saved.size, modified: saved.modified ?? null });
-        if (drafts.get(key) === text) setDraft(null);
+        const cur = drafts.get(key);
+        if (cur?.text === text) setDraft(null);
+        else if (cur) cur.base = saved.modified ?? null;
         setSave({ kind: "idle" });
         setOutside(false);
       },

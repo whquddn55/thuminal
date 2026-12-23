@@ -509,11 +509,11 @@ export function ChatView({
     for (const i of snap.items) if (i.type === "user" && i.text.trim() && out[out.length - 1] !== i.text) out.push(i.text);
     return out.slice(-100);
   }, [snap.items]);
-  // 구조화 세션 되감기 카드에 보일 사용자 글 (최근 것부터)
+  // 구조화 세션 되감기 카드에 보일 사용자 글 (최근 것부터). `!명령` 은 claude 에 보내지 않아 되돌릴 지점이 아니다
   const rewindItems = useMemo(
     () =>
       snap.items
-        .flatMap((i) => (i.type === "user" && !snap.hidden.has(i.id) && i.text.trim() ? [{ id: i.id, text: i.text }] : []))
+        .flatMap((i) => (i.type === "user" && !snap.hidden.has(i.id) && i.text.trim() && !i.text.startsWith("!") ? [{ id: i.id, text: i.text }] : []))
         .slice(-30)
         .reverse(),
     [snap.items, snap.hidden],

@@ -879,6 +879,7 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
                 body: "지금 주소로 연결된 폰 · 다른 컴퓨터가 모두 끊겨요. 다시 쓰려면 새 주소(QR)로 다시 연결해야 해요. 예전에 기기마다 만든 토큰도 함께 지워져요.",
                 action: "토큰 바꾸기",
                 run: () => void remote.rotate().then(setSt, model.fail),
+                back: { kind: "settings", section: "remote" },
               })
             }
           >
@@ -914,7 +915,16 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
             >
               <button
                 className={cn(button, "text-destructive hover:bg-destructive/10")}
-                onClick={() => confirm(`${d.name} 기기 토큰을 지울까요? 연결돼 있으면 바로 끊겨요.`) && void remote.removeDevice(d.id).then(setSt, model.fail)}
+                onClick={() =>
+                  model.setDialog({
+                    kind: "confirm",
+                    title: "기기 토큰을 지울까요?",
+                    body: `${d.name} 기기가 연결돼 있으면 바로 끊겨요.`,
+                    action: "지우기",
+                    run: () => void remote.removeDevice(d.id).then(setSt, model.fail),
+                    back: { kind: "settings", section: "remote" },
+                  })
+                }
               >
                 지우기
               </button>
@@ -1018,8 +1028,14 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
               <button
                 className={cn(button, "text-destructive hover:bg-destructive/10")}
                 onClick={() =>
-                  confirm(`${h.name} 컴퓨터를 지울까요? 그 컴퓨터에서 연결을 완전히 막으려면 그 컴퓨터의 설정 → 원격 접속에서 [토큰 바꾸기]를 눌러 주세요.`) &&
-                  void hosts.remove(h.id).catch(model.fail)
+                  model.setDialog({
+                    kind: "confirm",
+                    title: `${h.name} 컴퓨터를 지울까요?`,
+                    body: "이 앱의 목록에서만 지워요. 연결을 완전히 막으려면 그 컴퓨터의 설정 → 원격 접속에서 [토큰 바꾸기]를 눌러 주세요.",
+                    action: "지우기",
+                    run: () => void hosts.remove(h.id).catch(model.fail),
+                    back: { kind: "settings", section: "hosts" },
+                  })
                 }
               >
                 지우기
