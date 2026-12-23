@@ -42,6 +42,7 @@ import { paneOfSession, panesOf } from "./layout";
 import { RepoMark } from "./repo-icon";
 import { descendantsOf, lineageCounts, lineageKey, loadCollapsed, toggleCollapsed, worktreeForest } from "./lineage";
 import { arrangeWorktrees, groupColorVar } from "./worktree-groups";
+import { ConnectionBand, type RemoteConnection } from "./connection-band";
 import { cn } from "./lib/utils";
 import type { Services } from "./services";
 import { agentStatus, type Status, StatusIndicator, statusOf } from "./Sidebar";
@@ -71,13 +72,6 @@ function useShareTheme() {
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
     return () => mo.disconnect();
   }, []);
-}
-
-/** 원격 연결 상태를 알려 주는 껍데기 (웹 HostApi) */
-export interface RemoteConnection {
-  state: string;
-  onState(cb: (s: string) => void): () => void;
-  reconnectNow(): void;
 }
 
 type Screen =
@@ -193,8 +187,6 @@ function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForg
     if (screen.kind !== "term" || screen.session !== want) go({ kind: "term", ws: wantWs, session: want });
     setWant(null);
   }, [want, wantWs]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [state, setState] = useState(conn.state);
-  useEffect(() => conn.onState(setState), [conn]);
   const error = useApp((s) => s.toasts.filter((t) => t.kind === "error").at(-1)?.text ?? null);
   const model = useModel();
   // 지금 화면의 터미널이 사라지면 처음 화면으로
@@ -207,15 +199,7 @@ function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForg
 
   return (
     <div className="fixed inset-0 flex flex-col bg-background text-foreground select-none" style={{ paddingTop: "env(safe-area-inset-top)" }}>
-      {state !== "open" && (
-        <button className="shrink-0 bg-agent-attention/15 px-3 py-1.5 text-left text-[12px] text-foreground" onClick={() => conn.reconnectNow()}>
-          {state === "unauthorized"
-            ? "이 기기의 토큰이 더는 맞지 않아요. 데스크톱 설정 → 원격 접속에서 다시 등록해 주세요."
-            : state === "connecting"
-              ? "데스크톱에 연결하는 중…"
-              : "데스크톱과 연결이 끊겼어요. 다시 연결하는 중이에요. 누르면 바로 연결해요."}
-        </button>
-      )}
+      <ConnectionBand conn={conn} />
       {error && (
         <button className="shrink-0 bg-destructive/15 px-3 py-1.5 text-left text-[12px]" onClick={() => model.clearError()}>
           {error}

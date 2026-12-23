@@ -60,7 +60,7 @@ async function boot() {
     mobile ? (
       <MobileApp services={services} conn={host} onForget={forget} openSession={openSession} />
     ) : (
-      <App services={services} />
+      <App services={services} conn={host} />
     ),
   );
 }

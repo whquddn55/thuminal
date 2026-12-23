@@ -212,7 +212,8 @@ export function TabBar({ ws, className, windowDrag, children }: { ws: WorkspaceI
                 )}
                 {panes.length > 1 && <span className="rounded bg-foreground/10 px-1 text-[10px] tabular-nums">{panes.length}</span>}
                 <button
-                  className="flex size-4 shrink-0 items-center justify-center rounded opacity-0 group-hover:opacity-100 hover:bg-foreground/10"
+                  className="flex size-4 shrink-0 items-center justify-center rounded opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-foreground/10"
+                  aria-label={`${title} 탭 닫기`}
                   onClick={(e) => {
                     e.stopPropagation();
                     model.closeTab(t.id);

@@ -126,6 +126,24 @@ export function turnParts(rows: Row[]): TurnPart[] {
 }
 
 /** 도구 호출 한 줄 요약 (이름 옆에 쓸 글) */
+/**
+ * 허용할지 묻는 카드에 보일 전부. 한 줄 요약(`toolSummary`)과 달리 claude 가 붙인 설명이 아니라 실제로 할 일을 보인다:
+ * 명령은 줄을 자르지 않고, 파일은 경로와 바뀌는 글을, 그 밖에는 입력 그대로 보인다
+ */
+export function permissionDetail(input: Record<string, unknown>): string {
+  const { description: _, ...rest } = input;
+  const command = str(rest.command);
+  const file = str(rest.file_path) || str(rest.notebook_path);
+  const sign = (s: string, mark: string) => s.split("\n").map((l) => `${mark} ${l}`).join("\n");
+  const edits = (Array.isArray(rest.edits) ? rest.edits : [rest]) as Record<string, unknown>[];
+  const change = edits.flatMap((e) => [str(e.old_string) && sign(str(e.old_string), "-"), str(e.new_string) && sign(str(e.new_string), "+")]).filter(Boolean);
+  if (command) return command;
+  if (file) return [file, ...change, str(rest.content) || str(rest.new_source)].filter(Boolean).join("\n");
+  const values = Object.values(rest);
+  if (values.length === 1 && typeof values[0] === "string") return values[0];
+  return values.length ? JSON.stringify(rest, null, 2) : "";
+}
+
 export function toolSummary(t: ToolCall): string {
   const i = t.input;
   const first = (s: string) => s.split("\n")[0];

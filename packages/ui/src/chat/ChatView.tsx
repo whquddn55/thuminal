@@ -30,7 +30,7 @@ import { type ChatDraft, chatFeed, type ChatFeed, chatViewStore, draftKey, useDr
 import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, profileModelChoices, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashContext, tokenLabel, unknownCommand } from "./slash";
 import { applySessionPick } from "./model-picker";
 import { ansiPieces, parseTuiMenu, rewindKeys, type TuiMenu } from "./tui-menu";
-import { type Answer, answerKeys, answersInput, buildTimeline, dropAbandoned, duration, type Question, questionsOf, questionsOfInput, type Row, rowsTokens, type ToolCall, toolSummary, turnParts, tuiInputBox } from "./timeline";
+import { type Answer, answerKeys, answersInput, buildTimeline, dropAbandoned, duration, permissionDetail, type Question, questionsOf, questionsOfInput, type Row, rowsTokens, type ToolCall, toolSummary, turnParts, tuiInputBox } from "./timeline";
 
 const Markdown = lazy(() => import("../markdown"));
 
@@ -305,17 +305,6 @@ function normalizeMode(m?: string | null): ModeId | null {
 }
 
 const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-
-/** 구조화 세션의 권한 · 다이얼로그 요청을 한 줄로 요약한다 */
-function pendingSummary(req: PendingRequest): string {
-  const i = asObj(req.input);
-  if (req.description?.trim()) return req.description.trim();
-  const keys = ["command", "file_path", "path", "pattern", "url", "query", "message", "text", "question", "prompt"];
-  const hit = keys.map((k) => i[k]).find((v) => typeof v === "string" && v.trim());
-  const text = typeof hit === "string" ? hit : req.tool_name ?? req.kind;
-  const line = text.split("\n")[0] ?? "";
-  return line.length > 160 ? `${line.slice(0, 160)}…` : line;
-}
 
 export function ChatView({
   ws,
@@ -1471,6 +1460,20 @@ function usePermissionMode(
   return [mode, change];
 }
 
+/** 허용할 것의 실제 내용. claude 가 붙인 설명은 곁들이기만 한다 (설명만 보이면 무엇을 허용하는지 모른 채 누르게 된다) */
+function PermissionDetail({ input, description }: { input: Record<string, unknown>; description?: string | null }) {
+  const detail = permissionDetail(input);
+  const note = description?.trim() || str(input.description).trim();
+  return (
+    <>
+      {note && note !== detail && <p className="text-xs text-muted-foreground">{note}</p>}
+      {detail && (
+        <pre className="thm-scroll max-h-48 overflow-auto rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs break-words whitespace-pre-wrap text-foreground select-text">{detail}</pre>
+      )}
+    </>
+  );
+}
+
 /** 묻는 도구가 아닌데 claude 가 사용자를 기다린다: 도구 권한 확인이거나 다른 창이다 */
 function WaitCard({ tool, agent, onAllow, onDeny, onTerminal }: { tool: ToolCall | null; agent: AgentInfo; onAllow: () => void; onDeny: () => void; onTerminal: () => void }) {
   const permission = tool && !tool.result && tool.name === agent.tool_name && tool.name !== "AskUserQuestion";
@@ -1479,7 +1482,7 @@ function WaitCard({ tool, agent, onAllow, onDeny, onTerminal }: { tool: ToolCall
       {permission ? (
         <>
           <p className="font-medium">claude가 {tool.name} 실행을 허용할지 물어요</p>
-          <p className="truncate font-mono text-xs text-muted-foreground">{toolSummary(tool)}</p>
+          <PermissionDetail input={tool.input} />
           <div className="flex items-center gap-2">
             <Button size="xs" onClick={onAllow}>
               허용
@@ -1520,7 +1523,6 @@ function StructuredPermissionCard({
   onError: (e: unknown) => void;
 }) {
   const name = request.tool_name ?? (request.kind === "request_user_dialog" ? "질문" : request.kind);
-  const summary = pendingSummary(request);
   const answer = (behavior: "allow" | "deny") =>
     void (behavior === "allow"
       ? host.chatAnswer(session, { request_id: request.id, behavior, updated_input: request.input })
@@ -1529,7 +1531,7 @@ function StructuredPermissionCard({
   return (
     <div className="mb-2 flex flex-col gap-2 rounded-lg border border-agent-attention/50 bg-card p-3">
       <p className="font-medium">{request.kind === "request_user_dialog" ? "claude가 물어요" : `claude가 ${name} 실행을 허용할지 물어요`}</p>
-      {summary && <p className="truncate font-mono text-xs text-muted-foreground">{summary}</p>}
+      <PermissionDetail input={asObj(request.input)} description={request.description} />
       <div className="flex items-center gap-2">
         <Button size="xs" onClick={() => answer("allow")}>
           허용
@@ -1612,13 +1614,31 @@ function StructuredRewindCard({
   onClose: () => void;
   onError: (e: unknown) => void;
 }) {
+  const model = useModel();
   const [busy, setBusy] = useState<string | null>(null);
-  const run = (key: string, p: Promise<unknown>, done: (v: unknown) => boolean = () => true) => {
+  /** 되돌릴 파일을 먼저 물어본 뒤 확인을 받고 되돌린다 (되돌린 파일은 다시 살릴 수 없다) */
+  const rewindFiles = async (id: string) => {
+    const ask = async (dry: boolean) => {
+      const o = asObj(await host.chatControl(session, { op: "rewind_files", user_message_id: id, dry_run: dry }));
+      if (o.canRewind === false) throw new Error(str(o.error) || "이 세션에서는 파일 되감기를 쓸 수 없어요");
+      return o;
+    };
+    const plan = await ask(true);
+    const files = Array.isArray(plan.filesChanged) ? plan.filesChanged.filter((f): f is string => typeof f === "string") : null;
+    if (files && !files.length) throw new Error("이 지점 뒤로 바뀐 파일이 없어요");
+    const names = files?.slice(0, 5).map((f) => f.split(/[\\/]/).pop());
+    model.setDialog({
+      kind: "confirm",
+      title: files ? `파일 ${files.length}개를 되돌릴까요?` : "파일을 되돌릴까요?",
+      body: `${names ? `${names.join(", ")}${files!.length > names.length ? ` 외 ${files!.length - names.length}개` : ""}. ` : ""}이 글을 보내기 전 내용으로 돌아가고, 그 뒤에 고친 내용은 사라져요.`,
+      action: "되돌리기",
+      run: () => void ask(false).then(() => model.notice("파일을 되돌렸어요"), onError),
+    });
+  };
+  const run = (key: string, p: Promise<unknown>) => {
     setBusy(key);
     void p
-      .then((v) => {
-        if (done(v)) onClose();
-      })
+      .then(onClose)
       .catch(onError)
       .finally(() => setBusy(null));
   };
@@ -1654,22 +1674,9 @@ function StructuredRewindCard({
               variant="outline"
               disabled={!!busy}
               title="이 글 지점의 파일 변경을 되돌려요"
-              onClick={() =>
-                run(
-                  `files:${it.id}`,
-                  host.chatControl(session, { op: "rewind_files", user_message_id: it.id, dry_run: false }),
-                  (v) => {
-                    const o = asObj(v);
-                    if (o.canRewind === false) {
-                      onError(String(o.error ?? "이 세션에서는 파일 되감기를 쓸 수 없어요"));
-                      return false;
-                    }
-                    return true;
-                  },
-                )
-              }
+              onClick={() => run(`files:${it.id}`, rewindFiles(it.id))}
             >
-              파일
+              파일 되돌리기
             </Button>
           </div>
         ))}

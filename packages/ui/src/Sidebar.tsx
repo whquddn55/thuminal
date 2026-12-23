@@ -177,7 +177,8 @@ export function StatusIndicator({ status, className }: { status: Status; classNa
             // 백그라운드 작업(셸 · 서브에이전트)만 남았으면 응답은 끝난 것이라 같은 초록 점이다 (남은 수는 옆 글이 말한다)
             (s === "done" || s === "background") && "border border-agent-working bg-agent-done",
             s === "interrupted" && "border border-agent-failed bg-muted-foreground/60",
-            (s === "ready" || s === "active") && "bg-white",
+            // 밝은 테마의 흰 바탕에서도 보이게 테두리를 둔다
+            (s === "ready" || s === "active") && "border border-muted-foreground bg-white",
             s === "inactive" && "bg-neutral-500/40",
           )}
         />
@@ -271,7 +272,7 @@ export function Sidebar() {
         <NoticeButton />
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" onClick={() => model.setDialog({ kind: "jump" })}>
+            <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label="워크트리로 가기" onClick={() => model.setDialog({ kind: "jump" })}>
               <MagnifyingGlassIcon className="size-4" />
             </Button>
           </TooltipTrigger>
@@ -290,7 +291,7 @@ export function Sidebar() {
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-xs" className="text-muted-foreground" onClick={() => void model.addProject()}>
+            <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="프로젝트 추가" onClick={() => void model.addProject()}>
               <FolderPlusIcon className="size-3.5" />
             </Button>
           </TooltipTrigger>
@@ -298,7 +299,7 @@ export function Sidebar() {
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-xs" className="text-muted-foreground" onClick={() => model.setDialog({ kind: "import-orca" })}>
+            <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Orca에서 가져오기" onClick={() => model.setDialog({ kind: "import-orca" })}>
               <DownloadSimpleIcon className="size-3.5" />
             </Button>
           </TooltipTrigger>
@@ -394,7 +395,7 @@ export function Sidebar() {
       <div className="flex h-9 shrink-0 items-center gap-0.5 border-t border-sidebar-border px-2">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" onClick={() => model.setDialog({ kind: "settings" })}>
+            <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label="설정" onClick={() => model.setDialog({ kind: "settings" })}>
               <GearSixIcon className="size-4" />
             </Button>
           </TooltipTrigger>

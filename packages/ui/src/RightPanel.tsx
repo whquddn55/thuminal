@@ -287,7 +287,7 @@ function ChangesPanel({ worktree, status }: { worktree: string; status: GitStatu
               {!status.ahead && !status.behind && "맞춤"}
             </>
           ) : (
-            "원격 없음"
+            "아직 안 올림"
           )}
         </span>
       </div>
@@ -312,7 +312,7 @@ function ChangesPanel({ worktree, status }: { worktree: string; status: GitStatu
           onClick={() => void run("푸시", () => host.git.push(worktree))}
           title="지금 브랜치를 올려요"
         >
-          {busy === "푸시" ? "올리는 중…" : status?.upstream ? `푸시${status.ahead ? ` ↑${status.ahead}` : ""}` : "푸시 (원격 만들기)"}
+          {busy === "푸시" ? "올리는 중…" : status?.upstream ? `푸시${status.ahead ? ` ↑${status.ahead}` : ""}` : "푸시 (새 브랜치)"}
         </Button>
       </div>
       {note && <div className="mx-3 mb-1.5 break-all text-2xs text-muted-foreground">{note}</div>}

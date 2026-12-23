@@ -343,9 +343,10 @@ function WorktreeGroupDialog({ repo, group, add, onClose }: { repo: string; grou
 
 function DeleteWorktreeDialog({ worktree, onClose }: { worktree: WorktreeInfo; onClose: () => void }) {
   const model = useModel();
-  const dirty = useApp((s) => s.status[worktree.path]?.files.length ?? 0);
+  const files = useApp((s) => s.status[worktree.path]?.files);
+  const dirty = files?.length ?? 0;
   const terminals = useApp((s) => s.layouts[worktree.path]?.tabs.length ?? 0);
-  const [force, setForce] = useState(dirty > 0);
+  const [force, setForce] = useState(false);
   const [deleteBranch, setDeleteBranch] = useState(true);
   const [forceBranch, setForceBranch] = useState(false);
   return (
@@ -358,7 +359,17 @@ function DeleteWorktreeDialog({ worktree, onClose }: { worktree: WorktreeInfo; o
             {terminals > 0 && <> 이 워크트리의 탭 {terminals}개도 닫아요.</>}
           </DialogDescription>
         </DialogHeader>
-        {dirty > 0 && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">커밋하지 않은 변경이 {dirty}개 있어요. 지우면 사라져요.</div>}
+        {dirty > 0 && (
+          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            커밋하지 않은 변경이 {dirty}개 있어요. 지우면 사라져요.
+            <div className="mt-1 font-mono break-all">
+              {files!.slice(0, 5).map((f) => (
+                <div key={f.path}>{f.path}</div>
+              ))}
+              {dirty > 5 && <div>외 {dirty - 5}개</div>}
+            </div>
+          </div>
+        )}
         <label className="flex items-center gap-2 text-sm">
           <Checkbox checked={force} onCheckedChange={(v) => setForce(v === true)} />
           바뀐 파일이 있어도 지우기
@@ -380,6 +391,7 @@ function DeleteWorktreeDialog({ worktree, onClose }: { worktree: WorktreeInfo; o
           <Button
             variant="destructive"
             autoFocus
+            disabled={dirty > 0 && !force}
             onClick={() => {
               void model.removeWorktree(worktree, { force, deleteBranch, forceBranch: deleteBranch && forceBranch });
               onClose();

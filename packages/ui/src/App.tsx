@@ -8,6 +8,7 @@ import { hostAt, useDrag } from "./dnd";
 import { panesOf } from "./layout";
 import { FloatingPanel, FloatingTrigger } from "./FloatingPanel";
 import { useIdleScreen } from "./gym/idle";
+import { ConnectionBand, type RemoteConnection } from "./connection-band";
 import { cn } from "./lib/utils";
 import { actionFor, comboOf, recordingShortcut, shortcutLabel } from "./shortcuts";
 import { Dialogs } from "./overlays";
@@ -21,7 +22,8 @@ import { Toasts } from "./Toasts";
 import { EmptyWorkspace, TabBar, TerminalSurface, WorkspaceView } from "./Workspace";
 import "./styles.css";
 
-export function App({ services }: { services: Services }) {
+/** conn: 웹 화면이면 데몬 연결 상태 (끊기면 띠를 띄운다) */
+export function App({ services, conn }: { services: Services; conn?: RemoteConnection }) {
   const model = useMemo(() => new AppModel(services), [services]);
   useEffect(() => {
     void model.start();
@@ -30,7 +32,7 @@ export function App({ services }: { services: Services }) {
   return (
     <ModelContext.Provider value={model}>
       <TooltipProvider delayDuration={400}>
-        <Shell />
+        <Shell conn={conn} />
       </TooltipProvider>
     </ModelContext.Provider>
   );
@@ -205,7 +207,7 @@ function useFileDrop(root: AppModel) {
   }, [root]);
 }
 
-function Shell() {
+function Shell({ conn }: { conn?: RemoteConnection }) {
   const model = useModel();
   // 화면 보호기 키 듣기를 앱 단축키보다 먼저 건다 (떠 있는 동안 키를 먼저 가져간다)
   const idleScreen = useIdleScreen(model);
@@ -228,7 +230,7 @@ function Shell() {
         {sidebarOpen && <Sidebar />}
         <div className="relative flex min-w-0 flex-1">
           <ModelContext.Provider value={main}>
-            <MainArea />
+            <MainArea conn={conn} />
           </ModelContext.Provider>
           {/* 티켓 보드는 메인 면만 덮는다: 사이드바의 워크트리를 보며 열고, 다른 워크트리를 고르면 닫힌다 */}
           <TicketsScreen />
@@ -248,7 +250,7 @@ function Shell() {
 }
 
 /** 메인 면(탭 줄 + 칸) 과 오른쪽 사이드바. 고른 호스트 모델 안에서 그린다 */
-function MainArea() {
+function MainArea({ conn }: { conn?: RemoteConnection }) {
   const model = useModel();
   const active = useApp((s) => s.active);
   const panel = useApp((s) => s.panel);
@@ -272,6 +274,7 @@ function MainArea() {
           </TabBar>
         </div>
         {!model.isRoot && <HostBand />}
+        {conn && <ConnectionBand conn={conn} />}
         <TerminalSurface surface="main" className="flex-1">
           <WorkspaceView ws={active} empty={<EmptyWorkspace ws={active} />} />
         </TerminalSurface>

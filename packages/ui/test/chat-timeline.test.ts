@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { answersInput, buildTimeline, questionsOfInput, rowsTokens, turnParts } from "../src/chat/timeline";
+import { answersInput, buildTimeline, permissionDetail, questionsOfInput, rowsTokens, turnParts } from "../src/chat/timeline";
+
+describe("허용할지 묻는 카드", () => {
+  it("설명이 아니라 실제 명령을 줄을 자르지 않고 보인다", () => {
+    expect(permissionDetail({ description: "다시 빌드", command: "npm run build &&\nrm -rf ~/work" })).toBe("npm run build &&\nrm -rf ~/work");
+  });
+  it("파일은 경로와 바뀌는 글을, 모르는 도구는 입력 그대로 보인다", () => {
+    expect(permissionDetail({ file_path: "/a.ts", old_string: "x", new_string: "y\nz" })).toBe("/a.ts\n- x\n+ y\n+ z");
+    expect(permissionDetail({ file_path: "/a.ts", content: "글" })).toBe("/a.ts\n글");
+    expect(permissionDetail({ url: "https://a.b" })).toBe("https://a.b");
+    expect(permissionDetail({ to: "x", force: true })).toBe('{\n  "to": "x",\n  "force": true\n}');
+    expect(permissionDetail({})).toBe("");
+  });
+});
 
 describe("대화 차례 토큰 합", () => {
   it("한 줄의 첫 조각에 붙은 output_tokens 를 차례마다 한 번 센다", () => {
