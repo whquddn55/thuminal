@@ -23,6 +23,7 @@ import {
   PlusIcon,
   TerminalWindowIcon,
   UsersThreeIcon,
+  XIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -31,7 +32,7 @@ import { baseName, type Renderer, type SessionId, type SessionInfo, type Workspa
 
 import { AgentIcon } from "./agent-icons";
 import { appBridge } from "./app-bridge";
-import { agentLabel, plainLine, sameName } from "./agent-title";
+import { agentLabel, insideWorktree, plainLine, sameName } from "./agent-title";
 import { FramePane } from "./BrowserPane";
 import { AGENTS } from "./agents";
 import { setAgentView, useAgentView } from "./chat/chat-state";
@@ -241,8 +242,9 @@ function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForg
     >
       <ConnectionBand conn={conn} />
       {error && (
-        <button className="shrink-0 bg-destructive/15 px-3 py-1.5 text-left text-[12px]" onClick={() => model.clearError()}>
-          {error}
+        <button className="flex min-h-10 shrink-0 items-center gap-2 bg-destructive/15 px-3 py-1.5 text-left text-[12px]" onClick={() => model.clearError()}>
+          <span className="min-w-0 flex-1">{error}</span>
+          <XIcon className="size-4 shrink-0" aria-label="닫기" />
         </button>
       )}
       {screen.kind === "home" && <Home go={go} menu={menu} />}
@@ -420,7 +422,8 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
           <Section title="그 밖">
             {extra.map((ws) => (
               <Row key={ws} onClick={() => go({ kind: "ws", ws })}>
-                <TerminalWindowIcon className="size-4 text-muted-foreground" />
+                {/* 위 줄들의 상태 점(12px)과 글자 자리를 맞춘다 */}
+                <TerminalWindowIcon className="-mx-0.5 size-4 shrink-0 text-muted-foreground" />
                 <div className="min-w-0 flex-1 truncate text-[14px]">{wsTitle(ws, worktrees)}</div>
                 <span className="text-[11px] text-muted-foreground">{terminalsOf(layouts[ws]).length + browsersOf(layouts[ws]).length}</span>
                 <CaretRightIcon className="size-4 text-muted-foreground" />
@@ -586,20 +589,25 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
           const s = sessions[id];
           const mates = Object.values(sessions).filter((m) => m.labels[TEAM_LEADER_LABEL] === String(id));
           const busy = mates.find((m) => m.agent && (m.agent.state === "working" || m.agent.state === "needs_attention"));
+          // 탭에 붙인 이름이 있으면 그것으로 부른다 (데스크톱 탭 줄과 같다). 나눈 칸이면 몇 번째 칸인지 덧붙인다
+          const tab = layout?.tabs.find((t) => panesOf(t.root).some((p) => p.type === "terminal" && p.session === id));
+          const split = tab ? terminalsOf({ tabs: [tab] }) : [];
+          const name = tab?.title || sessionLabel(s);
+          const place = [tab?.title && sessionLabel(s), split.length > 1 && `칸 ${split.indexOf(id) + 1}/${split.length}`, insideWorktree(s?.cwd, ws)].filter(Boolean).join(" · ");
+          const note =
+            s?.state.state === "exited"
+              ? "끝남"
+              : busy
+                ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중`
+                : plainLine(s?.agent?.last_assistant_message || s?.agent?.prompt || "") || place;
           return (
             <div key={id}>
               <Row onClick={() => go({ kind: "term", ws, session: id })}>
-                {s?.agent ? <StatusIndicator status={mates.length ? statusOf([s, ...mates]) : agentStatus(s.agent)} /> : <TerminalWindowIcon className="size-4 text-muted-foreground" />}
-                {s?.agent && <AgentIcon kind={s.agent.kind} />}
+                {s?.agent ? <StatusIndicator status={mates.length ? statusOf([s, ...mates]) : agentStatus(s.agent)} /> : <span className="size-3 shrink-0" />}
+                {s?.agent ? <AgentIcon kind={s.agent.kind} className="size-4" /> : <TerminalWindowIcon className="size-4 shrink-0 text-muted-foreground" />}
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[14px]">{sessionLabel(s)}</div>
-                  <div className="truncate text-[11px] text-muted-foreground">
-                    {s?.state.state === "exited"
-                      ? "끝남"
-                      : busy
-                        ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중`
-                        : plainLine(s?.agent?.last_assistant_message || s?.agent?.prompt || "") || s?.cwd || ""}
-                  </div>
+                  <div className="truncate text-[14px]">{name}</div>
+                  {note && <div className="truncate text-[11px] text-muted-foreground">{note}</div>}
                 </div>
                 <CaretRightIcon className="size-4 text-muted-foreground" />
               </Row>
@@ -614,7 +622,8 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
         })}
         {webs.map((w) => (
           <Row key={`web-${w.id}`} onClick={() => go({ kind: "web", ws, pane: w.id })}>
-            <GlobeIcon className="size-4 text-muted-foreground" />
+            <span className="size-3 shrink-0" />
+            <GlobeIcon className="size-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[14px]">브라우저</div>
               <div className="truncate text-[11px] text-muted-foreground">{w.url}</div>

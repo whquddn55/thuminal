@@ -37,3 +37,10 @@ export function sameName(title: string, branch: string | null | undefined): bool
   const key = (s: string) => s.toLowerCase().replace(/[\s\-_/]+/g, "-");
   return !!branch && key(title) === key(branch);
 }
+
+/** 세션 폴더를 워크트리에서 본 자리로. 워크트리 폴더 그대로면 빈 글 (화면 머리가 이미 그 이름이다), 밖이면 절대 경로 */
+export function insideWorktree(cwd: string | null | undefined, worktree: string): string {
+  if (!cwd || cwd === worktree) return "";
+  const next = cwd[worktree.length];
+  return cwd.startsWith(worktree) && (next === "/" || next === "\\") ? cwd.slice(worktree.length + 1) : cwd;
+}

@@ -2,7 +2,7 @@
 // [크게 보기] 를 누르면 메인 면을 덮는 보드(세 상태 열 · 목록 · 상세)가 된다.
 
 import { ArrowLeftIcon, ArrowsInSimpleIcon, ArrowsOutSimpleIcon, ArrowSquareOutIcon, CaretLeftIcon, CaretRightIcon, PlusIcon, TerminalWindowIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import type { SessionInfo, Ticket, TicketDetail, WorktreeInfo } from "@thuminal/term-core";
@@ -45,6 +45,13 @@ function shortTime(iso: string): string {
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
   const two = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}.${two(d.getMonth() + 1)}.${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** 마감일을 카드에 보일 짧은 꼴로. 올해면 월/일만 */
+function shortDay(due: string): string {
+  const [y, m, d] = due.split("-");
+  if (!d) return due;
+  return Number(y) === new Date().getFullYear() ? `${Number(m)}/${Number(d)}` : `${y}/${Number(m)}/${Number(d)}`;
 }
 
 /** 보드 차례: 최신 번호 · 중요도 · 마감일(빠른 날 먼저, 없는 것 뒤) */
@@ -458,7 +465,7 @@ export function TicketsScreen() {
           {loading && !board ? (
             <p className="text-sm text-muted-foreground">불러오는 중…</p>
           ) : view === "board" ? (
-            <div className="grid h-full min-h-0 grid-cols-[repeat(3,minmax(220px,1fr))] gap-3">
+            <div className="grid h-full min-h-0 grid-cols-[repeat(3,minmax(180px,1fr))] gap-3">
               {STATUSES.map((status) => (
                 <section
                   key={status}
@@ -508,6 +515,45 @@ export function TicketsScreen() {
       </div>
       {ghost}
     </div>
+  );
+}
+
+/** 티켓 제목 칸. 길면 자르지 않고 줄을 늘려 다 보인다. 제목은 한 줄 글이라 Enter 는 입력을 끝낸다 */
+function TitleBox({ value, onChange, onBlur }: { value: string; onChange: (v: string) => void; onBlur: () => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight + 2}px`;
+    };
+    fit();
+    // 칸 폭이 바뀌면 줄 수도 바뀐다 (높이만 바뀐 알림은 넘긴다)
+    let width = el.clientWidth;
+    const obs = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fit();
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [value]);
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      aria-label="제목"
+      className="block w-full resize-none overflow-hidden rounded-md border bg-transparent px-2.5 py-1.5 text-sm font-semibold outline-none focus-visible:border-ring"
+      value={value}
+      onChange={(e) => onChange(e.target.value.replace(/\s*\n\s*/g, " "))}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        e.currentTarget.blur();
+      }}
+      onBlur={onBlur}
+    />
   );
 }
 
@@ -566,9 +612,9 @@ function TicketCard({
             dragging && "opacity-40",
           )}
         >
-          <div className="flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-1.5 text-2xs whitespace-nowrap text-muted-foreground">
             <span className="shrink-0 font-mono">{t.key}</span>
-            <span className="min-w-0 truncate">{[t.kind, t.priority, t.due].filter(Boolean).join(" · ")}</span>
+            <span>{[t.kind, t.priority, t.due && shortDay(t.due)].filter(Boolean).join(" · ")}</span>
           </div>
           <div className="mt-1 text-[13px] leading-5">{t.title}</div>
           {t.worktrees.map((w) => {
@@ -745,12 +791,7 @@ function TicketDetailPanel({
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm">
-        <Input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={() => dirty && void flush()}
-          className="text-sm font-semibold"
-        />
+        <TitleBox value={title} onChange={setTitle} onBlur={() => dirty && void flush()} />
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <select className="h-7 rounded-md border bg-background px-2" value={kind} onChange={(e) => setKind(e.target.value)}>
             {KINDS.map((k) => (

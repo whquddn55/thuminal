@@ -1,7 +1,7 @@
 import type { SessionInfo } from "@thuminal/term-core";
 import { describe, expect, it } from "vitest";
 
-import { agentLabel, agentTopic, plainLine, sameName } from "../src/agent-title";
+import { agentLabel, agentTopic, insideWorktree, plainLine, sameName } from "../src/agent-title";
 
 const session = (title: string, prompt: string | null = null) => ({ title, agent: prompt === null ? null : { prompt } }) as unknown as SessionInfo;
 
@@ -33,6 +33,13 @@ describe("목록 한 줄", () => {
     expect(plainLine("## 결과\n\n- **토큰 갱신**이 `auth.ts` 에서\n- [문서](https://a.b) 참고")).toBe("결과 토큰 갱신이 auth.ts 에서 문서 참고");
     expect(plainLine("a * b 는 snake_case 그대로")).toBe("a * b 는 snake_case 그대로");
     expect(plainLine("")).toBe("");
+  });
+  it("세션 폴더는 워크트리 안이면 그 안의 자리만 보인다", () => {
+    expect(insideWorktree("/w/app", "/w/app")).toBe("");
+    expect(insideWorktree("/w/app/src/ui", "/w/app")).toBe("src/ui");
+    expect(insideWorktree("/w/app-2", "/w/app")).toBe("/w/app-2");
+    expect(insideWorktree("C:\\w\\app\\src", "C:\\w\\app")).toBe("src");
+    expect(insideWorktree(null, "/w/app")).toBe("");
   });
   it("워크트리 이름과 브랜치가 사실상 같으면 한 번만 보인다", () => {
     expect(sameName("feat/장바구니 비우기", "feat/장바구니-비우기")).toBe(true);

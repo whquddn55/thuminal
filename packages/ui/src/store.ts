@@ -1002,7 +1002,9 @@ export class AppModel {
   fail = (e: unknown) => {
     console.error("[thuminal]", this.hostKey || "로컬", e);
     const name = this.hostName();
-    this.toast("error", name ? `${name}: ${e}` : String(e));
+    // Error 를 그대로 글로 바꾸면 앞에 "Error: " 가 붙는다
+    const text = e instanceof Error ? e.message : String(e);
+    this.toast("error", name ? `${name}: ${text}` : text);
   };
 
   /** 카드를 쌓는다. 같은 글이 이미 떠 있으면 그것을 맨 뒤로 옮긴다 */

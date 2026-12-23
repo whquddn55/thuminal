@@ -199,9 +199,10 @@ export function ThemeSection() {
             onChange={setEditing}
           />
         </div>
-        <div className="grid grid-cols-[1fr_1.15fr] gap-4">
+        <div className="grid gap-4 sm:grid-cols-[1fr_1.15fr]">
           <ThemeList scheme={editing} selected={theme[editing]} onPick={(id) => model.setTheme({ [editing]: id })} />
-          <div className="flex flex-col gap-2">
+          {/* 폰에서는 옆에 둘 자리가 없어 미리 보기를 목록 위에 둔다 */}
+          <div className="order-first flex min-w-0 flex-col gap-2 sm:order-none">
             <Preview theme={picked} />
             <div className="text-xs text-muted-foreground">
               <span className="text-foreground">{picked.name}</span>

@@ -1658,7 +1658,7 @@ function StructuredRewindCard({
       <div className="thm-scroll flex max-h-60 flex-col gap-1 overflow-y-auto">
         {!items.length && <p className="text-xs text-muted-foreground">되돌릴 사용자 글이 없어요.</p>}
         {items.map((it) => (
-          <div key={it.id} className="thm-chat-actions flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
+          <div key={it.id} className="thm-chat-row flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
             <span className="min-w-0 flex-1 basis-40 truncate text-xs">{it.text.split("\n")[0]}</span>
             <Button
               size="xs"
@@ -2373,14 +2373,8 @@ function StatusLine({
       {pct !== null && <span className={cn("tabular-nums", tone(pct))}>{pct}%</span>}
     </span>
   );
-  return (
-    <div
-      className={cn(
-        "flex w-full items-center border-t pt-1.5 text-[11px] text-muted-foreground",
-        compact ? "gap-x-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none]" : "flex-wrap gap-x-1 gap-y-1",
-      )}
-    >
-      {compact && <span className="shrink-0 pr-1 pl-0.5">{context}</span>}
+  const items = (
+    <>
       {pick("모델", model && modelLabel(model), models, "model")}
       {pick("생각 강도", effort, efforts, "effort")}
       {now && (
@@ -2409,6 +2403,17 @@ function StatusLine({
         {!compact && context}
         {u?.account && <span className="max-w-40 truncate" title={u.account}>{u.account.split("@")[0]}</span>}
       </span>
+    </>
+  );
+  return (
+    <div
+      className={cn(
+        "flex w-full items-center border-t pt-1.5 text-[11px] text-muted-foreground",
+        compact ? "gap-x-2" : "flex-wrap gap-x-1 gap-y-1",
+      )}
+    >
+      {compact && context}
+      {compact ? <div className="flex min-w-0 flex-1 items-center gap-x-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none]">{items}</div> : items}
     </div>
   );
 }
