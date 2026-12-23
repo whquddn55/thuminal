@@ -102,6 +102,29 @@ export function buildTimeline(all: ChatItem[]): Timeline {
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+export type TurnPart = { kind: "activity"; rows: Row[] } | { kind: "assistant"; row: Extract<Row, { kind: "assistant" }> };
+
+/** 한 차례의 줄을 받은 차례대로 나눈다. 연달은 생각 · 도구는 한 묶음으로 접고 답은 그 자리에 둔다 */
+export function turnParts(rows: Row[]): TurnPart[] {
+  const out: TurnPart[] = [];
+  let activity: Row[] = [];
+  const flush = () => {
+    if (!activity.length) return;
+    out.push({ kind: "activity", rows: activity });
+    activity = [];
+  };
+  for (const row of rows) {
+    if (row.kind === "assistant") {
+      flush();
+      out.push({ kind: "assistant", row });
+    } else if (row.kind === "thinking" || row.kind === "tools") {
+      activity.push(row);
+    }
+  }
+  flush();
+  return out;
+}
+
 /** 도구 호출 한 줄 요약 (이름 옆에 쓸 글) */
 export function toolSummary(t: ToolCall): string {
   const i = t.input;

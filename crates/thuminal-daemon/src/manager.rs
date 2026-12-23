@@ -755,12 +755,18 @@ impl Manager {
                 st.session_id = Some(sid.to_string());
             }
         }
-        let title = req
+        let base_title = req
             .command
             .first()
             .map(|c| c.rsplit(['/', '\\']).next().unwrap_or(c).to_string())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "claude".into());
+        // 이어 가는 대화면 기록에 claude 가 정해 둔 제목을 처음부터 쓴다
+        let transcript = restore_info
+            .seed_transcript
+            .clone()
+            .or_else(|| resume.as_deref().and_then(|sid| crate::structured::find_structured_transcript(&env, sid)).map(|p| p.to_string_lossy().into_owned()));
+        let title = transcript.as_deref().and_then(|p| crate::chat::transcript_title(Path::new(p))).unwrap_or_else(|| base_title.clone());
         let info = SessionInfo {
             id,
             title,
@@ -811,6 +817,7 @@ impl Manager {
             home: self.home.clone(),
             cli: std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(format!("thuminal{}", std::env::consts::EXE_SUFFIX)))).filter(|p| p.is_file()),
             plugin_dir: self.shell.plugin_dir(),
+            base_title,
             profile_models,
             initial_effort,
             account,

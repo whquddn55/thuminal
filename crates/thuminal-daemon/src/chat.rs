@@ -596,6 +596,15 @@ pub fn sessions(current: &str, limit: usize) -> Vec<AgentSession> {
 
 /// 기록의 제목: 사용자가 붙인 이름 → claude 가 붙인 제목 → 마지막 사용자 글 → 처음 사용자 글. 앞 · 뒤 `TITLE_SCAN` 만 본다
 fn session_title(path: &Path) -> Option<String> {
+    title_of(path, true)
+}
+
+/// 기록에 claude 가 정한 제목(`custom-title` · `ai-title`)만 읽는다. 프롬프트 일부는 쓰지 않는다 (구조화 세션 제목)
+pub(crate) fn transcript_title(path: &Path) -> Option<String> {
+    title_of(path, false)
+}
+
+fn title_of(path: &Path, allow_prompt: bool) -> Option<String> {
     let mut f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let mut chunks: Vec<Vec<u8>> = Vec::new();
@@ -628,14 +637,14 @@ fn session_title(path: &Path) -> Option<String> {
                 Some("last-prompt") => last = s("lastPrompt").or(last),
                 _ => {}
             }
-        } else if first.is_none() && has(line, b"\"type\":\"user\"") {
+        } else if allow_prompt && first.is_none() && has(line, b"\"type\":\"user\"") {
             first = items_in_line(line, 0).into_iter().find_map(|i| match i {
                 ChatItem::User { text, .. } if !text.trim().is_empty() => Some(text),
                 _ => None,
             });
         }
     }
-    let title = custom.or(ai).or(last).or(first)?;
+    let title = if allow_prompt { custom.or(ai).or(last).or(first)? } else { custom.or(ai)? };
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     Some(clip(&title, TITLE_MAX).0)
 }
@@ -663,6 +672,11 @@ mod tests {
         got.sort();
         assert_eq!(got, vec![("plain".to_string(), "첫 줄 둘째 줄".to_string()), ("titled".to_string(), "붙인 제목".to_string())]);
         assert_eq!(sessions(&cur, 1).len(), 1);
+        // 구조화 세션 제목용: 프롬프트 발췌 대신 claude 가 정한 제목만 읽는다
+        let titled = dir.path().join("titled.jsonl");
+        assert_eq!(transcript_title(&titled).as_deref(), Some("붙인 제목"));
+        let plain = dir.path().join("plain.jsonl");
+        assert_eq!(transcript_title(&plain), None);
     }
 
     fn line(v: Value) -> Vec<u8> {

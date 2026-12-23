@@ -30,7 +30,7 @@ import { type ChatDraft, chatFeed, type ChatFeed, chatViewStore, draftKey, useDr
 import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, profileModelChoices, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashContext, tokenLabel, unknownCommand } from "./slash";
 import { applySessionPick } from "./model-picker";
 import { ansiPieces, parseTuiMenu, rewindKeys, type TuiMenu } from "./tui-menu";
-import { type Answer, answerKeys, answersInput, buildTimeline, dropAbandoned, duration, type Question, questionsOf, questionsOfInput, type Row, rowsTokens, type ToolCall, toolSummary, tuiInputBox } from "./timeline";
+import { type Answer, answerKeys, answersInput, buildTimeline, dropAbandoned, duration, type Question, questionsOf, questionsOfInput, type Row, rowsTokens, type ToolCall, toolSummary, turnParts, tuiInputBox } from "./timeline";
 
 const Markdown = lazy(() => import("../markdown"));
 
@@ -838,8 +838,9 @@ const RowView = memo(function RowView({
 });
 
 /**
- * 한 차례: 답 메시지를 보이고, 생각과 도구 호출은 한 줄 요약으로 접어 둔다.
- * 펼치면 그 차례의 생각과 도구 호출을 차례대로 보인다 (답 메시지가 가장 중요한 정보이고 생각 · 도구는 필요할 때만 본다)
+ * 한 차례: 답 메시지를 보이고, 생각과 도구 호출은 연달은 것끼리 한 줄 요약으로 접어 둔다.
+ * 펼치면 그 묶음의 생각과 도구 호출을 차례대로 보인다 (답 메시지가 가장 중요한 정보이고 생각 · 도구는 필요할 때만 본다).
+ * 답과 생각 · 도구는 받은 차례 그대로 둔다 (`(생각·도구)1 → 말1 → (생각·도구)2 → 말2`)
  */
 function TurnCard({
   rows,
@@ -861,21 +862,31 @@ function TurnCard({
   openId: string | null;
 }) {
   const assistants = rows.filter((r): r is Extract<Row, { kind: "assistant" }> => r.kind === "assistant");
-  const activity = rows.filter((r): r is Extract<Row, { kind: "thinking" | "tools" }> => r.kind === "thinking" || r.kind === "tools");
   const lastText = assistants.length ? assistants[assistants.length - 1].text.trim() : "";
   const tokens = rowsTokens(rows);
   const timed = [...assistants].reverse().find((r) => r.turnMs !== undefined);
   const ms = timed?.turnMs;
   const showTime = ms !== undefined && ms >= 1000;
   const speed = showTime && tokens > 0 ? Math.round(tokens / (ms / 1000)) : undefined;
+  const parts = turnParts(rows);
   return (
     <div data-chat-turn className="flex min-w-0 flex-col gap-2">
-      {activity.length > 0 && (
-        <ActivityBlock rows={activity} ws={ws} session={session} actions={actions} scroller={scroller} live={live} openId={openId} />
+      {parts.map((part) =>
+        part.kind === "activity" ? (
+          <ActivityBlock
+            key={`act:${part.rows[0].id}`}
+            rows={part.rows}
+            ws={ws}
+            session={session}
+            actions={actions}
+            scroller={scroller}
+            live={live}
+            openId={openId}
+          />
+        ) : (
+          <RowView key={part.row.id} row={part.row} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={live} openId={openId} />
+        ),
       )}
-      {assistants.map((row) => (
-        <RowView key={row.id} row={row} host={host} session={session} ws={ws} actions={actions} scroller={scroller} live={live} openId={openId} />
-      ))}
       {(lastText || showTime) && <TurnFoot text={lastText} durationMs={showTime ? ms : undefined} speed={speed} />}
     </div>
   );

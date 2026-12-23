@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { answersInput, buildTimeline, questionsOfInput, rowsTokens } from "../src/chat/timeline";
+import { answersInput, buildTimeline, questionsOfInput, rowsTokens, turnParts } from "../src/chat/timeline";
 
 describe("대화 차례 토큰 합", () => {
   it("한 줄의 첫 조각에 붙은 output_tokens 를 차례마다 한 번 센다", () => {
@@ -15,6 +15,23 @@ describe("대화 차례 토큰 합", () => {
     expect(rowsTokens(t.rows)).toBe(30);
     const assistant = t.rows.find((r) => r.kind === "assistant");
     expect(assistant?.kind === "assistant" ? assistant.turnMs : null).toBe(1000);
+  });
+});
+
+describe("한 차례의 차례", () => {
+  it("생각·도구 묶음과 답을 받은 차례대로 나눈다", () => {
+    const t = buildTimeline([
+      { type: "thinking", id: "k1", at: 1, text: "생각1" },
+      { type: "tool_use", id: "t1", at: 2, name: "Read", input: { file_path: "a.ts" } },
+      { type: "assistant", id: "m1", at: 3, text: "말1" },
+      { type: "tool_use", id: "t2", at: 4, name: "Bash", input: { command: "ls" } },
+      { type: "tool_result", id: "t2", at: 5, text: "ok" },
+      { type: "assistant", id: "m2", at: 6, text: "말2" },
+      { type: "thinking", id: "k2", at: 7, text: "생각2" },
+      { type: "assistant", id: "m3", at: 8, text: "말3" },
+    ]);
+    const parts = turnParts(t.rows);
+    expect(parts.map((p) => (p.kind === "activity" ? p.rows.map((r) => r.id) : p.row.id))).toEqual([["k1", "t1"], "m1", ["t2"], "m2", ["k2"], "m3"]);
   });
 });
 

@@ -47,6 +47,8 @@ pub struct StructuredConfig {
     /// 데몬 옆의 CLI 실행 파일 (`agent usage-fetch-profile` 를 띄운다)
     pub cli: Option<PathBuf>,
     pub plugin_dir: Option<PathBuf>,
+    /// 세션 기본 제목 (명령 이름). 대화를 새로 시작하면 이 제목으로 돌아간다
+    pub base_title: String,
     pub profile_models: Vec<ClaudeProfileModel>,
     /// 실행 인자에서 찾은 생각 강도 · 로그인 계정
     pub initial_effort: Option<String>,
@@ -63,6 +65,10 @@ pub struct Outcome {
     /// 터미널 원본 로그에 쓸 글 (줄 끝 `\n`)
     pub logs: Vec<String>,
     pub agent: AgentChange,
+    /// 세션 제목을 바꾼다 (지난 기록에서 읽은 제목 등)
+    pub title: Option<String>,
+    /// 세션 제목을 기본 제목(명령 이름)으로 되돌린다
+    pub reset_title: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -453,6 +459,7 @@ impl ChatState {
         self.turn_first_item = None;
         self.turn_tokens_attached = false;
         self.last_assistant_text.clear();
+        out.reset_title = true;
         if !keep_items {
             let before = self.status.clone();
             self.status.context_tokens = None;
@@ -1103,7 +1110,8 @@ impl ChatState {
             return;
         }
         let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-        if flag("isMeta") || flag("isSidechain") || flag("isCompactSummary") || flag("isVisibleInTranscriptOnly") {
+        // `isSynthetic`: 스킬 본문 같은 claude 가 끼워 넣은 사용자 줄. 기록에서는 `isMeta` 로 남지만 stream-json 에는 `isSynthetic` 으로 온다
+        if flag("isMeta") || flag("isSynthetic") || flag("isSidechain") || flag("isCompactSummary") || flag("isVisibleInTranscriptOnly") {
             return;
         }
         let uuid = v.get("uuid").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1476,6 +1484,27 @@ fn summarize_tool_input(name: &str, input: &Value) -> String {
     }
 }
 
+/// 대화 주제와 상관없는 내장 슬래시 명령. 제목 요약을 요청하지 않는다
+const NON_TASK_SLASH: &[&str] = &["clear", "compact", "model", "effort", "context", "exit", "resume", "rename", "usage", "help", "status", "config"];
+
+/// 세션 제목 요약에 넘길 글. 내장 슬래시 명령이면 None.
+/// 스킬 · 사용자 명령(`/플러그인:이름 인자`)은 명령 이름을 빼고 인자만 쓴다 (인자가 없으면 플러그인 이름을 뺀 명령 이름)
+fn title_description(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let Some(rest) = t.strip_prefix('/') else { return Some(t.to_string()) };
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap_or("");
+    let args = parts.next().unwrap_or("").trim();
+    if NON_TASK_SLASH.contains(&name) {
+        return None;
+    }
+    let body = if args.is_empty() { name.rsplit(':').next().unwrap_or(name) } else { args };
+    (!body.trim().is_empty()).then(|| body.trim().to_string())
+}
+
 /// `initialize` 요청. 다이얼로그 종류는 이 호스트가 그리지 않는다고 알린다 (빈 목록이면 CLI 가 그런 창을 띄우지 않고 자신의 기본 흐름으로 간다)
 fn initialize_params() -> Value {
     json!({ "supportedDialogKinds": [] })
@@ -1563,6 +1592,10 @@ struct Actor {
     subscribers: Vec<(ConnId, Outbox)>,
     controls: ControlIds,
     pending_controls: HashMap<String, PendingControl>,
+    /// 세션의 기본 제목 (명령 이름). 대화를 새로 시작하면 이 제목으로 돌아간다
+    base_title: String,
+    /// 제목 요약을 이미 요청했거나 지난 기록에서 읽은 대화의 버전 (`ChatState.epoch`)
+    title_requested_epoch: Option<u64>,
     exited: bool,
 }
 
@@ -1587,10 +1620,11 @@ pub fn start(
     thread::Builder::new()
         .name(format!("structured-{id}"))
         .spawn(move || {
-            let (cols, rows) = {
+            let (cols, rows, has_title) = {
                 let i = actor_info.lock().unwrap();
-                (i.cols, i.rows)
+                (i.cols, i.rows, i.title != config.base_title)
             };
+            let base_title = config.base_title.clone();
             let mut engine = match engine.create(EngineConfig { cols, rows, ..Default::default() }) {
                 Ok(e) => e,
                 Err(e) => {
@@ -1620,6 +1654,9 @@ pub fn start(
                 subscribers: Vec::new(),
                 controls: ControlIds::new(),
                 pending_controls: HashMap::new(),
+                base_title,
+                // 이어 가는 대화가 기록에서 제목을 읽어 왔으면 첫 글에서 다시 요약하지 않는다
+                title_requested_epoch: has_title.then_some(0),
                 exited: false,
             };
             actor.log_text("── claude 구조화 대화 세션 ──\n");
@@ -1859,6 +1896,14 @@ impl Actor {
         if !out.agent.is_empty() {
             self.apply_agent(&out.agent);
         }
+        if let Some(title) = out.title.take() {
+            self.apply_title(title);
+            let epoch = self.state.lock().unwrap().epoch;
+            self.title_requested_epoch = Some(epoch);
+        } else if out.reset_title {
+            self.apply_title(self.base_title.clone());
+            self.title_requested_epoch = None;
+        }
         for line in out.logs.drain(..) {
             self.log_text(&line);
         }
@@ -1871,8 +1916,24 @@ impl Actor {
         }
     }
 
-    fn apply_agent(&self, c: &AgentChange) {
+    fn apply_title(&self, title: String) {
         let changed = {
+            let mut i = self.info.lock().unwrap();
+            if i.title == title {
+                None
+            } else {
+                i.title = title;
+                Some(i.clone())
+            }
+        };
+        if let Some(session) = changed {
+            let _ = self.events.send(Event::SessionUpdated { session });
+        }
+    }
+
+    fn apply_agent(&self, c: &AgentChange) {
+        let mut found_transcript = None;
+        let mut changed = {
             let mut i = self.info.lock().unwrap();
             let now = now_ms();
             let Some(a) = i.agent.as_mut() else { return };
@@ -1892,6 +1953,7 @@ impl Actor {
                 && a.transcript.as_deref() != Some(t.as_str())
             {
                 a.transcript = Some(t.clone());
+                found_transcript = Some(t.clone());
                 a.image_count = 0;
                 a.draft_images = 0;
             }
@@ -1900,7 +1962,9 @@ impl Actor {
                 && let Some(sid) = a.session_id.as_deref()
                 && let Some(path) = find_structured_transcript(&self.config.env, sid)
             {
-                a.transcript = Some(path.to_string_lossy().into_owned());
+                let path = path.to_string_lossy().into_owned();
+                a.transcript = Some(path.clone());
+                found_transcript = Some(path);
                 a.image_count = 0;
                 a.draft_images = 0;
             }
@@ -1940,6 +2004,26 @@ impl Actor {
                 Some(i.clone())
             }
         };
+        // 새 기록을 알게 되면 그 기록에 이미 정해진 제목(claude 제목 · 사용자 이름)을 쓴다
+        if let Some(path) = found_transcript {
+            let current = self.info.lock().unwrap().title.clone();
+            if current == self.base_title
+                && let Some(title) = crate::chat::transcript_title(Path::new(&path))
+            {
+                let updated = {
+                    let mut i = self.info.lock().unwrap();
+                    if i.title == self.base_title && i.title != title {
+                        i.title = title;
+                        Some(i.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(session) = updated {
+                    changed = Some(session);
+                }
+            }
+        }
         if let Some(session) = changed {
             let _ = self.events.send(Event::SessionUpdated { session });
         }
@@ -1973,6 +2057,31 @@ impl Actor {
         }
     }
 
+    /// 첫 사용자 글에서 세션 제목을 claude 에게 요약해 달라고 한다 (한 대화에 한 번, 새 대화를 시작하면 다시).
+    /// claude 는 `generate_session_title` 제어 요청에 짧은 제목을 돌려주고 기록에 `ai-title` 로 남긴다
+    fn request_title(&mut self, text: &str) {
+        let Some(description) = title_description(text) else { return };
+        let epoch = self.state.lock().unwrap().epoch;
+        if self.title_requested_epoch == Some(epoch) || self.process.is_none() {
+            return;
+        }
+        self.title_requested_epoch = Some(epoch);
+        // 짧은 낱말만 넘기면 claude 가 제목을 만들지 않을 때가 있어 요청 문장으로 감싼다 (주된 언어로 제목을 만든다)
+        let description = if description.chars().any(|c| ('가'..='힣').contains(&c)) {
+            format!("사용자 요청: {description}")
+        } else {
+            format!("User request: {description}")
+        };
+        let (description, _) = crate::chat::clip(&description, 2000);
+        self.send_control_now(
+            "generate_session_title",
+            json!({ "description": description, "persist": true }),
+            None,
+            "generate_session_title",
+            Some(epoch.to_string()),
+        );
+    }
+
     fn on_control_response(&mut self, v: Value) {
         let rid = v.get("response").and_then(|r| r.get("request_id")).and_then(Value::as_str).unwrap_or("").to_string();
         let Some(pc) = self.pending_controls.remove(&rid) else {
@@ -1986,10 +2095,17 @@ impl Actor {
                 .and_then(Value::as_str)
                 .unwrap_or("claude 가 제어 요청을 거절했어요")
                 .to_string();
+            if pc.kind == "generate_session_title" {
+                let epoch = self.state.lock().unwrap().epoch;
+                if pc.extra.as_deref().and_then(|e| e.parse::<u64>().ok()) == Some(epoch) {
+                    self.title_requested_epoch = None;
+                }
+            }
             if let Some(r) = pc.reply {
                 let _ = r.send(Err(error.clone()));
             }
-            if pc.kind != "initialize" {
+            // 제목 요약 실패는 대화에 보이는 오류가 아니다 (다음 글에서 다시 시도한다)
+            if pc.kind != "initialize" && pc.kind != "generate_session_title" {
                 self.log_text(&format!("\x1b[31m{error}\x1b[0m\n"));
             }
             return;
@@ -2031,6 +2147,16 @@ impl Actor {
             "get_usage" => {
                 let mut st = self.state.lock().unwrap();
                 st.apply_usage_body(&body, &mut out);
+            }
+            "generate_session_title" => {
+                let epoch = self.state.lock().unwrap().epoch;
+                let current = pc.extra.as_deref().and_then(|e| e.parse::<u64>().ok()).is_none_or(|e| e == epoch);
+                if current {
+                    match body.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                        Some(title) => out.title = Some(title.to_string()),
+                        None => self.title_requested_epoch = None,
+                    }
+                }
             }
             _ => {}
         }
@@ -2229,6 +2355,7 @@ impl Actor {
         out.agent.turn_ended_at = Some(None);
         out.agent.interrupted = Some(false);
         self.finish(out);
+        self.request_title(trimmed);
         Ok(())
     }
 
@@ -2427,6 +2554,9 @@ impl Actor {
         }
         out.agent.session_id = Some(target.to_string());
         if let Some(path) = sibling.filter(|p| Path::new(p).is_file()) {
+            if let Some(title) = crate::chat::transcript_title(Path::new(&path)) {
+                out.title = Some(title);
+            }
             out.agent.transcript = Some(path);
         }
         out.logs.push(format!("\x1b[2m/resume {target}\x1b[0m\n"));
@@ -2466,7 +2596,7 @@ fn valid_session_arg(s: &str) -> bool {
 }
 
 /// claude 설정 폴더의 기록 폴더들에서 세션 id 의 기록 파일을 찾는다 (훅이 경로를 아직 안 알려 줬을 때)
-fn find_structured_transcript(env: &BTreeMap<String, String>, sid: &str) -> Option<PathBuf> {
+pub(crate) fn find_structured_transcript(env: &BTreeMap<String, String>, sid: &str) -> Option<PathBuf> {
     if !valid_session_arg(sid) {
         return None;
     }
@@ -2770,6 +2900,31 @@ mod tests {
         let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_string(), config.path().to_string_lossy().into_owned())]);
         assert_eq!(find_structured_transcript(&env, "sid-1"), Some(t));
         assert_eq!(find_structured_transcript(&env, "no-such"), None);
+    }
+
+    #[test]
+    fn synthetic_skill_user_message_is_ignored() {
+        let mut st = ChatState::new();
+        // 스킬 도구가 끼워 넣은 본문은 stream-json 에서 isSynthetic 으로 온다 (기록에서는 isMeta)
+        let out = feed(
+            &mut st,
+            json!({"type":"user","uuid":"u-skill","isSynthetic":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /tmp/x"}]}}),
+        );
+        assert!(st.items.is_empty());
+        assert!(!out.patches.iter().any(|p| matches!(p, ChatPatch::Upsert { item: ChatItem::User { .. } })));
+        // 사용자가 보낸 글은 그대로 남는다
+        let out = feed(&mut st, json!({"type":"user","uuid":"u-real","message":{"role":"user","content":[{"type":"text","text":"해 줘"}]}}));
+        assert!(matches!(out.patches.last(), Some(ChatPatch::Upsert { item: ChatItem::User { text, .. } }) if text == "해 줘"));
+    }
+
+    #[test]
+    fn title_description_uses_skill_args_and_skips_builtin_commands() {
+        assert_eq!(title_description("로그인 오류 고쳐 줘").as_deref(), Some("로그인 오류 고쳐 줘"));
+        assert_eq!(title_description("/clear"), None);
+        assert_eq!(title_description("/model opus"), None);
+        assert_eq!(title_description("/thuminal:new-work 새 기능 추가").as_deref(), Some("새 기능 추가"));
+        assert_eq!(title_description("/thuminal:new-work").as_deref(), Some("new-work"));
+        assert_eq!(title_description("   "), None);
     }
 
     #[test]
