@@ -40,7 +40,7 @@ export function SettingsScreen({ page, go, back }: { page?: SettingsPage; go: (p
     return (
       <>
         <Header title="설정" back={back} />
-        <div className="min-h-0 flex-1 overflow-y-auto pt-2 pb-[env(safe-area-inset-bottom)]">
+        <div className="min-h-0 flex-1 overflow-y-auto pt-2 pb-[var(--thm-safe-bottom)]">
           {PAGES.filter((p) => inApp || !p.app).map((p) => (
             <button
               key={p.id}
@@ -63,7 +63,7 @@ export function SettingsScreen({ page, go, back }: { page?: SettingsPage; go: (p
   return (
     <>
       <Header title={cur.label} sub={cur.desc} back={back} />
-      <div key={cur.id} className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+24px)] select-text">
+      <div key={cur.id} className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 pt-4 pb-[calc(var(--thm-safe-bottom)+24px)] select-text">
         {cur.id === "theme" ? <ThemeSection /> : cur.id === "font" ? <PhoneFont /> : cur.id === "notify" ? <PhoneNotify /> : cur.id === "computers" ? <PhoneComputers /> : <PhoneAbout />}
       </div>
     </>

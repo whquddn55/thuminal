@@ -20,3 +20,20 @@ export function agentLabel(s: SessionInfo): string | null {
   const prompt = s.agent?.prompt?.replace(/\[Image #\d+\]/g, " ").replace(/\s+/g, " ").trim();
   return agentTopic(s.title) || (prompt && !prompt.startsWith("<") ? prompt : null);
 }
+
+/** 답 · 프롬프트를 목록 한 줄로: 마크다운 기호(굵게, 코드, 제목, 목록, 링크)를 떼고 줄바꿈을 잇는다 */
+export function plainLine(text: string): string {
+  return text
+    .replace(/^\s*(#{1,6}|[-*+]|>|\d+\.)\s+/gm, "")
+    .replace(/```[\w-]*/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 워크트리 이름과 브랜치가 사실상 같은가 (`feat/장바구니 비우기` 와 `feat/장바구니-비우기`). 같으면 한 번만 보인다 */
+export function sameName(title: string, branch: string | null | undefined): boolean {
+  const key = (s: string) => s.toLowerCase().replace(/[\s\-_/]+/g, "-");
+  return !!branch && key(title) === key(branch);
+}

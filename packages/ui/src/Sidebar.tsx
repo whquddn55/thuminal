@@ -72,7 +72,7 @@ import {
 } from "./components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip";
 import { beginDrag, useDrag } from "./dnd";
-import { agentLabel } from "./agent-title";
+import { agentLabel, sameName } from "./agent-title";
 import { NoticeButton } from "./NoticeLog";
 import { GroupSection } from "./GroupSection";
 import { groupKey, NEW_GROUP_NAME, normalizeGroups } from "./groups";
@@ -85,7 +85,7 @@ import { SessionPorts, WorktreePorts } from "./ports-ui";
 import { ResourceButton } from "./ResourceManager";
 import { useDaemonSupports } from "./file-features";
 import { TICKETS_PROTOCOL_MINOR } from "@thuminal/term-core";
-import { openTickets } from "./tickets/board";
+import { closeTickets, openTickets, useTicketBoard } from "./tickets/board";
 import { type AppModel, type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
 import { arrangeWorktrees, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
@@ -196,15 +196,16 @@ function SidebarTicketsButton() {
   const ok = useDaemonSupports(model.services.host, TICKETS_PROTOCOL_MINOR);
   const repo = worktrees.find((w) => w.path === active)?.repo ?? worktrees[0]?.repo ?? null;
   const target = repo ? repos.find((r) => r.id === repo) : null;
+  const open = useTicketBoard((s) => s.open);
   if (ok !== true || !target) return null;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label="티켓 보드" onClick={() => openTickets(model, target)}>
+        <Button variant="ghost" size="icon-sm" className={cn("size-7 text-muted-foreground", open && "bg-sidebar-accent text-foreground")} aria-label="티켓" aria-pressed={open} onClick={() => (open ? closeTickets() : openTickets(model, target))}>
           <TicketIcon className="size-4" />
         </Button>
       </TooltipTrigger>
-      <TooltipContent>티켓 보드</TooltipContent>
+      <TooltipContent>{open ? "티켓 닫기" : "티켓"}</TooltipContent>
     </Tooltip>
   );
 }
@@ -634,7 +635,7 @@ function ProjectGroup({
       menu={
         <>
           <DropdownMenuItem onSelect={() => model.setDialog({ kind: "new-worktree", repo: r.id })}>새 워크트리…</DropdownMenuItem>
-          {ticketsOk === true && <DropdownMenuItem onSelect={() => openTickets(model, r)}>티켓 보드</DropdownMenuItem>}
+          {ticketsOk === true && <DropdownMenuItem onSelect={() => openTickets(model, r)}>티켓</DropdownMenuItem>}
           {onNewGroup && !remote && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>워크스페이스로 옮기기</DropdownMenuSubTrigger>
@@ -890,7 +891,8 @@ function WorktreeCard({ w, subtitle, host, unreadOnly }: { w: WorktreeInfo; subt
           <WorkspaceCard
             ws={w.path}
             title={title}
-            subtitle={subtitle ?? w.branch ?? "(detached)"}
+            // 이름과 브랜치가 사실상 같으면 한 번만 보인다
+            subtitle={subtitle ?? (sameName(title, w.branch) ? "" : (w.branch ?? "(detached)"))}
             host={host}
             unreadOnly={unreadOnly}
             // 고정 칸에 간 워크트리는 든 그룹 색 점을 단다
@@ -946,7 +948,7 @@ function WorktreeCard({ w, subtitle, host, unreadOnly }: { w: WorktreeInfo; subt
           claude 실행
         </ContextMenuItem>
         {ticketsOk === true && repo && (
-          <ContextMenuItem onSelect={() => openTickets(model, repo)}>이 프로젝트 티켓 보드</ContextMenuItem>
+          <ContextMenuItem onSelect={() => openTickets(model, repo)}>이 프로젝트 티켓</ContextMenuItem>
         )}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => copy(title)}>이름 복사</ContextMenuItem>
@@ -1106,14 +1108,14 @@ function WorkspaceCard({
             )}
             {extra}
           </div>
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5 empty:hidden">
             {host && (
               <span className="inline-flex h-4 max-w-[60%] shrink-0 items-center gap-1 rounded border border-foreground/20 bg-foreground/[0.06] px-1.5 text-[10px] leading-none font-medium text-foreground/70" title={host}>
                 <DesktopIcon className="size-2.5 shrink-0" />
                 <span className="truncate">{host}</span>
               </span>
             )}
-            <span className="min-w-0 truncate text-[11px] leading-none text-muted-foreground">{subtitle}</span>
+            {subtitle && <span className="min-w-0 truncate text-[11px] leading-4 text-muted-foreground">{subtitle}</span>}
             {isWorktreeWorkspace(ws) && <WorktreePorts worktree={ws} />}
           </div>
           {(agents.length > 0 || plain.length > 0) && (
@@ -1161,7 +1163,7 @@ function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?:
   const when = agent.turn_ended_at ?? agent.updated_at;
   return (
     <div
-      className="thm-agent-row flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-[11px] leading-none text-muted-foreground"
+      className="thm-agent-row flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-[11px] leading-4 text-muted-foreground"
       title={[agent.prompt, agent.last_assistant_message].filter(Boolean).join("\n\n") || undefined}
       onClick={(e) => {
         e.stopPropagation();
@@ -1182,7 +1184,7 @@ function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?:
         <span className="text-muted-foreground/90">{lead}</span>
         {trail && <span className="text-muted-foreground/60"> - {trail}</span>}
       </span>
-      {agent.model && <span className="max-w-20 shrink-0 truncate font-mono text-[10px] text-muted-foreground/70">{agent.model}</span>}
+      {agent.model && <span className="max-w-20 shrink-0 truncate font-mono text-[10px] text-muted-foreground/70">{agent.model.replace(/^claude-/, "")}</span>}
       <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/60">{ago(when, now)}</span>
     </div>
   );
@@ -1194,7 +1196,7 @@ function UnreadPlainRow({ s, now }: { s: SessionInfo; now: number }) {
   const when = s.last_output_at || s.created_at;
   return (
     <div
-      className="thm-agent-row flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-[11px] leading-none text-muted-foreground"
+      className="thm-agent-row flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-[11px] leading-4 text-muted-foreground"
       title={s.title}
       onClick={(e) => {
         e.stopPropagation();
@@ -1318,7 +1320,7 @@ function FloatingRow({ host }: { host?: string }) {
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <span className="block truncate text-[13px] leading-5 text-foreground">플로팅 터미널</span>
-          <span className="truncate text-[11px] leading-none text-muted-foreground">
+          <span className="truncate text-[11px] leading-4 text-muted-foreground">
             {host ? `${host} · ` : ""}
             {running ? `${running}개 실행 중` : "실행 중인 터미널 없음"}
           </span>

@@ -108,7 +108,7 @@ export function RightPanel() {
 }
 
 /** 오른쪽 사이드바 왼쪽 경계를 끌어 폭을 바꾼다 */
-function RightResizer() {
+export function RightResizer() {
   const model = useModel();
   return (
     <div

@@ -13,6 +13,7 @@ import { cn } from "./lib/utils";
 import { actionFor, comboOf, recordingShortcut, shortcutLabel } from "./shortcuts";
 import { Dialogs } from "./overlays";
 import { RightPanel } from "./RightPanel";
+import { useTicketBoard } from "./tickets/board";
 import { TicketsScreen } from "./tickets/TicketsScreen";
 import type { Services } from "./services";
 import { SettingsDialog } from "./Settings";
@@ -232,7 +233,7 @@ function Shell({ conn }: { conn?: RemoteConnection }) {
           <ModelContext.Provider value={main}>
             <MainArea conn={conn} />
           </ModelContext.Provider>
-          {/* 티켓 보드는 메인 면만 덮는다: 사이드바의 워크트리를 보며 열고, 다른 워크트리를 고르면 닫힌다 */}
+          {/* 티켓은 오른쪽 사이드바 자리에 선다 (둘 중 하나만 보인다). 크게 보면 메인 면을 덮는다 */}
           <TicketsScreen />
         </div>
       </div>
@@ -256,6 +257,7 @@ function MainArea({ conn }: { conn?: RemoteConnection }) {
   const panel = useApp((s) => s.panel);
   const changes = useApp((s) => s.status[s.active]?.files.length ?? 0);
   const inWorktree = active !== OTHER_WORKSPACE;
+  const tickets = useTicketBoard((s) => s.open);
   return (
     <>
       <main
@@ -266,7 +268,7 @@ function MainArea({ conn }: { conn?: RemoteConnection }) {
         <div className="flex h-10 shrink-0 items-center border-b pr-2 pl-2" data-tauri-drag-region>
           <TabBar ws={active} windowDrag className="h-full flex-1">
             {inWorktree && (
-              <PanelButton on={!!panel} label={`오른쪽 사이드바: 파일, 변경, 검색 (${shortcutLabel("toggleRight")})`} onClick={() => model.toggleRight()}>
+              <PanelButton on={!!panel && !tickets} label={`오른쪽 사이드바: 파일, 변경, 검색 (${shortcutLabel("toggleRight")})`} onClick={() => model.toggleRight()}>
                 {changes > 0 && <span className="text-[10px] tabular-nums">{changes}</span>}
                 <SidebarSimpleIcon className="-scale-x-100" />
               </PanelButton>
@@ -279,7 +281,7 @@ function MainArea({ conn }: { conn?: RemoteConnection }) {
           <WorkspaceView ws={active} empty={<EmptyWorkspace ws={active} />} />
         </TerminalSurface>
       </main>
-      {panel && inWorktree && <RightPanel />}
+      {panel && inWorktree && !tickets && <RightPanel />}
     </>
   );
 }

@@ -258,3 +258,29 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+/* ---- 폰 화면 ---- */
+
+/* 화면 아래 안전 영역(홈 막대). 키보드가 떠 있으면 MobileApp 이 0 으로 덮는다 */
+:root {
+  --thm-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+/* 대화 화면의 묻는 카드: 손가락으로 누를 단추와 선택지는 44px 로 잡고, 허용 · 거절은 폭을 나눠 가진다 */
+[data-chat-compact] .thm-chat-actions > button {
+  min-height: 2.75rem;
+  padding-inline: 1rem;
+  font-size: 0.875rem;
+}
+[data-chat-compact] .thm-chat-actions > [data-slot="button"] {
+  flex: 1 1 auto;
+}
+[data-chat-compact] .thm-chat-option {
+  min-height: 2.75rem;
+}
+/* 손가락으로 쓰는 화면의 메뉴 줄 */
+@media (pointer: coarse) {
+  [data-slot="dropdown-menu-item"],
+  [data-slot="context-menu-item"] {
+    min-height: 2.75rem;
+  }
+}

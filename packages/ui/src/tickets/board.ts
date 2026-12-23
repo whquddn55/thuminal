@@ -19,6 +19,8 @@ function loadView(): View {
 
 interface BoardState {
   open: boolean;
+  /** 메인 면을 덮는 큰 보드로 보는 중. 아니면 오른쪽 사이드바 자리에 목록으로 둔다 */
+  wide: boolean;
   hostKey: string;
   repo: RepoInfo | null;
   board: TicketBoard | null;
@@ -28,7 +30,7 @@ interface BoardState {
   view: View;
 }
 
-const initial: BoardState = { open: false, hostKey: "", repo: null, board: null, detail: null, loading: false, error: null, view: loadView() };
+const initial: BoardState = { open: false, wide: false, hostKey: "", repo: null, board: null, detail: null, loading: false, error: null, view: loadView() };
 
 export const useTicketBoard = create<BoardState>(() => initial);
 
@@ -104,7 +106,7 @@ export function openTickets(model: AppModel, repo: RepoInfo) {
   host = model.services.host;
   loadSeq++;
   detailSeq++;
-  set({ open: true, hostKey: model.hostKey, repo, board: null, detail: null, loading: true, error: null });
+  set({ open: true, wide: false, hostKey: model.hostKey, repo, board: null, detail: null, loading: true, error: null });
   void reload();
 }
 
@@ -113,6 +115,11 @@ export function closeTickets() {
   loadSeq++;
   detailSeq++;
   set({ open: false, detail: null, error: null });
+}
+
+/** 큰 보드로 펴거나 오른쪽 자리로 되돌린다. 보던 티켓은 그대로 둔다 */
+export function setTicketsWide(wide: boolean) {
+  set({ wide });
 }
 
 export function switchRepo(model: AppModel, repo: RepoInfo) {
@@ -136,7 +143,8 @@ export function setTicketView(view: View) {
 
 export function selectTicket(key: string) {
   void flushDetail?.();
-  set({ detail: null, error: null });
+  // 보던 상세는 새것이 올 때까지 둔다 (비우면 오른쪽 자리에서 목록이 깜빡인다)
+  set({ error: null });
   void loadDetail(key);
 }
 

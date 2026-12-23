@@ -521,6 +521,7 @@ export function ChatView({
   return (
     <div
       data-chat-view
+      data-chat-compact={compact || undefined}
       className={cn("absolute inset-0 z-[7] flex flex-col bg-background text-foreground", compact ? "text-[15px]" : "text-[13px]")}
       // ⌘+ ⌘- 로 대화 글자 크기 (입력창에 포커스가 있을 때)
       style={chatZoom ? { zoom: 1 + chatZoom / 10 } : undefined}
@@ -616,81 +617,88 @@ export function ChatView({
           )}
         </div>
       </div>
-      {!atBottom && (
-        <button
-          className="absolute right-4 bottom-24 z-[1] flex size-7 items-center justify-center rounded-full border bg-popover text-popover-foreground shadow-md hover:bg-accent"
-          title="맨 아래로"
-          onClick={toBottom}
-        >
-          <ArrowDownIcon className="size-3.5" />
-        </button>
-      )}
-      <div className={cn("mx-auto w-full max-w-3xl shrink-0", compact ? "px-2 pb-2" : "px-4 pb-3")}>
-        {structured ? (
-          rewindOpen ? (
-            <StructuredRewindCard
-              items={rewindItems}
-              host={host}
-              session={session}
-              onClose={() => setRewindOpen(false)}
-              onError={model.fail}
-            />
-          ) : pendingAsk && questions ? (
-            <AskCard
-              key={pendingAsk.id}
-              questions={questions}
-              onAnswer={(answers) =>
-                void host
-                  .chatAnswer(session, {
-                    request_id: pendingAsk.id,
-                    behavior: "allow",
-                    updated_input: { ...asObj(pendingAsk.input), answers: answersInput(questions, answers) },
-                  })
-                  .catch(model.fail)
-              }
-              onCancel={() =>
-                void host.chatAnswer(session, { request_id: pendingAsk.id, behavior: "deny", message: "사용자가 취소했어요" }).catch(model.fail)
-              }
-              onTerminal={onTerminal}
-            />
-          ) : pendingPlan ? (
-            <StructuredPlanCard
-              request={pendingPlan}
-              host={host}
-              session={session}
-              ws={ws}
-              scroller={scroller}
-              actions={actions}
-              onTerminal={onTerminal}
-              onError={model.fail}
-            />
-          ) : pendingOther ? (
-            <StructuredPermissionCard request={pendingOther} host={host} session={session} onTerminal={onTerminal} onError={model.fail} />
-          ) : null
-        ) : tuiMenu && !questions ? (
-          <TuiMenuCard
-            menu={tuiMenu}
-            plan={
-              waiting && timeline.open?.name === "ExitPlanMode" && str(timeline.open.input.plan) ? (
-                <Suspense fallback={<div className="whitespace-pre-wrap">{str(timeline.open.input.plan)}</div>}>
-                  <Markdown host={host} worktree={ws} file="" text={str(timeline.open.input.plan)} scroller={() => scroller.current} openFile={actions.openFile} openUrl={actions.openUrl} notice={actions.notice} terminalLinks />
-                </Suspense>
-              ) : null
-            }
-            onPick={pickMenu}
-            onCancel={() => void send.interrupt()}
-            onTerminal={onTerminal}
-          />
-        ) : (
-          waiting &&
-          (questions ? (
-            <AskCard key={timeline.open!.id} questions={questions} onAnswer={(answers) => void send.keys(answerKeys(questions, answers))} onCancel={() => void send.interrupt()} onTerminal={onTerminal} />
-          ) : !settled ? null : (
-            <WaitCard tool={timeline.open} agent={agent!} onAllow={() => void send.raw("1")} onDeny={() => void send.interrupt()} onTerminal={onTerminal} />
-          ))
+      {/* 묻는 카드가 길거나 폰 키보드가 떠도 입력창이 화면 밖으로 밀리지 않게, 카드만 줄여 굴린다 */}
+      <div className={cn("relative mx-auto flex max-h-[85%] w-full max-w-3xl shrink-0 flex-col", compact ? "px-2 pb-2" : "px-4 pb-3")}>
+        {!atBottom && (
+          <button
+            className={cn(
+              "absolute right-4 bottom-full z-[1] mb-2 flex items-center justify-center rounded-full border bg-popover text-popover-foreground shadow-md hover:bg-accent",
+              compact ? "size-10" : "size-7",
+            )}
+            title="맨 아래로"
+            aria-label="맨 아래로"
+            onClick={toBottom}
+          >
+            <ArrowDownIcon className={compact ? "size-4.5" : "size-3.5"} />
+          </button>
         )}
+        <div className="min-h-0 overflow-y-auto thm-scroll">
+          {structured ? (
+            rewindOpen ? (
+              <StructuredRewindCard
+                items={rewindItems}
+                host={host}
+                session={session}
+                onClose={() => setRewindOpen(false)}
+                onError={model.fail}
+              />
+            ) : pendingAsk && questions ? (
+              <AskCard
+                key={pendingAsk.id}
+                questions={questions}
+                onAnswer={(answers) =>
+                  void host
+                    .chatAnswer(session, {
+                      request_id: pendingAsk.id,
+                      behavior: "allow",
+                      updated_input: { ...asObj(pendingAsk.input), answers: answersInput(questions, answers) },
+                    })
+                    .catch(model.fail)
+                }
+                onCancel={() =>
+                  void host.chatAnswer(session, { request_id: pendingAsk.id, behavior: "deny", message: "사용자가 취소했어요" }).catch(model.fail)
+                }
+                onTerminal={onTerminal}
+              />
+            ) : pendingPlan ? (
+              <StructuredPlanCard
+                request={pendingPlan}
+                host={host}
+                session={session}
+                ws={ws}
+                scroller={scroller}
+                actions={actions}
+                onTerminal={onTerminal}
+                onError={model.fail}
+              />
+            ) : pendingOther ? (
+              <StructuredPermissionCard request={pendingOther} host={host} session={session} onTerminal={onTerminal} onError={model.fail} />
+            ) : null
+          ) : tuiMenu && !questions ? (
+            <TuiMenuCard
+              menu={tuiMenu}
+              plan={
+                waiting && timeline.open?.name === "ExitPlanMode" && str(timeline.open.input.plan) ? (
+                  <Suspense fallback={<div className="whitespace-pre-wrap">{str(timeline.open.input.plan)}</div>}>
+                    <Markdown host={host} worktree={ws} file="" text={str(timeline.open.input.plan)} scroller={() => scroller.current} openFile={actions.openFile} openUrl={actions.openUrl} notice={actions.notice} terminalLinks />
+                  </Suspense>
+                ) : null
+              }
+              onPick={pickMenu}
+              onCancel={() => void send.interrupt()}
+              onTerminal={onTerminal}
+            />
+          ) : (
+            waiting &&
+            (questions ? (
+              <AskCard key={timeline.open!.id} questions={questions} onAnswer={(answers) => void send.keys(answerKeys(questions, answers))} onCancel={() => void send.interrupt()} onTerminal={onTerminal} />
+            ) : !settled ? null : (
+              <WaitCard tool={timeline.open} agent={agent!} onAllow={() => void send.raw("1")} onDeny={() => void send.interrupt()} onTerminal={onTerminal} />
+            ))
+          )}
+        </div>
         {slash && (
-          <div className="mb-1.5 flex items-center gap-2 px-1 text-xs text-muted-foreground">
+          <div className="mb-1.5 flex shrink-0 items-center gap-2 px-1 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">
               <span className="font-mono">{slash}</span> 명령을 보냈어요. {agy ? "agy" : "claude"} 화면에 창이 떴을 수 있어요.
             </span>
@@ -731,6 +739,7 @@ export function ChatView({
           footer={
             !agy ? (
               <StatusLine
+                compact={compact}
                 status={snap.status}
                 agent={agent}
                 models={models}
@@ -1326,7 +1335,7 @@ function AskCard({ questions, onAnswer, onCancel, onTerminal }: { questions: Que
         {q.options.map((o, oi) => {
           const on = a.picks.includes(oi);
           return (
-            <button key={oi} className={cn("flex flex-col rounded-md border px-2.5 py-1.5 text-left hover:bg-accent", on && "border-primary bg-primary/10")} onClick={() => pick(oi)}>
+            <button key={oi} className={cn("thm-chat-option flex flex-col justify-center rounded-md border px-2.5 py-1.5 text-left hover:bg-accent", on && "border-primary bg-primary/10")} onClick={() => pick(oi)}>
               <span>{o.label}</span>
               {o.description && o.description !== o.label && <span className="text-xs text-muted-foreground">{o.description}</span>}
             </button>
@@ -1335,7 +1344,7 @@ function AskCard({ questions, onAnswer, onCancel, onTerminal }: { questions: Que
         <input
           // 질문마다 새 칸이다 (앞 질문에 쓰던 조합 중 글자가 넘어오지 않게)
           key={at}
-          className={cn("rounded-md border bg-transparent px-2.5 py-1.5 outline-none placeholder:text-muted-foreground/70 focus:border-ring", a.other.trim() && "border-primary bg-primary/10")}
+          className={cn("thm-chat-option rounded-md border bg-transparent px-2.5 py-1.5 outline-none placeholder:text-muted-foreground/70 focus:border-ring", a.other.trim() && "border-primary bg-primary/10")}
           placeholder="직접 입력"
           aria-label="직접 입력"
           value={a.other}
@@ -1347,7 +1356,7 @@ function AskCard({ questions, onAnswer, onCancel, onTerminal }: { questions: Que
           }}
         />
       </div>
-      <div className="flex items-center gap-2">
+      <div className="thm-chat-actions flex items-center gap-2">
         {many && (
           <>
             <Button size="xs" variant="outline" disabled={at === 0} onClick={() => setAt(at - 1)}>
@@ -1483,7 +1492,7 @@ function WaitCard({ tool, agent, onAllow, onDeny, onTerminal }: { tool: ToolCall
         <>
           <p className="font-medium">claude가 {tool.name} 실행을 허용할지 물어요</p>
           <PermissionDetail input={tool.input} />
-          <div className="flex items-center gap-2">
+          <div className="thm-chat-actions flex items-center gap-2">
             <Button size="xs" onClick={onAllow}>
               허용
             </Button>
@@ -1496,7 +1505,7 @@ function WaitCard({ tool, agent, onAllow, onDeny, onTerminal }: { tool: ToolCall
           </div>
         </>
       ) : (
-        <div className="flex items-center gap-2">
+        <div className="thm-chat-actions flex items-center gap-2">
           <p className="min-w-0 flex-1">claude가 응답을 기다려요.</p>
           <Button size="xs" onClick={onTerminal}>
             <TerminalWindowIcon />
@@ -1532,7 +1541,7 @@ function StructuredPermissionCard({
     <div className="mb-2 flex flex-col gap-2 rounded-lg border border-agent-attention/50 bg-card p-3">
       <p className="font-medium">{request.kind === "request_user_dialog" ? "claude가 물어요" : `claude가 ${name} 실행을 허용할지 물어요`}</p>
       <PermissionDetail input={asObj(request.input)} description={request.description} />
-      <div className="flex items-center gap-2">
+      <div className="thm-chat-actions flex items-center gap-2">
         <Button size="xs" onClick={() => answer("allow")}>
           허용
         </Button>
@@ -1585,7 +1594,7 @@ function StructuredPlanCard({
       )}
       <p className="font-medium">claude가 계획을 승인할지 물어요</p>
       {!plan && <p className="font-mono text-xs break-words whitespace-pre-wrap text-muted-foreground">{JSON.stringify(request.input, null, 2)}</p>}
-      <div className="flex items-center gap-2">
+      <div className="thm-chat-actions flex items-center gap-2">
         <Button size="xs" onClick={() => answer("allow")}>
           승인
         </Button>
@@ -1649,8 +1658,8 @@ function StructuredRewindCard({
       <div className="thm-scroll flex max-h-60 flex-col gap-1 overflow-y-auto">
         {!items.length && <p className="text-xs text-muted-foreground">되돌릴 사용자 글이 없어요.</p>}
         {items.map((it) => (
-          <div key={it.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5">
-            <span className="min-w-0 flex-1 truncate text-xs">{it.text.split("\n")[0]}</span>
+          <div key={it.id} className="thm-chat-actions flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
+            <span className="min-w-0 flex-1 basis-40 truncate text-xs">{it.text.split("\n")[0]}</span>
             <Button
               size="xs"
               variant="outline"
@@ -1681,7 +1690,7 @@ function StructuredRewindCard({
           </div>
         ))}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="thm-chat-actions flex items-center gap-2">
         <Button size="xs" variant="outline" onClick={onClose}>
           닫기
         </Button>
@@ -2000,7 +2009,7 @@ function Composer({
   const imagesOf = (list: FileList | undefined | null) => [...(list ?? [])].filter((f) => f.type.startsWith("image/"));
 
   return (
-    <div className="relative">
+    <div className="relative shrink-0">
       {menu && <SlashMenu items={menu} at={pickAt} onHover={setCursor} onPick={choose} />}
       <div
         className={cn("flex flex-col gap-1.5 rounded-xl border bg-card px-3 pt-2.5 pb-2 shadow-sm focus-within:border-ring", text.startsWith("!") && "border-agent-attention/60 focus-within:border-agent-attention")}
@@ -2061,11 +2070,11 @@ function Composer({
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <button
-                className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+                className={cn("flex shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground", compact ? "-ml-1.5 size-10" : "size-7")}
                 title="사진 · 파일"
                 aria-label="사진 · 파일"
               >
-                <PaperclipIcon className="size-4" />
+                <PaperclipIcon className={compact ? "size-5" : "size-4"} />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" side="top" className="min-w-36">
@@ -2082,7 +2091,7 @@ function Composer({
           <textarea
             ref={ref}
             rows={1}
-            className={cn("min-h-7 min-w-0 flex-1 resize-none overflow-x-hidden bg-transparent px-1 py-1 outline-none placeholder:text-muted-foreground/70 thm-scroll", compact && "text-[16px]", text.startsWith("!") && "font-mono")}
+            className={cn("min-h-7 min-w-0 flex-1 resize-none overflow-x-hidden bg-transparent px-1 py-1 outline-none placeholder:text-muted-foreground/70 thm-scroll", compact && "min-h-10 py-2 text-[16px]", text.startsWith("!") && "font-mono")}
             placeholder="메시지 입력"
             value={text}
             enterKeyHint="send"
@@ -2162,17 +2171,26 @@ function Composer({
             }}
           />
           {working && (
-            <button className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground" title="중단 (Esc)" onClick={interrupt}>
-              <StopIcon weight="fill" className="size-3" />
+            <button
+              className={cn("flex shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground hover:bg-foreground/20", compact ? "size-10" : "size-7")}
+              title="중단 (Esc)"
+              aria-label="중단"
+              onClick={interrupt}
+            >
+              <StopIcon weight="fill" className={compact ? "size-4" : "size-3"} />
             </button>
           )}
           <button
-            className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground/45 disabled:opacity-100"
+            className={cn(
+              "flex shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground/45 disabled:opacity-100",
+              compact ? "-mr-1 size-10" : "size-7",
+            )}
             title="보내기 (Enter)"
+            aria-label="보내기"
             disabled={!text.trim() && !images.length}
             onClick={() => submit()}
           >
-            <ArrowUpIcon weight="bold" className="size-3.5" />
+            <ArrowUpIcon weight="bold" className={compact ? "size-4.5" : "size-3.5"} />
           </button>
         </div>
         {footer}
@@ -2262,6 +2280,7 @@ function untilLabel(resetsAt: number): string {
  * 여기서 바꾼 모델 · 강도는 그 세션에만 적용한다 (claude 빠른 모델 고르기 창, `model-picker.ts`). 입력창에 친 `/model` · `/effort` 는 기본값으로도 저장한다
  */
 function StatusLine({
+  compact,
   status,
   agent,
   models,
@@ -2271,6 +2290,8 @@ function StatusLine({
   onMode,
   onPick,
 }: {
+  /** 폰: 여러 줄로 꺾지 않고 한 줄로 두고 옆으로 넘긴다. 컨텍스트를 맨 앞에 둔다 */
+  compact?: boolean;
   status: ChatStatus;
   agent: AgentInfo | null;
   models: SlashChoice[];
@@ -2289,8 +2310,10 @@ function StatusLine({
   const pct = u?.context_pct ?? (used !== null && size ? Math.min(100, Math.round((used / size) * 100)) : null);
   const usedLabel = used === null ? "–" : tokenLabel(used);
   const tone = (p: number) => (p >= 85 ? "text-agent-failed" : p >= 60 ? "text-agent-attention" : "");
-  const trigger =
-    "flex h-[22px] items-center gap-1 rounded-full border border-primary/10 bg-primary/5 px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
+  const trigger = cn(
+    "flex items-center gap-1 rounded-full border border-primary/10 bg-primary/5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+    compact ? "h-9 shrink-0 px-3 text-[12px]" : "h-[22px] px-2 text-[11px]",
+  );
   const caret = <CaretRightIcon className="size-2.5 rotate-90 opacity-60" />;
   const pick = (label: string, now: string | null, choices: SlashChoice[], command: "model" | "effort") => (
     <DropdownMenu modal={false}>
@@ -2332,8 +2355,32 @@ function StatusLine({
       </span>
     );
   const now = MODES.find((m) => m.id === mode);
+  const context = (
+    <span
+      className="inline-flex shrink-0 items-center gap-1.5 tabular-nums"
+      title={used === null ? "컨텍스트 사용량" : `컨텍스트 ${used.toLocaleString("en-US")} 토큰${pct !== null ? ` · auto-compact 기준 ${pct}%` : ""}`}
+    >
+      <span className={cn(pct !== null && tone(pct))}>컨텍스트</span>
+      {pct !== null && !compact && (
+        <span className="inline-block h-1 w-14 overflow-hidden rounded-full bg-foreground/15">
+          <span
+            className={cn("block h-full rounded-full", pct >= 85 ? "bg-agent-failed" : pct >= 60 ? "bg-agent-attention" : "bg-foreground/75")}
+            style={{ width: `${pct}%` }}
+          />
+        </span>
+      )}
+      {(!compact || pct === null) && <span className={cn(pct !== null && tone(pct))}>{usedLabel}</span>}
+      {pct !== null && <span className={cn("tabular-nums", tone(pct))}>{pct}%</span>}
+    </span>
+  );
   return (
-    <div className="flex w-full flex-wrap items-center gap-x-1 gap-y-1 border-t pt-1.5 text-[11px] text-muted-foreground">
+    <div
+      className={cn(
+        "flex w-full items-center border-t pt-1.5 text-[11px] text-muted-foreground",
+        compact ? "gap-x-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none]" : "flex-wrap gap-x-1 gap-y-1",
+      )}
+    >
+      {compact && <span className="shrink-0 pr-1 pl-0.5">{context}</span>}
       {pick("모델", model && modelLabel(model), models, "model")}
       {pick("생각 강도", effort, efforts, "effort")}
       {now && (
@@ -2355,26 +2402,11 @@ function StatusLine({
         </DropdownMenu>
       )}
       {!!agent?.background_tasks && <span className="px-1">백그라운드 {agent.background_tasks}</span>}
-      <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5">
+      <span className={cn("ml-auto flex items-center justify-end gap-x-2.5", compact ? "shrink-0 pl-1" : "flex-wrap")}>
         {limit("5시간", u?.five_hour_pct, u?.five_hour_resets)}
         {limit("7일", u?.seven_day_pct, u?.seven_day_resets)}
         {spend}
-        <span
-          className="inline-flex items-center gap-1.5 tabular-nums"
-          title={used === null ? "컨텍스트 사용량" : `컨텍스트 ${used.toLocaleString("en-US")} 토큰${pct !== null ? ` · auto-compact 기준 ${pct}%` : ""}`}
-        >
-          <span className={cn(pct !== null && tone(pct))}>컨텍스트</span>
-          {pct !== null && (
-            <span className="inline-block h-1 w-14 overflow-hidden rounded-full bg-foreground/15">
-              <span
-                className={cn("block h-full rounded-full", pct >= 85 ? "bg-agent-failed" : pct >= 60 ? "bg-agent-attention" : "bg-foreground/75")}
-                style={{ width: `${pct}%` }}
-              />
-            </span>
-          )}
-          <span className={cn(pct !== null && tone(pct))}>{usedLabel}</span>
-          {pct !== null && <span className={cn("tabular-nums", tone(pct))}>{pct}%</span>}
-        </span>
+        {!compact && context}
         {u?.account && <span className="max-w-40 truncate" title={u.account}>{u.account.split("@")[0]}</span>}
       </span>
     </div>
@@ -2430,7 +2462,7 @@ function TuiMenuCard({ menu, plan, onPick, onCancel, onTerminal }: { menu: TuiMe
         {menu.options.map((o, i) => (
           <button
             key={`${i}:${o.label}`}
-            className={cn("flex items-baseline gap-2 rounded-md border px-2.5 py-1.5 text-left hover:bg-accent active:bg-accent/70", i === menu.cursor && "border-ring")}
+            className={cn("thm-chat-option flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left hover:bg-accent active:bg-accent/70", i === menu.cursor && "border-ring")}
             onClick={() => onPick(i)}
           >
             {o.key && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{o.key}</span>}
@@ -2439,7 +2471,7 @@ function TuiMenuCard({ menu, plan, onPick, onCancel, onTerminal }: { menu: TuiMe
           </button>
         ))}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="thm-chat-actions flex items-center gap-2">
         <Button size="xs" variant="outline" onClick={onCancel}>
           취소
         </Button>

@@ -31,7 +31,7 @@ import { baseName, type Renderer, type SessionId, type SessionInfo, type Workspa
 
 import { AgentIcon } from "./agent-icons";
 import { appBridge } from "./app-bridge";
-import { agentLabel } from "./agent-title";
+import { agentLabel, plainLine, sameName } from "./agent-title";
 import { FramePane } from "./BrowserPane";
 import { AGENTS } from "./agents";
 import { setAgentView, useAgentView } from "./chat/chat-state";
@@ -39,6 +39,7 @@ import { ChatView } from "./chat/ChatView";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { groupKey, normalizeGroups } from "./groups";
 import { paneOfSession, panesOf } from "./layout";
+import { Dialogs } from "./overlays";
 import { RepoMark } from "./repo-icon";
 import { descendantsOf, lineageCounts, lineageKey, loadCollapsed, toggleCollapsed, worktreeForest } from "./lineage";
 import { arrangeWorktrees, groupColorVar } from "./worktree-groups";
@@ -60,10 +61,12 @@ const THEME_VARS = ["background", "foreground", "card", "border", "muted-foregro
 function useShareTheme() {
   useEffect(() => {
     const bridge = appBridge();
-    if (!bridge?.setTheme) return;
     let last = "";
     const send = () => {
       const cs = getComputedStyle(document.documentElement);
+      // 브라우저 · 홈 화면 앱의 상태 표시줄도 화면 바탕과 같은 색으로 잇는다
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", cs.getPropertyValue("--background").trim());
+      if (!bridge?.setTheme) return;
       const json = JSON.stringify(Object.fromEntries(THEME_VARS.map((v) => [v, cs.getPropertyValue(`--${v}`).trim()])));
       if (json !== last) bridge.setTheme?.((last = json));
     };
@@ -72,6 +75,31 @@ function useShareTheme() {
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
     return () => mo.disconnect();
   }, []);
+}
+
+/**
+ * 화면 키보드가 떠 있는 동안 실제로 보이는 자리. iOS 는 키보드가 떠도 화면 높이가 그대로라 입력 줄이 키보드 밑에 깔린다.
+ * 안드로이드는 화면 높이가 스스로 줄어 null 이다
+ */
+function useKeyboardFrame(): { top: number; height: number } | null {
+  const [frame, setFrame] = useState<{ top: number; height: number } | null>(null);
+  useEffect(() => {
+    const v = window.visualViewport;
+    if (!v) return;
+    const read = () => {
+      const up = v.scale <= 1.01 && window.innerHeight - v.height > 80;
+      const next = up ? { top: Math.round(v.offsetTop), height: Math.round(v.height) } : null;
+      setFrame((cur) => (cur?.top === next?.top && cur?.height === next?.height ? cur : next));
+    };
+    read();
+    v.addEventListener("resize", read);
+    v.addEventListener("scroll", read);
+    return () => {
+      v.removeEventListener("resize", read);
+      v.removeEventListener("scroll", read);
+    };
+  }, []);
+  return frame;
 }
 
 type Screen =
@@ -105,6 +133,7 @@ export function MobileApp({
   return (
     <ModelContext.Provider value={model}>
       <Phone conn={conn} onForget={onForget} openSession={openSession} />
+      <Dialogs />
     </ModelContext.Provider>
   );
 }
@@ -196,9 +225,20 @@ function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForg
   }, [gone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const menu = <AppMenu go={go} onForget={onForget} label="메뉴" />;
+  const frame = useKeyboardFrame();
 
   return (
-    <div className="fixed inset-0 flex flex-col bg-background text-foreground select-none" style={{ paddingTop: "env(safe-area-inset-top)" }}>
+    <div
+      className="fixed inset-0 flex flex-col bg-background text-foreground select-none"
+      style={{
+        paddingTop: "env(safe-area-inset-top)",
+        // 가로로 눕히면 카메라 구멍이 옆에 온다
+        paddingLeft: "env(safe-area-inset-left)",
+        paddingRight: "env(safe-area-inset-right)",
+        // 키보드가 뜨면 홈 막대 자리는 키보드 밑이라 비우지 않는다
+        ...(frame && ({ top: frame.top, height: frame.height, bottom: "auto", "--thm-safe-bottom": "0px" } as React.CSSProperties)),
+      }}
+    >
       <ConnectionBand conn={conn} />
       {error && (
         <button className="shrink-0 bg-destructive/15 px-3 py-1.5 text-left text-[12px]" onClick={() => model.clearError()}>
@@ -262,7 +302,8 @@ function placeBadges(ws: WorkspaceId, worktrees: WorktreeInfo[], repos: { id: st
 }
 
 const BADGE = "inline-flex h-[18px] max-w-full min-w-0 items-center rounded px-1.5 text-[10px] leading-none";
-const BADGE_TEXT = "min-w-0 truncate";
+// 줄 높이를 이름표 높이에 맞춘다 (글자 높이로 두면 truncate 가 g · p · y 아래를 자른다)
+const BADGE_TEXT = "min-w-0 truncate leading-[18px]";
 
 function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) {
   const repos = useApp((s) => s.repos);
@@ -293,7 +334,7 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
   return (
     <>
       <Header title="thuminal" right={menu} />
-      <div className="min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-[var(--thm-safe-bottom)]">
         {agents.length > 0 && (
           <Section title="에이전트">
             <p className="px-4 pb-0.5 text-[11px] text-muted-foreground">응답이 필요한 것부터, 같은 상태면 최근에 바뀐 순서로 보여 드려요.</p>
@@ -321,7 +362,7 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
                         ? `백그라운드 작업 ${s.agent?.background_tasks}개`
                         : busy
                           ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중`
-                          : s.agent?.last_assistant_message || s.agent?.prompt || ""}
+                          : plainLine(s.agent?.last_assistant_message || s.agent?.prompt || "")}
                     </div>
                   </div>
                 </Row>
@@ -363,7 +404,7 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
             <div key={g.id} className="mt-2.5 first:mt-2">
               {/* 워크스페이스 머리는 데스크톱 사이드바처럼 진한 띠로 칠한다 */}
               <button
-                className="mx-2 flex min-h-10 w-[calc(100%-1rem)] items-center gap-2 rounded-lg bg-[color-mix(in_oklab,var(--foreground)_9%,var(--background))] px-3 text-left active:bg-[color-mix(in_oklab,var(--foreground)_14%,var(--background))]"
+                className="mx-2 flex min-h-10 w-[calc(100%-1rem)] items-center gap-2 rounded-lg bg-[color-mix(in_oklab,var(--foreground)_9%,var(--background))] pr-[38px] pl-3 text-left active:bg-[color-mix(in_oklab,var(--foreground)_14%,var(--background))]"
                 aria-expanded={open}
                 onClick={() => toggle(key)}
               >
@@ -434,7 +475,7 @@ function WorktreeBranch({
         <StatusIndicator status={status} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-[14px]">{worktreeTitle(w)}</div>
-          <div className="truncate text-[11px] text-muted-foreground">{w.branch || "(브랜치 없음)"}</div>
+          {!sameName(worktreeTitle(w), w.branch) && <div className="truncate text-[11px] text-muted-foreground">{w.branch || "(브랜치 없음)"}</div>}
         </div>
         {terminals > 0 && <span className="text-[11px] text-muted-foreground">{terminals}</span>}
         <CaretRightIcon className="size-4 text-muted-foreground" />
@@ -557,7 +598,7 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
                       ? "끝남"
                       : busy
                         ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중`
-                        : s?.agent?.last_assistant_message || s?.agent?.prompt || s?.cwd || ""}
+                        : plainLine(s?.agent?.last_assistant_message || s?.agent?.prompt || "") || s?.cwd || ""}
                   </div>
                 </div>
                 <CaretRightIcon className="size-4 text-muted-foreground" />
@@ -582,7 +623,7 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
           </Row>
         ))}
       </div>
-      <div className="flex shrink-0 gap-2 border-t p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <div className="flex shrink-0 gap-2 border-t p-2 pb-[max(0.5rem,var(--thm-safe-bottom))]">
         <button disabled={busy} className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border text-[14px] active:bg-accent disabled:opacity-50" onClick={() => void launch()}>
           <PlusIcon className="size-4" /> 터미널
         </button>
@@ -698,7 +739,7 @@ const viewButton = "flex h-9 items-center gap-1 rounded-md px-2 text-[13px] text
 
 /**
  * 대화 보기. 터미널에 붙지 않아 세션 크기를 가져오지 않는다 (데스크톱 칸이 폰 크기로 줄지 않는다).
- * 화면 키보드가 올라와도 입력 줄이 보이게 보이는 높이(`visualViewport`)를 따르는 것은 바깥 틀이 한다
+ * 화면 키보드가 올라와도 입력 줄이 보이게 보이는 높이를 따르는 것은 바깥 틀이 한다 (`useKeyboardFrame`)
  */
 function ChatScreen({ ws, session, go, back, onForget }: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void; onForget: () => void }) {
   const model = useModel();
@@ -728,8 +769,11 @@ function ChatScreen({ ws, session, go, back, onForget }: { ws: WorkspaceId; sess
           </>
         }
       />
-      <div className="relative min-h-0 flex-1 pb-[env(safe-area-inset-bottom)]">
-        <ChatView key={session} ws={ws} session={session} keyboard={false} onTerminal={toTerminal} compact />
+      {/* 대화 보기는 부모를 꽉 채우는 absolute 라 안전 영역 여백은 한 겹 바깥에 둔다 */}
+      <div className="flex min-h-0 flex-1 flex-col pb-[var(--thm-safe-bottom)]">
+        <div className="relative min-h-0 flex-1">
+          <ChatView key={session} ws={ws} session={session} keyboard={false} onTerminal={toTerminal} compact />
+        </div>
       </div>
     </>
   );
@@ -866,7 +910,7 @@ function RawTerminalScreen({ ws, session, go, back, canChat, onForget }: { ws: W
         )}
       </div>
       {/* 덮여 있는 동안은 키 줄 · 입력 줄도 막는다 (터미널은 입력을 받지 않는다) */}
-      <div className={cn("shrink-0 border-t bg-card pb-[env(safe-area-inset-bottom)]", taken && "pointer-events-none opacity-40")} aria-disabled={taken}>
+      <div className={cn("shrink-0 border-t bg-card pb-[var(--thm-safe-bottom)]", taken && "pointer-events-none opacity-40")} aria-disabled={taken}>
         {ctrl && (
           <KeyRow>
             {"CDZLRAEUWK".split("").map((ch) => (

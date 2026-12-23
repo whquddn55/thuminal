@@ -1,7 +1,7 @@
 import type { SessionInfo } from "@thuminal/term-core";
 import { describe, expect, it } from "vitest";
 
-import { agentLabel, agentTopic } from "../src/agent-title";
+import { agentLabel, agentTopic, plainLine, sameName } from "../src/agent-title";
 
 const session = (title: string, prompt: string | null = null) => ({ title, agent: prompt === null ? null : { prompt } }) as unknown as SessionInfo;
 
@@ -25,5 +25,19 @@ describe("agentLabel", () => {
 
   it("기본 제목은 주제가 아니다", () => {
     expect(agentTopic("✳ Claude Code")).toBeNull();
+  });
+});
+
+describe("목록 한 줄", () => {
+  it("답에서 마크다운 기호를 떼고 줄을 잇는다", () => {
+    expect(plainLine("## 결과\n\n- **토큰 갱신**이 `auth.ts` 에서\n- [문서](https://a.b) 참고")).toBe("결과 토큰 갱신이 auth.ts 에서 문서 참고");
+    expect(plainLine("a * b 는 snake_case 그대로")).toBe("a * b 는 snake_case 그대로");
+    expect(plainLine("")).toBe("");
+  });
+  it("워크트리 이름과 브랜치가 사실상 같으면 한 번만 보인다", () => {
+    expect(sameName("feat/장바구니 비우기", "feat/장바구니-비우기")).toBe(true);
+    expect(sameName("main", "main")).toBe(true);
+    expect(sameName("푸시 알림 묶어 보내기", "push-batch")).toBe(false);
+    expect(sameName("main", null)).toBe(false);
   });
 });

@@ -30,7 +30,8 @@ function takeToken(): string | null {
 function mobileUi(): boolean {
   // 예전에 남긴 선택은 지운다
   localStorage.removeItem(UI_KEY);
-  return window.matchMedia("(max-width: 820px)").matches;
+  // 폰을 눕히면 폭이 820px 를 넘지만 높이가 낮아 데스크톱 화면을 쓸 수 없다
+  return window.matchMedia("(max-width: 820px), (max-height: 500px) and (pointer: coarse)").matches;
 }
 
 async function boot() {

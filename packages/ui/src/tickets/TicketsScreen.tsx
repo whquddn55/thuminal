@@ -1,6 +1,7 @@
-// 티켓 보드: 저장소마다 하나. 보드/목록, 세 상태 열, 오른쪽 상세 시트.
+// 티켓: 저장소마다 보드 하나. 처음에는 오른쪽 사이드바 자리에 상태별 목록으로 열어 터미널을 가리지 않는다.
+// [크게 보기] 를 누르면 메인 면을 덮는 보드(세 상태 열 · 목록 · 상세)가 된다.
 
-import { ArrowSquareOutIcon, CaretLeftIcon, CaretRightIcon, PlusIcon, TerminalWindowIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowsInSimpleIcon, ArrowsOutSimpleIcon, ArrowSquareOutIcon, CaretLeftIcon, CaretRightIcon, PlusIcon, TerminalWindowIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
@@ -10,6 +11,7 @@ import { Button } from "../components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "../components/ui/context-menu";
 import { Input } from "../components/ui/input";
 import MarkdownPreview from "../markdown";
+import { RightResizer } from "../RightPanel";
 import { useModel, type AppModel } from "../store";
 import { cn } from "../lib/utils";
 import {
@@ -23,6 +25,7 @@ import {
   moveTicket,
   registerDetailFlusher,
   selectTicket,
+  setTicketsWide,
   setTicketView,
   switchRepo,
   unlinkWorktree,
@@ -34,6 +37,8 @@ const STATUSES = ["할 일", "진행 중", "완료"];
 const KINDS = ["작업", "결함", "스토리"];
 const PRIORITIES = ["높음", "보통", "낮음"];
 type Sort = "new" | "priority" | "due";
+/** 오른쪽 자리에 둘 때 가장 좁은 폭. 폭은 오른쪽 사이드바와 같이 쓴다 */
+const DOCK_MIN = 320;
 
 function shortTime(iso: string): string {
   const d = new Date(iso);
@@ -120,7 +125,7 @@ function askDelete(hm: AppModel, t: { key: string; title: string }) {
 
 export function TicketsScreen() {
   const root = useModel();
-  const { open, hostKey, repo, board, detail, loading, error, view } = useTicketBoard();
+  const { open, wide, hostKey, repo, board, detail, loading, error, view } = useTicketBoard();
   const { hm, worktrees, sessions, repos } = useHostModel(root, hostKey);
   const [search, setSearch] = useState("");
   const [priority, setPriority] = useState("전체");
@@ -133,35 +138,48 @@ export function TicketsScreen() {
   const suppressOpen = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollTop = useRef(0);
-  // 사이드바에서 다른 워크트리를 고르면 보드를 닫고 그 워크트리 화면으로 간다
+  const dock = useRef<HTMLElement>(null);
+  const width = useStore(root.store, (s) => s.rightWidth);
+  // 오른쪽 사이드바와 한 자리를 쓴다: 티켓이 열린 채 사이드바를 부르면(⌘L 등) 티켓을 닫고 사이드바를 보인다
+  const panel = useStore(root.store, (s) => s.panel);
+  const panelRef = useRef(panel);
+  useEffect(() => {
+    const changed = panelRef.current !== panel;
+    panelRef.current = panel;
+    if (!changed || !open) return;
+    closeTickets();
+    if (!panel) root.toggleRight();
+  }, [panel, open, root]);
+  // 큰 보드에서 다른 워크트리를 고르면 오른쪽 자리로 비켜 그 워크트리 화면을 보인다
   const active = useStore(hm.store, (s) => s.active);
   const activeRef = useRef(active);
   useEffect(() => {
-    if (open && activeRef.current !== active) closeTickets();
+    if (open && wide && activeRef.current !== active) setTicketsWide(false);
     activeRef.current = active;
-  }, [active, open]);
-  // 다시 열면 보던 자리로 돌아간다 (검색 · 필터는 컴포넌트가 살아 있어 그대로 남는다)
+  }, [active, open, wide]);
+  // 다시 열거나 상세에서 목록으로 돌아오면 보던 자리로 간다 (검색 · 필터는 컴포넌트가 살아 있어 그대로 남는다)
   useEffect(() => {
     if (!open) return;
     const raf = requestAnimationFrame(() => {
       if (scrollRef.current) scrollRef.current.scrollTop = scrollTop.current;
     });
     return () => cancelAnimationFrame(raf);
-  }, [open]);
-  // Esc 는 상세 → 보드 순서로 닫는다 (입력 칸 안에서는 입력기가 쓰게 둔다)
+  }, [open, wide, !detail]);
+  // Esc 는 상세 → 보드 순서로 닫는다 (입력 칸 안에서는 입력기가 쓰게 둔다). 오른쪽 자리에 있을 때는 그 안에 포커스가 있을 때만 받는다
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       const el = e.target as HTMLElement | null;
       if (el?.closest("input, textarea, select, [role='menu'], [role='dialog']")) return;
+      if (!wide && !dock.current?.contains(el)) return;
       e.preventDefault();
       if (detail) clearTicket();
       else closeTickets();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, detail]);
+  }, [open, wide, detail]);
 
   if (!open || !repo) return null;
 
@@ -183,7 +201,8 @@ export function TicketsScreen() {
   };
 
   const beginDrag = (e: React.PointerEvent, t: Ticket) => {
-    if (e.button !== 0) return;
+    // 손가락으로 미는 것은 목록을 굴리는 것이다. 터치로는 길게 눌러 뜨는 메뉴에서 옮긴다
+    if (e.button !== 0 || e.pointerType === "touch") return;
     const x0 = e.clientX;
     const y0 = e.clientY;
     let started = false;
@@ -225,27 +244,165 @@ export function TicketsScreen() {
     window.addEventListener("keydown", onKey, true);
   };
 
-  return (
-    <div className="absolute inset-0 z-30 flex min-w-0 flex-col bg-background text-foreground shadow-xl" data-host={hostKey}>
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-        <span className="text-sm font-semibold">티켓</span>
-        {repos.length > 1 && (
-          <select
-            className="h-7 max-w-56 rounded-md border bg-background px-2 text-xs"
-            value={repo.id}
-            onChange={(e) => {
-              const r = repos.find((x) => x.id === e.target.value);
-              if (r) switchRepo(hm, r);
-            }}
-          >
-            {repos.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
+  const select = "h-7 min-w-0 rounded-md border bg-background px-2 text-xs";
+  const repoPicker =
+    repos.length > 1 ? (
+      <select
+        className={cn(select, "max-w-56")}
+        aria-label="프로젝트"
+        value={repo.id}
+        onChange={(e) => {
+          const r = repos.find((x) => x.id === e.target.value);
+          if (r) switchRepo(hm, r);
+        }}
+      >
+        {repos.map((r) => (
+          <option key={r.id} value={r.id}>
+            {r.name}
+          </option>
+        ))}
+      </select>
+    ) : (
+      <span className="min-w-0 truncate text-xs text-muted-foreground">{repo.name}</span>
+    );
+  const filters = (
+    <>
+      <Input className={cn("h-7 text-xs", wide ? "w-44" : "min-w-36 flex-1")} placeholder="키·제목 검색" value={search} onChange={(e) => setSearch(e.target.value)} />
+      <select className={select} aria-label="중요도" value={priority} onChange={(e) => setPriority(e.target.value)}>
+        <option value="전체">중요도 전체</option>
+        <option>높음</option>
+        <option>보통</option>
+        <option>낮음</option>
+        <option>없음</option>
+      </select>
+      <select className={select} aria-label="워크트리 연결" value={linked} onChange={(e) => setLinked(e.target.value as typeof linked)}>
+        <option value="all">워크트리 전체</option>
+        <option value="linked">연결됨</option>
+        <option value="none">연결 없음</option>
+      </select>
+      <select className={select} value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="카드 차례" title="카드 차례">
+        <option value="new">최신순</option>
+        <option value="priority">중요도순</option>
+        <option value="due">마감일순</option>
+      </select>
+    </>
+  );
+  const errorBand = error && (
+    <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+      <span className="min-w-0 flex-1">{error}</span>
+      <Button variant="ghost" size="icon-xs" aria-label="닫기" onClick={clearTicketError}>
+        <XIcon className="size-3" />
+      </Button>
+    </div>
+  );
+  const cards = (status: string) =>
+    tickets
+      .filter((t) => t.status === status)
+      .map((t) => (
+        <TicketCard
+          key={t.key}
+          t={t}
+          worktrees={worktrees}
+          sessions={sessions}
+          dragging={drag?.key === t.key}
+          onOpen={() => {
+            if (suppressOpen.current) return;
+            selectTicket(t.key);
+          }}
+          onDragStart={(e) => beginDrag(e, t)}
+          onMove={(next) => move(t.key, next)}
+          onDelete={() => askDelete(hm, t)}
+        />
+      ));
+  /** 상태 이름 · 개수 · 만들기 단추 */
+  const statusHead = (status: string, className?: string) => (
+    <div className={cn("flex shrink-0 items-center gap-2 px-2.5 py-2 text-xs font-semibold whitespace-nowrap", className)}>
+      <span>{status}</span>
+      <span className="text-muted-foreground">{tickets.filter((t) => t.status === status).length}</span>
+      <div className="flex-1" />
+      <Button variant="ghost" size="icon-xs" aria-label={`${status} 티켓 만들기`} onClick={() => setCreating(creating === status ? null : status)}>
+        <PlusIcon className="size-3.5" />
+      </Button>
+    </div>
+  );
+  const inlineCreate = (status: string) =>
+    creating === status && (
+      <InlineCreate
+        onCancel={() => setCreating(null)}
+        onCreate={async (title) => {
+          setCreating(null);
+          await createTicket(status, title);
+        }}
+      />
+    );
+  const overColumn = (status: string) => drag && drag.over === status && "border-drop/60 bg-drop/10 ring-1 ring-drop/50";
+  const ghost = drag && (
+    <div
+      className="pointer-events-none fixed z-[60] max-w-72 truncate rounded-md border bg-card px-2.5 py-2 text-[13px] shadow-lg"
+      style={{ left: drag.x + 10, top: drag.y + 10 }}
+    >
+      {drag.title}
+    </div>
+  );
+  const sheet = detail && (
+    <TicketDetailPanel key={detail.ticket.key} docked={!wide} detail={detail} hm={hm} repoId={repo.id} repoPath={repo.path} worktrees={worktrees} sessions={sessions} />
+  );
+
+  if (!wide) {
+    return (
+      <aside
+        ref={dock}
+        className="relative flex min-h-0 shrink-0 flex-col border-l bg-background text-foreground"
+        style={{ width: Math.max(DOCK_MIN, width) }}
+        data-host={hostKey}
+      >
+        <RightResizer />
+        <header className="flex h-10 shrink-0 items-center gap-2 border-b pr-1.5 pl-3">
+          <span className="shrink-0 text-xs font-semibold">티켓</span>
+          {repoPicker}
+          <div className="flex-1" />
+          <Button variant="ghost" size="icon-xs" aria-label="크게 보기" title="크게 보기" onClick={() => setTicketsWide(true)}>
+            <ArrowsOutSimpleIcon className="size-3.5" />
+          </Button>
+          <Button variant="ghost" size="icon-xs" aria-label="닫기" title="닫기" onClick={closeTickets}>
+            <XIcon className="size-3.5" />
+          </Button>
+        </header>
+        {errorBand}
+        {sheet || (
+          <>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-2.5 py-2">{filters}</div>
+            <div
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-y-auto pb-3 thm-scroll"
+              onScroll={(e) => {
+                scrollTop.current = e.currentTarget.scrollTop;
+              }}
+            >
+              {loading && !board ? (
+                <p className="p-3 text-xs text-muted-foreground">불러오는 중…</p>
+              ) : (
+                STATUSES.map((status) => (
+                  <section key={status} data-ticket-column={status} className={cn("rounded-md border border-transparent transition-colors", overColumn(status))}>
+                    {statusHead(status, "sticky top-0 z-[1] bg-background")}
+                    {inlineCreate(status)}
+                    <div className="flex min-h-2 flex-col gap-1.5 px-2.5 pb-1">{cards(status)}</div>
+                  </section>
+                ))
+              )}
+            </div>
+          </>
         )}
-        <span className="text-xs text-muted-foreground">{board?.project ? board.project.key : repo.name}</span>
+        {ghost}
+      </aside>
+    );
+  }
+
+  return (
+    <div data-browser-cover className="absolute inset-0 z-30 flex min-w-0 flex-col bg-background text-foreground shadow-xl" data-host={hostKey}>
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 whitespace-nowrap">
+        <span className="text-sm font-semibold">티켓</span>
+        {repoPicker}
         <div className="ml-2 flex rounded-md border p-0.5 text-xs">
           {(["board", "list"] as const).map((v) => (
             <button
@@ -257,24 +414,7 @@ export function TicketsScreen() {
             </button>
           ))}
         </div>
-        <Input className="h-7 w-44 text-xs" placeholder="키·제목 검색" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <select className="h-7 rounded-md border bg-background px-2 text-xs" value={priority} onChange={(e) => setPriority(e.target.value)}>
-          <option>전체</option>
-          <option>높음</option>
-          <option>보통</option>
-          <option>낮음</option>
-          <option>없음</option>
-        </select>
-        <select className="h-7 rounded-md border bg-background px-2 text-xs" value={linked} onChange={(e) => setLinked(e.target.value as typeof linked)}>
-          <option value="all">워크트리 전체</option>
-          <option value="linked">연결됨</option>
-          <option value="none">연결 없음</option>
-        </select>
-        <select className="h-7 rounded-md border bg-background px-2 text-xs" value={sort} onChange={(e) => setSort(e.target.value as Sort)} title="카드 차례">
-          <option value="new">최신순</option>
-          <option value="priority">중요도순</option>
-          <option value="due">마감일순</option>
-        </select>
+        {filters}
         {view === "list" && (
           <select className="h-7 rounded-md border bg-background px-2 text-xs" value={listStatus} onChange={(e) => setListStatus(e.target.value)}>
             <option>전체</option>
@@ -297,19 +437,15 @@ export function TicketsScreen() {
             새 티켓
           </Button>
         )}
-        <Button variant="ghost" size="icon-sm" aria-label="닫기" onClick={closeTickets}>
+        <Button variant="ghost" size="icon-sm" aria-label="오른쪽에 작게 보기" title="오른쪽에 작게 보기" onClick={() => setTicketsWide(false)}>
+          <ArrowsInSimpleIcon className="size-4" />
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label="닫기" title="닫기" onClick={closeTickets}>
           <XIcon className="size-4" />
         </Button>
       </header>
 
-      {error && (
-        <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
-          <span className="min-w-0 flex-1">{error}</span>
-          <Button variant="ghost" size="icon-xs" onClick={clearTicketError}>
-            <XIcon className="size-3" />
-          </Button>
-        </div>
-      )}
+      {errorBand}
 
       <div className="relative flex min-h-0 flex-1">
         <div
@@ -322,53 +458,19 @@ export function TicketsScreen() {
           {loading && !board ? (
             <p className="text-sm text-muted-foreground">불러오는 중…</p>
           ) : view === "board" ? (
-            <div className="grid h-full min-h-0 grid-cols-3 gap-3">
+            <div className="grid h-full min-h-0 grid-cols-[repeat(3,minmax(220px,1fr))] gap-3">
               {STATUSES.map((status) => (
                 <section
                   key={status}
                   data-ticket-column={status}
                   className={cn(
                     "flex min-h-0 flex-col rounded-lg border bg-muted/20 transition-colors",
-                    drag && drag.over === status && "border-drop/60 bg-drop/10 ring-1 ring-drop/50",
+                    overColumn(status),
                   )}
                 >
-                  <div className="flex shrink-0 items-center gap-2 px-2.5 py-2 text-xs font-semibold">
-                    <span>{status}</span>
-                    <span className="text-muted-foreground">{tickets.filter((t) => t.status === status).length}</span>
-                    <div className="flex-1" />
-                    <Button variant="ghost" size="icon-xs" aria-label={`${status} 티켓 만들기`} onClick={() => setCreating(creating === status ? null : status)}>
-                      <PlusIcon className="size-3.5" />
-                    </Button>
-                  </div>
-                  {creating === status && (
-                    <InlineCreate
-                      onCancel={() => setCreating(null)}
-                      onCreate={async (title) => {
-                        setCreating(null);
-                        await createTicket(status, title);
-                      }}
-                    />
-                  )}
-                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
-                    {tickets
-                      .filter((t) => t.status === status)
-                      .map((t) => (
-                        <TicketCard
-                          key={t.key}
-                          t={t}
-                          worktrees={worktrees}
-                          sessions={sessions}
-                          dragging={drag?.key === t.key}
-                          onOpen={() => {
-                            if (suppressOpen.current) return;
-                            selectTicket(t.key);
-                          }}
-                          onDragStart={(e) => beginDrag(e, t)}
-                          onMove={(next) => move(t.key, next)}
-                          onDelete={() => askDelete(hm, t)}
-                        />
-                      ))}
-                  </div>
+                  {statusHead(status)}
+                  {inlineCreate(status)}
+                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">{cards(status)}</div>
                 </section>
               ))}
             </div>
@@ -402,16 +504,9 @@ export function TicketsScreen() {
           )}
         </div>
 
-        {detail && <TicketDetailPanel key={detail.ticket.key} detail={detail} hm={hm} repoId={repo.id} repoPath={repo.path} worktrees={worktrees} sessions={sessions} />}
+        {sheet}
       </div>
-      {drag && (
-        <div
-          className="pointer-events-none fixed z-[60] max-w-72 truncate rounded-md border bg-card px-2.5 py-2 text-[13px] shadow-lg"
-          style={{ left: drag.x + 10, top: drag.y + 10 }}
-        >
-          {drag.title}
-        </div>
-      )}
+      {ghost}
     </div>
   );
 }
@@ -467,26 +562,13 @@ function TicketCard({
             }
           }}
           className={cn(
-            "cursor-pointer touch-none rounded-md border bg-background p-2.5 shadow-xs outline-none select-none hover:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring",
+            "cursor-pointer rounded-md border bg-background p-2.5 shadow-xs outline-none select-none hover:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring",
             dragging && "opacity-40",
           )}
         >
-          <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-            <span className="font-mono">{t.key}</span>
-            <span>·</span>
-            <span>{t.kind}</span>
-            {t.priority && (
-              <>
-                <span>·</span>
-                <span>{t.priority}</span>
-              </>
-            )}
-            {t.due && (
-              <>
-                <span>·</span>
-                <span>{t.due}</span>
-              </>
-            )}
+          <div className="flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted-foreground">
+            <span className="shrink-0 font-mono">{t.key}</span>
+            <span className="min-w-0 truncate">{[t.kind, t.priority, t.due].filter(Boolean).join(" · ")}</span>
           </div>
           <div className="mt-1 text-[13px] leading-5">{t.title}</div>
           {t.worktrees.map((w) => {
@@ -518,7 +600,9 @@ function TicketCard({
   );
 }
 
+/** 티켓 하나. docked 면 오른쪽 자리를 목록 대신 채우고(뒤로 단추), 아니면 큰 보드 옆에 선다 */
 function TicketDetailPanel({
+  docked,
   detail,
   hm,
   repoId,
@@ -526,6 +610,7 @@ function TicketDetailPanel({
   worktrees,
   sessions,
 }: {
+  docked: boolean;
   detail: TicketDetail;
   hm: AppModel;
   repoId: string;
@@ -604,15 +689,20 @@ function TicketDetailPanel({
     if (next) selectTicket(next.key);
   };
   const runClaude = (path: string) => {
-    closeTickets();
+    setTicketsWide(false);
     hm.select(path);
     void hm.newTab(path, "claude");
   };
 
   return (
-    <aside className="flex w-[clamp(330px,36vw,520px)] max-w-[62%] shrink-0 flex-col border-l bg-background">
-      <div className="flex h-11 shrink-0 items-center gap-1 border-b px-3">
-        <span className="font-mono text-xs text-muted-foreground">{t.key}</span>
+    <div className={cn("flex flex-col bg-background", docked ? "min-h-0 flex-1" : "w-[clamp(330px,36vw,520px)] max-w-[62%] shrink-0 border-l")}>
+      <div className={cn("flex h-11 shrink-0 items-center gap-1 border-b", docked ? "px-1.5" : "px-3")}>
+        {docked && (
+          <Button variant="ghost" size="icon-sm" aria-label="목록으로" title="목록으로" onClick={clearTicket}>
+            <ArrowLeftIcon className="size-4" />
+          </Button>
+        )}
+        <span className="truncate font-mono text-xs text-muted-foreground">{t.key}</span>
         <Button variant="ghost" size="icon-xs" aria-label="이전 티켓" title="이전 티켓" disabled={idx <= 0} onClick={() => go(-1)}>
           <CaretLeftIcon className="size-3.5" />
         </Button>
@@ -647,9 +737,11 @@ function TicketDetailPanel({
         >
           <TrashIcon className="size-4" />
         </Button>
-        <Button variant="ghost" size="icon-sm" aria-label="닫기" onClick={clearTicket}>
-          <XIcon className="size-4" />
-        </Button>
+        {!docked && (
+          <Button variant="ghost" size="icon-sm" aria-label="닫기" onClick={clearTicket}>
+            <XIcon className="size-4" />
+          </Button>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm">
@@ -686,7 +778,7 @@ function TicketDetailPanel({
             placeholder="본문 (Markdown)"
           />
         ) : (
-          <div className="min-h-16 cursor-text rounded-md border border-transparent p-1 hover:border-border" onClick={() => setEditing(true)}>
+          <div className="thm-chat-md min-h-16 cursor-text rounded-md border border-transparent p-1 hover:border-border" onClick={() => setEditing(true)}>
             {t.body ? (
               <MarkdownPreview
                 host={hm.services.host}
@@ -748,7 +840,7 @@ function TicketDetailPanel({
                         aria-label="워크트리 열기"
                         title="워크트리 열기"
                         onClick={() => {
-                          closeTickets();
+                          setTicketsWide(false);
                           hm.select(w.path);
                         }}
                       >
@@ -843,6 +935,6 @@ function TicketDetailPanel({
           </div>
         </section>
       </div>
-    </aside>
+    </div>
   );
 }
