@@ -545,6 +545,9 @@ impl Workspace {
         }
         // 부모는 만들기 전에 확인한다 (등록한 워크트리여야 한다)
         let parent = parent.filter(|p| !p.is_empty()).map(|p| self.known_worktree(p)).transpose()?;
+        if let Some(p) = &parent {
+            self.same_repo(&root, p)?;
+        }
         self.vcs.create_worktree(&root, &path, branch, base)?;
         info!(event = "worktree_created", repo, branch, path = %path.display(), parent = ?parent);
         let name = name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
@@ -638,6 +641,14 @@ impl Workspace {
     }
 
     /// 등록한 저장소의 워크트리인지 확인하고 경로를 돌려준다
+    /// 부모로 삼을 워크트리는 같은 저장소 것이어야 한다
+    fn same_repo(&self, worktree: &Path, parent: &Path) -> Result<(), WorkspaceError> {
+        if self.vcs.main_worktree(worktree)? == self.vcs.main_worktree(parent)? {
+            return Ok(());
+        }
+        Err(WorkspaceError::Invalid(format!("다른 저장소의 워크트리는 부모로 삼을 수 없어요: {}", parent.display())))
+    }
+
     fn known_worktree(&self, path: &str) -> Result<PathBuf, WorkspaceError> {
         let p = dunce::canonicalize(path).map_err(|_| WorkspaceError::Invalid(format!("폴더를 찾지 못했어요: {path}")))?;
         // 방금 확인한 목록에 있으면 git 을 다시 부르지 않는다. 없으면 목록을 새로 받아 본다 (막 만든 워크트리)
@@ -683,6 +694,7 @@ impl Workspace {
             Some(s) if s.is_empty() => Some(None),
             Some(s) => {
                 let q = self.known_worktree(&s)?;
+                self.same_repo(&p, &q)?;
                 let meta = self.meta.lock().unwrap();
                 let mut cur = Some(q.clone());
                 while let Some(c) = cur {

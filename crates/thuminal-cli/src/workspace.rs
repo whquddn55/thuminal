@@ -113,12 +113,31 @@ pub async fn find_worktree(c: &Client, target: &str, nested: bool) -> Res<Worktr
     // 원격이면 그 컴퓨터 경로라 이 컴퓨터에서 풀지 않는다
     let abs = if crate::remote::host().is_some() { Some(std::path::PathBuf::from(target)) } else { dunce::canonicalize(target).ok() };
     let abs_str = abs.as_ref().map(|p| p.to_string_lossy().into_owned());
-    if let Some(w) = all.iter().find(|w| Some(&w.path) == abs_str.as_ref() || w.path == target || w.branch.as_deref() == Some(target)) {
+    if let Some(w) = all.iter().find(|w| Some(&w.path) == abs_str.as_ref() || w.path == target) {
+        return Ok(w.clone());
+    }
+    let here = if crate::remote::host().is_some() { None } else { std::env::current_dir().ok().and_then(|d| dunce::canonicalize(d).ok()) };
+    if let Some(w) = by_branch(&all, target, here.as_deref())? {
         return Ok(w.clone());
     }
     abs.filter(|_| nested)
         .and_then(|abs| all.iter().filter(|w| abs.starts_with(&w.path)).max_by_key(|w| w.path.len()).cloned())
         .ok_or_else(|| format!("워크트리를 찾지 못했다: {target}").into())
+}
+
+/// 브랜치 이름으로 찾는다. 같은 이름이 여러 저장소에 있으면 지금 폴더(`here`)의 저장소 것이고, 그것으로도 못 가르면 오류다
+/// (아무거나 고르면 `wt rm` 이 다른 저장소의 워크트리를 지운다)
+fn by_branch<'a>(all: &'a [WorktreeInfo], branch: &str, here: Option<&std::path::Path>) -> Result<Option<&'a WorktreeInfo>, String> {
+    let found: Vec<&WorktreeInfo> = all.iter().filter(|w| w.branch.as_deref() == Some(branch)).collect();
+    if found.len() < 2 {
+        return Ok(found.first().copied());
+    }
+    let repo = here.and_then(|d| all.iter().filter(|w| d.starts_with(&w.path)).max_by_key(|w| w.path.len())).map(|w| &w.repo);
+    if let Some(w) = found.iter().find(|w| Some(&w.repo) == repo) {
+        return Ok(Some(w));
+    }
+    let paths: Vec<String> = found.iter().map(|w| format!("  {}", w.path)).collect();
+    Err(format!("브랜치 {branch} 이 여러 저장소에 있다. 워크트리 경로로 적는다:\n{}", paths.join("\n")))
 }
 
 pub(crate) async fn resolve_repo(c: &Client, repo: Option<String>) -> Res<RepoInfo> {
@@ -237,7 +256,13 @@ pub async fn wt(c: &Client, cmd: WtCmd) -> Res<()> {
         }
         WtCmd::Rm { target, force, delete_branch, force_branch } => {
             let w = &find_worktree(c, &target, false).await?;
-            // 그 워크트리에서 돌던 세션을 먼저 끝낸다
+            // 세션을 끝내고 나서 git 이 거절하면 워크트리는 남고 터미널만 사라진다. 먼저 지울 수 있는지 본다
+            if !force && let Ok(Response::GitStatus { status }) = c.request(Request::GitStatus { worktree: w.path.clone() }).await
+                && !status.files.is_empty()
+            {
+                return Err(format!("바뀌었거나 추적하지 않는 파일이 {}개 있어 지우지 않았다 (그래도 지우려면 --force): {}", status.files.len(), w.path).into());
+            }
+            // 그 워크트리에서 돌던 세션을 먼저 끝낸다 (Windows 는 폴더를 쓰는 셸이 있으면 지우지 못한다)
             for s in c.list().await? {
                 if s.labels.get(WORKTREE_LABEL) == Some(&w.path) {
                     c.remove(s.id).await?;
@@ -309,4 +334,24 @@ pub async fn wt(c: &Client, cmd: WtCmd) -> Res<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wt(repo: &str, path: &str, branch: &str) -> WorktreeInfo {
+        serde_json::from_value(serde_json::json!({ "repo": repo, "path": path, "branch": branch, "head": "", "is_main": false })).unwrap()
+    }
+
+    #[test]
+    fn branch_in_many_repos_needs_the_current_repo() {
+        let all = [wt("r1", "/a", "main"), wt("r1", "/a-x", "fix"), wt("r2", "/b", "main"), wt("r2", "/b-x", "fix"), wt("r2", "/b-y", "only")];
+        let at = |branch: &str, here: Option<&str>| by_branch(&all, branch, here.map(std::path::Path::new)).map(|w| w.map(|w| w.path.clone()));
+        assert_eq!(at("only", None).unwrap().as_deref(), Some("/b-y"));
+        assert_eq!(at("none", None).unwrap(), None);
+        assert_eq!(at("fix", Some("/b/src")).unwrap().as_deref(), Some("/b-x"));
+        assert!(at("fix", None).unwrap_err().contains("/a-x"));
+        assert!(at("fix", Some("/elsewhere")).is_err());
+    }
 }

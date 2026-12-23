@@ -156,6 +156,8 @@ fn git_output(dir: &Path, args: &[&str], read_only: bool) -> Result<std::process
         // 사용자 설정의 페이저나 색이 끼지 않게 한다
         .env("GIT_PAGER", "cat")
         .env("GIT_TERMINAL_PROMPT", "0")
+        // 파일 이름을 패턴으로 읽지 않게 한다 (`[ab].txt` 를 버리면 a.txt · b.txt 까지 되돌린다)
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .output()
         .map_err(|e| VcsError::Command(format!("git 을 실행하지 못했어요: {e}")))
 }
@@ -301,7 +303,8 @@ impl Vcs for GitCli {
 
     fn create_worktree(&self, repo: &Path, path: &Path, branch: &str, base: Option<&str>) -> Result<(), VcsError> {
         let path_s = path.to_string_lossy();
-        let mut args = vec!["worktree", "add", "-b", branch, &path_s];
+        // `origin/main` 에서 따도 그것을 업스트림으로 삼지 않는다 (push 가 거절되거나 main 으로 올라간다)
+        let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &path_s];
         if let Some(b) = base {
             args.push(b);
         }
@@ -415,7 +418,12 @@ impl Vcs for GitCli {
     }
 
     fn push(&self, worktree: &Path) -> Result<String, VcsError> {
-        let has_upstream = git_read(worktree, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok();
+        // 업스트림 이름이 브랜치와 다르면(옛 버전이 `origin/main` 에서 딴 브랜치) git 이 거절하므로 origin 에 같은 이름으로 만든다.
+        // 사용자가 `push.default` 로 업스트림에 올리기를 골랐으면 그대로 따른다
+        let has_upstream = git_read(worktree, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok_and(|up| {
+            let same = git_read(worktree, &["symbolic-ref", "--short", "-q", "HEAD"]).is_ok_and(|b| up.split_once('/').is_some_and(|(_, name)| name == b));
+            same || git_read(worktree, &["config", "push.default"]).is_ok_and(|v| v == "upstream" || v == "tracking")
+        });
         let out = git_command(false)
             .arg("-C")
             .arg(worktree)
@@ -545,6 +553,71 @@ mod tests {
         git(&root, &["config", "core.autocrlf", "false"]).unwrap();
         git(&root, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]).unwrap();
         (dir, canonical(&root.to_string_lossy()))
+    }
+
+    /// 원격 하나와 `origin/main` 을 아는 저장소
+    fn repo_with_origin() -> (tempfile::TempDir, PathBuf) {
+        let (dir, root) = repo();
+        let bare = dir.path().join("origin.git").to_string_lossy().into_owned();
+        git(&root, &["init", "-q", "--bare", "-b", "main", &bare]).unwrap();
+        git(&root, &["remote", "add", "origin", &bare]).unwrap();
+        git(&root, &["push", "-q", "-u", "origin", "main"]).unwrap();
+        (dir, root)
+    }
+
+    fn commit_empty(at: &Path) {
+        git(at, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"]).unwrap();
+    }
+
+    #[test]
+    fn new_branch_does_not_track_base_and_pushes_to_its_own_name() {
+        let (dir, root) = repo_with_origin();
+        let upstream = |at: &Path| git_read(at, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+        let wt = dir.path().join("wt");
+        GitCli.create_worktree(&root, &wt, "feature/a", Some("origin/main")).unwrap();
+        assert!(upstream(&wt).is_err(), "딴 자리를 업스트림으로 삼지 않는다");
+        commit_empty(&wt);
+        GitCli.push(&wt).unwrap();
+        assert_eq!(upstream(&wt).unwrap(), "origin/feature/a");
+
+        // 옛 버전이 만든 브랜치: 업스트림이 origin/main 이어도 자기 이름으로 올린다
+        let old = dir.path().join("old");
+        git(&root, &["worktree", "add", "-q", "--track", "-b", "feature/b", &old.to_string_lossy(), "origin/main"]).unwrap();
+        assert_eq!(upstream(&old).unwrap(), "origin/main");
+        commit_empty(&old);
+        let main = git_read(&root, &["rev-parse", "origin/main"]).unwrap();
+        GitCli.push(&old).unwrap();
+        assert_eq!(upstream(&old).unwrap(), "origin/feature/b");
+        assert_eq!(git_read(&root, &["ls-remote", "origin", "refs/heads/main"]).unwrap().split_whitespace().next(), Some(main.as_str()), "main 은 그대로다");
+    }
+
+    #[test]
+    fn discard_takes_file_names_literally() {
+        let (_dir, root) = repo();
+        for f in ["a.txt", "[ab].txt"] {
+            std::fs::write(root.join(f), "old\n").unwrap();
+        }
+        git(&root, &["add", "."]).unwrap();
+        commit_empty(&root);
+        for f in ["a.txt", "[ab].txt"] {
+            std::fs::write(root.join(f), "new\n").unwrap();
+        }
+        GitCli.discard(&root, &["[ab].txt".to_string()]).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("[ab].txt")).unwrap(), "old\n");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn parent_must_be_in_the_same_repo() {
+        let (_d1, a) = repo();
+        let (_d2, b) = repo();
+        let home = tempfile::tempdir().unwrap();
+        let ws = Workspace::open(Arc::new(GitCli), home.path());
+        let ra = ws.add_repo(&a).unwrap();
+        ws.add_repo(&b).unwrap();
+        assert!(ws.create_worktree(&ra.id, "x", None, None, Some(&b.to_string_lossy())).is_err());
+        let x = ws.create_worktree(&ra.id, "x", None, None, Some(&a.to_string_lossy())).unwrap();
+        assert!(ws.update_worktree(&x.path, None, None, Some(b.to_string_lossy().into_owned()), None).is_err());
     }
 
     #[test]
