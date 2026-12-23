@@ -14,6 +14,8 @@ use thuminal_pty_portable::PortablePty;
 use thuminal_vcs_git::GitCli;
 use tracing_subscriber::EnvFilter;
 
+mod log_file;
+
 #[derive(Parser)]
 #[command(name = "thuminald", about = "thuminal 데몬. 보통은 앱이나 CLI 가 알아서 띄운다.")]
 struct Args {
@@ -69,6 +71,9 @@ fn web_root(paths: &Paths) -> Option<PathBuf> {
     dir.ancestors().find(|a| a.join("apps/web/package.json").is_file()).map(|a| a.join("apps/web/dist"))
 }
 
+/// `daemon.log` 가 이 크기를 넘으면 `daemon.log.1` 로 돌린다
+const LOG_MAX: u64 = 50 * 1024 * 1024;
+
 fn main() {
     let args = Args::parse();
     if args.daemon_build {
@@ -85,8 +90,14 @@ fn main() {
 
     // JSON 한 줄 로그. `event` 필드로 기능 사용을 셀 수 있다
     let _ = std::fs::create_dir_all(paths.logs());
-    let appender = tracing_appender::rolling::never(paths.logs(), "daemon.log");
-    let (writer, _guard) = tracing_appender::non_blocking(appender);
+    let log: Box<dyn std::io::Write + Send> = match log_file::LogFile::open(paths.logs().join("daemon.log"), LOG_MAX) {
+        Ok(f) => Box::new(f),
+        Err(e) => {
+            eprintln!("로그 파일을 열지 못했다: {e}");
+            Box::new(std::io::sink())
+        }
+    };
+    let (writer, _guard) = tracing_appender::non_blocking(log);
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info")))
@@ -129,7 +140,7 @@ fn main() {
         tokio::spawn(async move {
             shutdown_signal().await;
             tracing::info!(event = "signal_shutdown");
-            shutdown.notify_waiters();
+            shutdown.notify_one();
         });
         daemon.run().await;
     });

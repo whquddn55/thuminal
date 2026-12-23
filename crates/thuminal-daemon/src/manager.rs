@@ -286,6 +286,24 @@ struct ExtraClaudeArgs {
     effort: Option<String>,
 }
 
+/// claude 명령에서 처음 띄울 때 한 번만 뜻이 있는 인자(어느 대화를 열지)를 뺀다. 되살릴 때는 기록된 대화 id 로 `--resume` 하므로
+/// 남겨 두면 다른 대화를 열거나(`--continue`) 다시 뜰 때마다 또 갈라진다(`--fork-session`)
+pub(crate) fn without_conversation_args(command: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = command.iter().peekable();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-c" | "--continue" | "--fork-session" => {}
+            "-r" | "--resume" | "--resume-session-at" | "--session-id" => {
+                it.next_if(|v| !v.starts_with('-'));
+            }
+            _ if ["--resume=", "--resume-session-at=", "--session-id="].iter().any(|p| a.starts_with(p)) => {}
+            _ => out.push(a.clone()),
+        }
+    }
+    out
+}
+
 fn parse_claude_args(args: &[String]) -> ExtraClaudeArgs {
     let mut out = ExtraClaudeArgs::default();
     let mut i = 0;
@@ -678,10 +696,6 @@ impl Manager {
             .filter(|n| valid_profile_name(n));
         let profile = profile_name_raw.as_deref().and_then(|n| self.shell.profile(n));
         let profile_name = profile.as_ref().map(|p| p.name.clone());
-        let extra = parse_claude_args(&args_from_cmd);
-        let resume = restore_info.resume.clone().or(extra.resume.clone()).filter(|s| !s.is_empty());
-        let resume_at = restore_info.resume_at.clone().or(extra.resume_at.clone()).filter(|s| !s.is_empty());
-        let fork = restore_info.fork || extra.fork;
         let (mut env, mut env_remove) = self.child_env();
         if !env.contains_key("PATH")
             && let Ok(path) = std::env::var("PATH")
@@ -711,6 +725,24 @@ impl Manager {
         }
         env_remove.sort();
         env_remove.dedup();
+        // 되살리는 대화: 글을 한 번도 보내지 않았으면(복제한 직후도) id 는 있어도 기록 파일이 없어 claude 가 바로 끝난다
+        // (`resume_input` 과 같다). 그때는 처음 명령 그대로 띄우고, 기록이 있으면 명령에서 대화를 고르는 인자를 뺀다
+        // 알려진 기록 경로는 복제하기 전 대화의 것일 수 있어 파일 이름(대화 id)까지 본다
+        let known = |id: &str| restore_info.seed_transcript.as_deref().is_some_and(|t| Path::new(t).file_stem().is_some_and(|n| n == id));
+        let recorded = restore_info
+            .resume
+            .clone()
+            .filter(|s| !s.is_empty() && (known(s) || crate::structured::find_structured_transcript(&env, s).is_some()));
+        let args_from_cmd = if recorded.is_some() {
+            req.command = without_conversation_args(&req.command);
+            without_conversation_args(&args_from_cmd)
+        } else {
+            args_from_cmd
+        };
+        let extra = parse_claude_args(&args_from_cmd);
+        let resume = recorded.or(extra.resume.clone()).filter(|s| !s.is_empty());
+        let resume_at = restore_info.resume_at.clone().or(extra.resume_at.clone()).filter(|s| !s.is_empty());
+        let fork = restore_info.fork || extra.fork;
         let common_args = plan.args.clone();
         let mut args = common_args.clone();
         if let Some(sid) = resume.as_deref() {
@@ -1370,7 +1402,7 @@ impl Manager {
                 let agent = old.agent.clone();
                 let profile = agent.as_ref().and_then(|a| a.profile.clone()).filter(|n| valid_profile_name(n));
                 let resume = agent.as_ref().and_then(|a| a.session_id.clone()).filter(|s| !s.is_empty());
-                let seed = agent.as_ref().and_then(|a| a.transcript.clone());
+                let seed = agent.as_ref().and_then(|a| a.transcript.clone()).filter(|t| Path::new(t).is_file());
                 let cwd = agent
                     .as_ref()
                     .and_then(|a| a.cwd.clone())
@@ -1477,6 +1509,28 @@ impl Manager {
         self.shell.skills()
     }
 
+    /// 구조화 claude 를 모두 끝내고 끝난 것을 확인한다 (`limit` 까지)
+    pub async fn stop_structured(&self, limit: std::time::Duration) {
+        let running = |i: &Arc<Mutex<SessionInfo>>| i.lock().unwrap().state == SessionState::Running;
+        let infos: Vec<_> = {
+            let sessions = self.sessions.lock().unwrap();
+            let live = sessions.values().filter(|h| h.chat.is_some() && running(&h.info));
+            live.map(|h| {
+                let _ = h.cmd.send(Cmd::Kill);
+                h.info.clone()
+            })
+            .collect()
+        };
+        let deadline = tokio::time::Instant::now() + limit;
+        while infos.iter().any(running) {
+            if tokio::time::Instant::now() >= deadline {
+                warn!(event = "structured_stop_timeout", count = infos.iter().filter(|i| running(i)).count());
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     pub fn kill_all(&self) {
         for h in self.sessions.lock().unwrap().values() {
             let _ = h.cmd.send(Cmd::Kill);
@@ -1487,6 +1541,16 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_command_drops_conversation_args() {
+        let cut = |s: &str| without_conversation_args(&s.split(' ').map(str::to_string).collect::<Vec<_>>()).join(" ");
+        assert_eq!(cut("claude -c --model opus"), "claude --model opus");
+        assert_eq!(cut("claude --resume abc --resume-session-at u1 --fork-session --effort high"), "claude --effort high");
+        assert_eq!(cut("claude --resume=abc --session-id=x -r"), "claude");
+        // 값 없는 --resume 뒤의 다른 인자는 남긴다
+        assert_eq!(cut("claude --resume --model opus"), "claude --model opus");
+    }
 
     fn report(event: &str) -> AgentReport {
         AgentReport { kind: "claude".into(), event: event.into(), ..Default::default() }

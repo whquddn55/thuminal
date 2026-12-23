@@ -418,7 +418,8 @@ impl ShellIntegration {
             warn!(event = "agent_settings_save_failed", error = %e);
         }
         self.write_launcher();
-        info!(event = "agent_settings_set", ?settings);
+        // 프로파일에는 토큰(`auth_token`, `env`)이 들어 있다. 값은 로그에 남기지 않는다
+        info!(event = "agent_settings_set", structured = settings.claude.structured, profiles = settings.profiles.len());
     }
 
     /// claude 실행기 (유닉스). 프로파일이 있으면 프로파일 env · args 를 얹는다

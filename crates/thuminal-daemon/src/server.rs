@@ -81,6 +81,8 @@ impl Server {
         let mut hello = false;
         let mut events: Option<tokio::task::JoinHandle<()>> = None;
         let mut client = String::new();
+        // `queue_key` 가 같은 요청의 마지막 것이 끝나면 닫히는 신호
+        let mut queued: std::collections::HashMap<String, tokio::sync::oneshot::Receiver<()>> = Default::default();
         loop {
             let frame = match read_frame(&mut rd).await {
                 Ok(Some(f)) => f,
@@ -158,6 +160,20 @@ impl Server {
                                 let _ = tx.send(frame);
                             }
                         });
+                    } else if let Some(key) = queue_key(&request) {
+                        // 오래 걸리지만 차례가 중요한 것: 같은 열쇠끼리만 앞의 것이 끝나기를 기다린다
+                        let (done, wait) = tokio::sync::oneshot::channel::<()>();
+                        let prev = queued.insert(key, wait);
+                        let (me, tx, client) = (self.clone(), tx.clone(), client.clone());
+                        tokio::spawn(async move {
+                            if let Some(prev) = prev {
+                                let _ = prev.await;
+                            }
+                            if let Some(frame) = me.handle(conn, &client, id, request, &tx).await {
+                                let _ = tx.send(frame);
+                            }
+                            drop(done);
+                        });
                     } else if let Some(frame) = self.handle(conn, &client, id, request, &tx).await {
                         let _ = tx.send(frame);
                     }
@@ -188,7 +204,10 @@ impl Server {
         // 기능 사용을 나중에 셀 수 있게 요청 종류마다 한 줄 남긴다
         // 대화 보기가 이어 읽는 요청은 일하는 동안 초마다 몇 번씩 온다. 처음 읽을 때만 남긴다.
         // 화면 글 읽기도 대화 보기가 상태 줄을 옮기려고 2초마다 보내므로 남기지 않는다
-        if !matches!(request, Request::AgentChat { offset, .. } if offset > 0) && !matches!(request, Request::ReadScreen { .. } | Request::ReportAgentUsage { .. }) {
+        // git 상태 · 프로세스 목록은 화면이 몇 초마다 묻는 것이라 쓰임새를 세는 데 쓸모없고 로그만 키운다
+        if !matches!(request, Request::AgentChat { offset, .. } if offset > 0)
+            && !matches!(request, Request::ReadScreen { .. } | Request::ReportAgentUsage { .. } | Request::GitStatus { .. } | Request::ListProcesses)
+        {
             info!(event = "request", conn, client, kind);
         }
         let result: Result<Response, ErrorBody> = match request {
@@ -273,7 +292,14 @@ impl Server {
                 self.layouts.session_removed(m, session);
                 Response::Ok
             }),
-            Request::Ticket { op } => m.ticket(op),
+            Request::Ticket { op } => {
+                // sqlite 와 git 을 부른다
+                let manager = m.clone();
+                tokio::task::spawn_blocking(move || manager.ticket(op))
+                    .await
+                    .map_err(|e| ErrorBody { code: ErrorCode::Internal, message: e.to_string() })
+                    .and_then(|r| r)
+            }
             Request::GetLayout { workspace } => Ok(Response::Layouts { layouts: self.layouts.get(workspace.as_deref()) }),
             Request::Layout { op } => {
                 // 세션을 만들 수 있어(PTY 띄우기) 블로킹 스레드에서 돌린다
@@ -490,14 +516,14 @@ impl Server {
                 // 종료 신호를 받았을 때와 같다: 세션 기록과 화면 저장본을 남기고 내려간다
                 info!(event = "restart_requested", conn);
                 *self.stop_mode.lock().unwrap() = StopMode::Keep;
-                self.shutdown.notify_waiters();
+                self.shutdown.notify_one();
                 Ok(Response::Ok)
             }
             Request::Shutdown => {
                 info!(event = "shutdown_requested", conn);
                 *self.stop_mode.lock().unwrap() = StopMode::Clear;
                 m.kill_all();
-                self.shutdown.notify_waiters();
+                self.shutdown.notify_one();
                 Ok(Response::Ok)
             }
         };
@@ -770,6 +796,22 @@ fn is_slow(r: &Request) -> bool {
             | Request::ChatAnswer { .. }
             | Request::ChatControl { .. }
     )
+}
+
+/// 오래 걸릴 수 있지만 보낸 차례대로 해야 하는 요청 (stage → commit → push 등). 읽기 루프 밖에서 돌리되
+/// 열쇠가 같은 것끼리는 한 번에 하나씩 한다. 키 입력 · 붙기는 이것을 기다리지 않는다
+fn queue_key(r: &Request) -> Option<String> {
+    Some(match r {
+        Request::GitStage { worktree, .. }
+        | Request::GitUnstage { worktree, .. }
+        | Request::GitDiscard { worktree, .. }
+        | Request::GitCommit { worktree, .. }
+        | Request::GitPush { worktree } => format!("git:{worktree}"),
+        Request::CreateWorktree { repo, .. } | Request::RemoveWorktree { repo, .. } => format!("repo:{repo}"),
+        Request::AddRepo { .. } | Request::AddRepos { .. } => "repos".into(),
+        Request::Ticket { .. } => "ticket".into(),
+        _ => return None,
+    })
 }
 
 /// 포트를 붙일 워크트리 경로: 등록한 저장소의 워크트리 전부와 세션 꼬리표의 워크트리 (git 을 부르므로 블로킹 스레드에서)

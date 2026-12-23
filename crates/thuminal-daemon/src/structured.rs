@@ -2472,20 +2472,31 @@ impl Actor {
         .or(info.agent.as_ref().and_then(|a| a.session_id.clone()))
         .filter(|s| valid_session_arg(s));
         let target = at.map(str::to_string);
+        // 고른 글을 기록에서 찾는다. 못 찾은 채 띄우면 앞 맥락이 통째로 사라지거나 claude 가 바로 끝나므로 그대로 둔다
+        // (`!명령` 은 claude 에 보내지 않아 기록에 없다)
+        let spot = match (&sid, target.as_deref()) {
+            (Some(sid), Some(t)) => {
+                let transcript = info
+                    .agent
+                    .as_ref()
+                    .and_then(|a| a.transcript.clone())
+                    .filter(|p| Path::new(p).is_file())
+                    .map(PathBuf::from)
+                    .or_else(|| find_structured_transcript(&self.config.env, sid));
+                match transcript.as_deref().and_then(|p| find_in_chain(p, t)) {
+                    Some(s) => Some(s),
+                    None => return Err("고른 글이 claude 대화 기록에 없어 되돌릴 수 없어요".into()),
+                }
+            }
+            _ => None,
+        };
         let (resume, resume_at) = if fork {
             let Some(sid) = sid.clone() else { return Err("이어 갈 대화 id 가 없어요".into()) };
-            (Some(sid), target.clone())
-        } else if let Some(t) = target.as_deref() {
+            (Some(sid), spot.map(|s| s.uuid))
+        } else if target.is_some() {
             let Some(sid) = sid.clone() else { return Err("이어 갈 대화 id 가 없어요".into()) };
-            let transcript = info
-                .agent
-                .as_ref()
-                .and_then(|a| a.transcript.clone())
-                .filter(|p| Path::new(p).is_file())
-                .map(PathBuf::from)
-                .or_else(|| find_structured_transcript(&self.config.env, &sid));
             // 고른 사용자 글의 앞 항목까지 이어 가면 그 글부터 뒤가 버려진다. 첫 글이면 앞이 없어 새 대화다
-            match transcript.as_deref().and_then(|p| previous_chain_uuid(p, t)) {
+            match spot.and_then(|s| s.prev) {
                 Some(prev) => (Some(sid), Some(prev)),
                 None => (None, None),
             }
@@ -2493,6 +2504,17 @@ impl Actor {
             (None, None)
         };
         self.restart_process(resume.as_deref(), resume_at.as_deref(), fork)?;
+        if fork && let Some(sid) = &resume {
+            // 복제한 대화는 글을 보내기 전까지 기록 파일이 없다. 그 전에 데몬이 다시 떠도 같은 자리에서 다시 복제하게 명령에 남긴다
+            let mut i = self.info.lock().unwrap();
+            let mut command = crate::manager::without_conversation_args(&i.command);
+            command.extend(["--resume".to_string(), sid.clone()]);
+            if let Some(at) = &resume_at {
+                command.extend(["--resume-session-at".to_string(), at.clone()]);
+            }
+            command.push("--fork-session".into());
+            i.command = command;
+        }
         let mut out = Outcome::default();
         {
             let mut st = self.state.lock().unwrap();
@@ -2616,19 +2638,29 @@ pub(crate) fn find_structured_transcript(env: &BTreeMap<String, String>, sid: &s
     None
 }
 
-/// 기록에서 사용자 글 `user_uuid` 의 앞 체인 항목(`parentUuid`). 첫 항목이면 None
-fn previous_chain_uuid(path: &Path, user_uuid: &str) -> Option<String> {
+/// 기록에서 찾은 사용자 글
+#[derive(Debug, PartialEq, Eq)]
+struct ChainSpot {
+    /// 기록에 남은 uuid. 턴에 끼어든 글은 보낸 uuid 와 다르다
+    uuid: String,
+    /// 앞 체인 항목(`parentUuid`). 첫 글이면 None
+    prev: Option<String>,
+}
+
+/// 기록에서 사용자 글 `user_uuid` 를 찾는다. 없으면 None (첫 글인 것과 가른다)
+fn find_in_chain(path: &Path, user_uuid: &str) -> Option<ChainSpot> {
     use std::io::BufRead;
     let f = std::fs::File::open(path).ok()?;
     let mut prev: Option<String> = None;
-    for line in std::io::BufReader::new(f).lines() {
+    for line in std::io::BufReader::new(f).split(b'\n') {
         let line = line.ok()?;
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-        if v.get("uuid").and_then(Value::as_str) == Some(user_uuid) {
-            if let Some(p) = v.get("parentUuid").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                return Some(p.to_string());
-            }
-            return prev;
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+        let uuid = v.get("uuid").and_then(Value::as_str);
+        // 턴에 끼어든 글(`queued_command`)은 보낸 uuid 를 `attachment.source_uuid` 에 둔다
+        let sent = v.pointer("/attachment/source_uuid").and_then(Value::as_str);
+        if let Some(uuid) = uuid.filter(|u| *u == user_uuid || sent == Some(user_uuid)) {
+            let parent = v.get("parentUuid").and_then(Value::as_str).filter(|s| !s.is_empty());
+            return Some(ChainSpot { uuid: uuid.to_string(), prev: parent.map(str::to_string).or(prev) });
         }
         if v.get("isSidechain").and_then(Value::as_bool) == Some(true) || v.get("isMeta").and_then(Value::as_bool) == Some(true) {
             continue;
@@ -2884,13 +2916,17 @@ mod tests {
             concat!(
                 "{\"type\":\"user\",\"uuid\":\"u1\",\"parentUuid\":null,\"message\":{\"content\":\"first\"}}\n",
                 "{\"type\":\"assistant\",\"uuid\":\"a1\",\"parentUuid\":\"u1\",\"message\":{\"id\":\"m\",\"content\":[]}}\n",
-                "{\"type\":\"user\",\"uuid\":\"u2\",\"parentUuid\":\"a1\",\"message\":{\"content\":\"second\"}}\n"
+                "{\"type\":\"user\",\"uuid\":\"u2\",\"parentUuid\":\"a1\",\"message\":{\"content\":\"second\"}}\n",
+                "{\"type\":\"attachment\",\"uuid\":\"q1\",\"parentUuid\":\"u2\",\"attachment\":{\"type\":\"queued_command\",\"source_uuid\":\"sent\"}}\n"
             ),
         )
         .unwrap();
-        assert_eq!(previous_chain_uuid(&p, "u1"), None);
-        assert_eq!(previous_chain_uuid(&p, "u2").as_deref(), Some("a1"));
-        assert_eq!(previous_chain_uuid(&p, "missing"), None);
+        let spot = |uuid: &str, prev: Option<&str>| Some(ChainSpot { uuid: uuid.into(), prev: prev.map(Into::into) });
+        assert_eq!(find_in_chain(&p, "u1"), spot("u1", None));
+        assert_eq!(find_in_chain(&p, "u2"), spot("u2", Some("a1")));
+        // 끼어든 글은 기록에 남은 uuid 로 바꿔 준다
+        assert_eq!(find_in_chain(&p, "sent"), spot("q1", Some("u2")));
+        assert_eq!(find_in_chain(&p, "missing"), None);
         // 설정 폴더의 기록 폴더에서 세션 id 로 찾는다
         let config = tempfile::tempdir().unwrap();
         let proj = config.path().join("projects").join("-w");

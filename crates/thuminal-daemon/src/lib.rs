@@ -124,6 +124,9 @@ impl Daemon {
             server::StopMode::Keep => {
                 save_all(&server.manager, &persist).await;
                 server.layouts.save();
+                // 구조화 claude 는 PTY 가 없어 데몬이 끝나도 하던 차례를 끝까지 돈다. 새 데몬이 같은 대화를 이어받기 전에 끝낸다
+                // (기록에는 돌고 있는 세션만 남으므로 저장한 뒤에)
+                server.manager.stop_structured(std::time::Duration::from_secs(4)).await;
             }
         }
         thuminal_ipc::cleanup(&paths.socket());

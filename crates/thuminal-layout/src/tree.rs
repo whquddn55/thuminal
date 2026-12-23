@@ -229,7 +229,8 @@ pub fn set_share(sizes: &mut Vec<f32>, index: usize, share: f32) {
     if n < 2 || index >= n {
         return;
     }
-    let share = share.clamp(MIN_SIZE, 1.0 - MIN_SIZE * (n - 1) as f32);
+    // 칸이 아주 많으면 위 한도가 아래 한도보다 작아진다 (`clamp` 는 그때 panic 한다)
+    let share = share.min(1.0 - MIN_SIZE * (n - 1) as f32).max(MIN_SIZE);
     let others: f32 = sizes.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, s)| *s).sum();
     for (i, s) in sizes.iter_mut().enumerate() {
         if i == index {
@@ -302,6 +303,14 @@ pub fn neighbor(node: &PaneNode, from: PaneId, side: Side) -> Option<PaneId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_share_with_many_panes() {
+        let mut sizes = vec![1.0 / 25.0; 25];
+        set_share(&mut sizes, 3, 0.5);
+        assert!((sizes.iter().sum::<f32>() - 1.0).abs() < 1e-3);
+        assert!(sizes.iter().all(|s| *s > 0.0));
+    }
     use thuminal_protocol::{PaneContent, SessionId};
 
     pub fn p(id: u64) -> PaneNode {

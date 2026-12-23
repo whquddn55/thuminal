@@ -750,6 +750,8 @@ async fn worktree_file(State(server): State<Arc<Server>>, Query(q): Query<FileQu
         h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
         h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        // SVG 를 문서로 열면 그 안의 스크립트가 이 주소(토큰을 둔 곳)에서 돈다. `<img>` 로 그릴 때는 상관없다
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
         if partial && let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{last}/{size}")) {
             h.insert(header::CONTENT_RANGE, v);
         }
@@ -763,6 +765,12 @@ async fn worktree_file(State(server): State<Arc<Server>>, Query(q): Query<FileQu
     }
 }
 
+/// 웹 폴더 안 상대 경로인지. Windows 에서는 `C:/…` 가 절대 경로라 `join` 이 웹 폴더를 버리고 `\` 도 구분자이므로
+/// OS 와 상관없이 막는다 (이 파일들은 토큰을 보지 않고 낸다)
+fn safe_static_path(rel: &str) -> bool {
+    !rel.contains(['\\', ':']) && rel.split('/').all(|c| !c.is_empty() && !c.starts_with('.'))
+}
+
 /// 웹 화면 파일. 없는 경로(확장자 없는 것)는 index.html 로 답한다
 async fn static_file(State(server): State<Arc<Server>>, uri: Uri, headers: axum::http::HeaderMap) -> Response {
     let Some(root) = server.remote.web_root.clone() else {
@@ -770,7 +778,7 @@ async fn static_file(State(server): State<Arc<Server>>, uri: Uri, headers: axum:
     };
     let rel = uri.path().trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
-    if rel.split('/').any(|c| c.is_empty() || c == ".." || c.starts_with('.')) {
+    if !safe_static_path(rel) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let mut file = root.join(rel);
@@ -863,6 +871,16 @@ fn lan_addrs() -> Vec<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_path_stays_in_web_root() {
+        for ok in ["index.html", "assets/index-abc.js", "download/thuminal.apk"] {
+            assert!(safe_static_path(ok), "{ok}");
+        }
+        for bad in ["", "../x", "a/../../x", "a//b", ".env", "a/.git/config", "C:/Windows/win.ini", "C:x", "..\\..\\x", "a\\b", "\\\\host\\share"] {
+            assert!(!safe_static_path(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn tailnet_ranges() {
