@@ -328,8 +328,8 @@ function sessionRow(x) {
   const where = [...new Set([x.title, x.agent].filter(Boolean))].map(esc).join(" · ");
   const pc = hosts.length > 1 ? ` · <span class="pc">${esc(x.host.name)}</span>` : "";
   const msg = x.message && ["attention", "error", "done", "working"].includes(x.status) ? `<div class="msg">${esc(x.message)}</div>` : "";
-  return `<button class="row press" data-act="open" data-url="${esc(x.host.url)}" data-session="${x.id}">
-    <i class="dot ${x.status}"></i><span class="title">${esc(x.workspace_title || x.title || STATUS[x.status])}</span><span class="time">${ago(x.updated_at)}</span>
+  return `<button class="row press" data-act="open" data-url="${esc(x.host.url)}" data-session="${Number(x.id) || 0}">
+    <i class="dot ${esc(x.status)}"></i><span class="title">${esc(x.workspace_title || x.title || STATUS[x.status])}</span><span class="time">${ago(x.updated_at)}</span>
     <span></span><span class="where">${where || STATUS[x.status]}${pc}</span>
     ${msg ? `<span></span>${msg}` : ""}</button>`;
 }
@@ -365,6 +365,15 @@ function addSheet(err) {
     <div class="or">또는</div>
     <input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://100.x.y.z:6780/#token=…">
     <button class="btn" data-act="next">다음</button>`);
+}
+
+/** 링크로 받은 주소는 누가 만들었는지 모르므로 묻고 넣는다 */
+function askAddSheet(url) {
+  sheet(`<h3>이 컴퓨터를 추가할까요?</h3>
+    <p>링크로 받은 주소예요. 내 컴퓨터의 주소가 맞을 때만 추가해 주세요.</p>
+    <p><b>${esc(originOf(url))}</b></p>
+    <button class="btn primary" data-act="add-link" data-url="${esc(url)}">추가</button>
+    <button class="btn" data-act="close">취소</button>`);
 }
 
 /** 컴퓨터를 넣는다. 이름은 그 컴퓨터에서 받아 오고, 이미 있으면 접속 주소만 바꾼다 */
@@ -507,6 +516,9 @@ document.addEventListener("click", (e) => {
       else addHost(v);
       break;
     }
+    case "add-link":
+      addHost(url);
+      break;
     case "save": {
       const v = $("name").value.trim();
       if (!v) break;
@@ -537,7 +549,7 @@ $("settings").onclick = () => settingsSheet();
 const params = new URLSearchParams(location.hash.slice(1));
 error = params.get("error");
 load();
-if (params.get("add")) addHost(params.get("add"));
+if (params.get("add")) askAddSheet(params.get("add"));
 history.replaceState(null, "", location.pathname);
 // 보고 있는 동안 5초마다 새로 받는다
 setInterval(() => {

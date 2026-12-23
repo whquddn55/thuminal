@@ -174,6 +174,13 @@ pub async fn browser_open(app: AppHandle, window: tauri::Window, host: Option<St
     open_child(app, window, tag, id, url, x, y, w, h)
 }
 
+/// 브라우저 칸이 열어도 되는 주소인지. 앱이 등록한 스킴(`thuminal-file` · `tauri` …)은 Tauri 가 앱 화면으로 보고
+/// 앱 명령을 받아 주므로, 거기로 옮겨 간 페이지의 스크립트가 데몬에 명령을 보낼 수 있다
+#[cfg(not(windows))]
+fn page_scheme(scheme: &str) -> bool {
+    matches!(scheme, "http" | "https" | "file" | "about" | "data" | "blob")
+}
+
 /// wry 자식 웹뷰를 연다 (macOS · Linux)
 #[cfg(not(windows))]
 #[allow(clippy::too_many_arguments)]
@@ -193,7 +200,7 @@ fn open_child(app: AppHandle, window: Window, tag: Option<&str>, id: u64, url: S
         .initialization_script(BRIDGE)
         .on_navigation(move |u| {
             if u.scheme() != "thuminal-key" {
-                return true;
+                return page_scheme(u.scheme());
             }
             if let Some(e) = bridge_event(id, u) {
                 emit(&a1, &e1, e);

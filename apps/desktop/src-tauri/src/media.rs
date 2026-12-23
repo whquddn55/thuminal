@@ -84,7 +84,9 @@ pub async fn serve(app: AppHandle, req: HttpRequest<Vec<u8>>) -> HttpResponse<Ve
         .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
         .header(header::CONTENT_TYPE, content_type(&file))
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "no-cache");
+        .header(header::CACHE_CONTROL, "no-cache")
+        // SVG 를 문서로 열어도 그 안의 스크립트가 돌지 않는다 (이 스킴은 앱 명령을 부를 수 있는 자리다)
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox");
     if partial {
         res = res.header(header::CONTENT_RANGE, format!("bytes {start}-{last}/{size}"));
     }

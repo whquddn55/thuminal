@@ -124,7 +124,14 @@ pub async fn update_install(app: AppHandle, pending: State<'_, Pending>, progres
             let _ = progress.send(UpdateProgress::Download { downloaded, total });
         }
     };
-    let bytes = update.download(on_chunk, || {}).await.map_err(|e| format!("업데이트를 내려받지 못했어요: {e}"))?;
+    let bytes = match update.download(on_chunk, || {}).await {
+        Ok(b) => b,
+        Err(e) => {
+            // 되돌려 놓아야 다음 확인까지 기다리지 않고 바로 다시 해 볼 수 있다
+            *pending.0.lock().await = Some(update);
+            return Err(format!("업데이트를 내려받지 못했어요: {e}"));
+        }
+    };
     let _ = progress.send(UpdateProgress::Install);
     tracing::info!(event = "update_install", version = %update.version);
     // Windows 는 설치 프로그램을 띄우고 앱이 끝난다. 설치 프로그램이 끝나면 앱을 다시 띄운다
