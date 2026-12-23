@@ -1,13 +1,13 @@
 // 문서 칸: diff 보기, 파일 보기. Markdown 파일은 미리보기를 기본으로 보이고, 원문 보기에서 바로 고친다
 // (markdown.tsx · source-editor.tsx 는 처음 필요할 때 불러온다). 그림 · 영상 · 소리는 주소로 띄운다.
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { type FileContent, FileConflictError, type HostApi } from "@thuminal/term-core";
 
 import { type MediaKind, mediaKind, useFilesSupported } from "./file-features";
 import { cn } from "./lib/utils";
-import { keyLabel } from "./platform";
+import { IS_WINDOWS, keyLabel } from "./platform";
 import { isMarkdownFile } from "./markdown-links";
 
 const MarkdownPreview = lazy(() => import("./markdown"));
@@ -108,6 +108,20 @@ export function DocView({ host, worktree, doc, generation, actions }: { host: Ho
   );
 }
 
+/** 보고 있는 동안 `ms` 마다 늘어나는 수. 이미 바뀐 파일을 또 고치면 git 상태는 그대로라 이것으로도 다시 읽는다 */
+function useReread(ms: number): number {
+  const [n, bump] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    // Windows 는 git 을 띄울 때마다 커널 자원이 새어 드물게 읽는다 (store 의 git 상태 폴링과 같다)
+    const t = window.setInterval(() => document.visibilityState === "visible" && bump(), IS_WINDOWS ? Math.max(ms, 15_000) : ms);
+    return () => window.clearInterval(t);
+  }, [ms]);
+  return n;
+}
+
+/** 파일 내용은 통째로 받는다. 이보다 크면 드물게 읽는다 (원격 컴퓨터는 망으로 받는다) */
+const SMALL_FILE = 256 * 1024;
+
 function frameOf(ref: React.RefObject<HTMLDivElement | null>) {
   return (children: React.ReactNode) => (
     <div ref={ref} className="absolute inset-0 overflow-auto bg-background select-text thm-scroll">
@@ -121,6 +135,7 @@ function DiffView({ host, worktree, doc, generation }: { host: HostApi; worktree
   const [error, setError] = useState<string | null>(null);
   const staged = doc.staged === "1";
   const body = useRef<HTMLDivElement>(null);
+  const tick = useReread(3_000);
 
   useEffect(() => {
     let alive = true;
@@ -132,7 +147,7 @@ function DiffView({ host, worktree, doc, generation }: { host: HostApi; worktree
       alive = false;
     };
     // generation: git 상태가 바뀔 때마다 다시 읽는다
-  }, [host, worktree, doc.file, staged, generation]);
+  }, [host, worktree, doc.file, staged, generation, tick]);
 
   const frame = frameOf(body);
   if (error) return frame(<div className="p-4 text-destructive">{error}</div>);
@@ -197,6 +212,7 @@ type SaveState = { kind: "idle" } | { kind: "saving" } | { kind: "conflict"; mes
 function FileView({ host, worktree, doc, generation, actions }: { host: HostApi; worktree: string; doc: DocSpec; generation: number; actions?: DocActions }) {
   const [file, setFile] = useState<FileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const tick = useReread(file && file.size > SMALL_FILE ? 20_000 : 3_000);
   const line = Number(doc.line) || 0;
   const body = useRef<HTMLDivElement>(null);
   const supported = useFilesSupported(host);
@@ -255,7 +271,7 @@ function FileView({ host, worktree, doc, generation, actions }: { host: HostApi;
       alive = false;
     };
     // generation: git 상태가 바뀔 때마다 다시 읽는다
-  }, [host, worktree, doc.file, key, generation, asMedia]);
+  }, [host, worktree, doc.file, key, generation, tick, asMedia]);
 
   const editable = markdown && supported === true && file !== null && !file.binary && !file.truncated;
   const doSave = (force = false) => {

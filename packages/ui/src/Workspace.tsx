@@ -29,7 +29,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { beginDrag, useDrag } from "./dnd";
 import { activeTab, dropRect, panesOf } from "./layout";
 import { cn } from "./lib/utils";
-import { IS_WINDOWS, keyLabel } from "./platform";
+import { keyLabel } from "./platform";
 import { NewTabMenu } from "./NewTabMenu";
 import { type AppModel, FLOATING_WORKSPACE, teamView, teammatesOf, useApp, useModel } from "./store";
 import { rendererOptions } from "./terminal-font";
@@ -660,14 +660,9 @@ export function TerminalPane({
 function DocPane({ ws, paneId, doc, onFocus }: { ws: WorkspaceId; paneId: number; doc: DocSpec; onFocus: () => void }) {
   const model = useModel();
   const status = useApp((s) => s.status[ws]);
-  // git 상태가 바뀔 때마다 다시 읽는다 (store 는 내용이 달라졌을 때만 새 객체를 넣는다).
-  // 이미 바뀐 파일을 또 고치면 git 상태는 그대로라, 보고 있는 동안 몇 초마다도 읽는다
+  // git 상태가 바뀔 때마다 다시 읽는다 (store 는 내용이 달라졌을 때만 새 객체를 넣는다)
   const [generation, reread] = useReducer((n: number) => n + 1, 0);
   useEffect(reread, [status]);
-  useEffect(() => {
-    const t = window.setInterval(() => document.visibilityState === "visible" && reread(), IS_WINDOWS ? 15_000 : 3_000);
-    return () => window.clearInterval(t);
-  }, []);
   const actions = useMemo<DocActions>(
     () => ({
       update: (doc) => void model.op({ op: "update_doc", pane: { by: "id", value: paneId }, doc: { ...doc } }).catch(model.fail),
