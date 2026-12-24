@@ -35,6 +35,23 @@ jobs:
         run: |
           choco install nasm -y --no-progress
           echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+      # CI 의 Windows 에는 소리 장치가 없다. 가상 장치(Scream, MS-PL)를 이 VM 에만 깐다. 안 되면 소리 시험은 못 했다고 찍고 지나간다
+      - name: 가상 소리 장치
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip -OutFile "$env:RUNNER_TEMP/scream.zip"
+          if ((Get-FileHash "$env:RUNNER_TEMP/scream.zip").Hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw '받은 파일이 다르다' }
+          Expand-Archive "$env:RUNNER_TEMP/scream.zip" "$env:RUNNER_TEMP/scream"
+          Set-Location "$env:RUNNER_TEMP/scream/Install"
+          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher', 'LocalMachine')
+          $store.Open('ReadWrite')
+          $store.Add((Get-AuthenticodeSignature driver/x64/Scream.sys).SignerCertificate)
+          $store.Close()
+          helpers/devcon-x64.exe install driver/x64/Scream.inf '*Scream'
+          Start-Service audiosrv
+          Get-PnpDevice -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, FriendlyName
       - run: mkdir -p target/screen-probe
       - run: cargo clippy -p "$OS_CRATE" --all-targets
       - run: cargo test -p "$OS_CRATE" -p thuminal-screen-core -p thuminal-codec-openh264 --no-fail-fast -- --nocapture

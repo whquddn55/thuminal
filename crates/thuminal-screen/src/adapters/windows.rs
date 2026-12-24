@@ -3,7 +3,7 @@ use std::sync::Arc;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_screen_core::host::InputFactory;
 use thuminal_screen_core::{AudioSource, Codecs, ScreenSource};
-use thuminal_screen_windows::{HardwareFirst, Screens, Way, WindowsInput};
+use thuminal_screen_windows::{HardwareFirst, Loopback, Screens, Way, WindowsInput};
 
 /// `THUMINAL_SCREEN_CODEC=cpu` 이면 하드웨어 코덱을 쓰지 않는다 (진단용)
 pub fn codecs() -> Arc<dyn Codecs> {
@@ -23,5 +23,5 @@ pub fn input() -> InputFactory {
 }
 
 pub fn audio() -> Option<Arc<dyn AudioSource>> {
-    None
+    Some(Arc::new(Loopback))
 }

@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::core::{BOOL, Error, GUID, HRESULT, IUnknown, Interface, PCSTR, PWSTR, Ref, Result, implement, s, w};
+use windows::core::{BOOL, Error, GUID, HRESULT, IUnknown, IUnknownImpl, Interface, PCSTR, PWSTR, Ref, Result, implement, s, w};
 
 use crate::gpu::Gpu;
 use crate::system::com;
