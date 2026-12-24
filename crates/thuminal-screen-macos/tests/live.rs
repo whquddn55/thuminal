@@ -16,6 +16,7 @@ mod live {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::process::Command;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use objc2::rc::Retained;
@@ -24,9 +25,11 @@ mod live {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGEvent, CGMainDisplayID, CGDisplayBounds};
     use objc2_foundation::NSString;
-    use thuminal_screen_core::{AudioSource, Capture, InputSink, Monitor, MouseButton, ScreenSource, keys};
+    use thuminal_codec_openh264::OpenH264;
+    use thuminal_screen_core::convert::rgb_at;
+    use thuminal_screen_core::{AudioSource, Capture, Codec, Codecs, EncoderConfig, InputSink, Monitor, MouseButton, ScreenSource, keys};
     use thuminal_screen_macos::hotkeys::Grab;
-    use thuminal_screen_macos::{MacInput, Screens, Sounds, access, app, source};
+    use thuminal_screen_macos::{MacInput, Screens, Sounds, VideoToolbox, access, app, source};
 
     /// 창의 색 (sRGB). 넓은 색 화면에서도 이 값으로 잡혀야 한다
     const COLOR: [u8; 3] = [200, 40, 90];
@@ -52,8 +55,9 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 7] = [
+            let steps: [(&str, fn() -> Outcome); 8] = [
                 ("화면", screen),
+                ("화면 → 코덱", encoded),
                 ("소리", sound),
                 ("포인터 · 단추 · 휠", pointer),
                 ("키", typing),
@@ -140,7 +144,6 @@ mod live {
             T::LeftMouseDown | T::LeftMouseUp | T::RightMouseDown | T::RightMouseUp | T::OtherMouseDown | T::OtherMouseUp => {
                 format!("단추 {} 종류 {} 횟수 {} 보조 {mods:#x}", e.buttonNumber(), t.0, e.clickCount())
             }
-            T::LeftMouseDragged => "끌기".into(),
             T::ScrollWheel => format!("휠 {} {}", e.scrollingDeltaX(), e.scrollingDeltaY()),
             T::KeyDown | T::KeyUp => format!("키 {} 종류 {} 되풀이 {} 보조 {mods:#x}", e.keyCode(), t.0, e.isARepeat()),
             T::FlagsChanged => format!("보조 키 {} {mods:#x}", e.keyCode()),
@@ -229,6 +232,45 @@ mod live {
         Ok(None)
     }
 
+    /// 잡은 그림을 내려받지 않고 인코딩해, 다른 디코더로 풀어도 색이 같은지
+    fn encoded() -> Outcome {
+        if !access::now().screen {
+            return Ok(Some("화면 기록 권한이 없다".into()));
+        }
+        let [r, g, b] = COLOR.map(|c| c as f64 / 255.0);
+        stage(move |s, _| s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0))));
+        settle();
+        let m = primary()?;
+        let mut c = Screens.open(m.id).map_err(text)?;
+        shot(c.as_mut(), "mac-again.png")?;
+        let vt = VideoToolbox::new(Arc::new(OpenH264));
+        let (px, py) = (FRAME.origin.x + 480.0, screen_height() - FRAME.origin.y - 180.0);
+        let (px, py) = ((px * m.scale as f64) as usize, (py * m.scale as f64) as usize);
+        for (codec, other) in [(Codec::H264, &OpenH264 as &dyn Codecs), (Codec::Hevc, &vt)] {
+            let config = EncoderConfig { width: m.width, height: m.height, fps: 60.0, bitrate: 20_000_000 };
+            let (made, mut enc) = vt.encoder(&[codec], config).map_err(text)?;
+            let mut dec = other.decoder(made).map_err(text)?;
+            let (mut last, mut spent) = (None, Vec::new());
+            for i in 0..10 {
+                let p = c.last().ok_or("그림이 없다")?;
+                let at = Instant::now();
+                let packet = enc.encode(&p, i == 0).map_err(text)?;
+                spent.push(at.elapsed().as_micros());
+                if let Some(p) = packet {
+                    last = dec.decode(&p.data).map_err(text)?.or(last);
+                }
+            }
+            spent.sort();
+            let d = last.ok_or("풀린 그림이 없다")?;
+            let got = rgb_at(&d, px, py);
+            println!("  {codec:?} {} → {}: {got:?} (넣은 것 {COLOR:?}), 인코딩 가운데값 {}us", enc.name(), dec.name(), spent[5]);
+            if got.iter().zip(COLOR).any(|(a, b)| a.abs_diff(b) > 6) {
+                return Err(format!("{codec:?} 로 보낸 색이 다르다"));
+            }
+        }
+        Ok(None)
+    }
+
     fn screen_height() -> f64 {
         CGDisplayBounds(CGMainDisplayID()).size.height
     }
@@ -305,32 +347,42 @@ mod live {
                 return Err("포인터가 다른 자리에 있다".into());
             }
         }
-        let (x, y) = spot(160.0, 100.0);
+        // 글 위에서 두 번 누르면 낱말이, 끌면 지나간 만큼 골라진다
+        stage(|s, _| s.text.setString(&NSString::from_str(&"remote control works\n".repeat(20))));
+        let (x, y) = spot(20.0, 100.0);
         i.move_to(m, x, y).map_err(text)?;
         for _ in 0..2 {
             i.button(MouseButton::Left, true).map_err(text)?;
             i.button(MouseButton::Left, false).map_err(text)?;
         }
         settle();
-        let clicks = take_seen();
-        println!("  더블 클릭: {clicks:?}");
-        if !clicks.iter().any(|l| l.contains("횟수 2")) {
+        let (clicks, word) = (take_seen(), selected());
+        println!("  더블 클릭: {clicks:?}, 고른 글 {word:?}");
+        if !clicks.iter().any(|l| l.contains("횟수 2")) || word != "remote" {
             return Err("더블 클릭이 되지 않는다".into());
         }
         std::thread::sleep(Duration::from_millis(600));
         i.button(MouseButton::Left, true).map_err(text)?;
-        let (x2, y2) = spot(200.0, 120.0);
-        i.move_to(m, x2, y2).map_err(text)?;
-        settle();
+        for step in 1..=5 {
+            let (x, y) = spot(20.0 + 14.0 * step as f64, 100.0);
+            i.move_to(m, x, y).map_err(text)?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
         i.button(MouseButton::Left, false).map_err(text)?;
+        settle();
+        let dragged = selected();
+        println!("  끌어서 고른 글: {dragged:?}");
+        if dragged.len() < 5 || dragged == "remote" {
+            return Err("끌기가 되지 않는다".into());
+        }
         i.button(MouseButton::Back, true).map_err(text)?;
         i.button(MouseButton::Back, false).map_err(text)?;
         i.wheel(0.0, 1.0).map_err(text)?;
         i.wheel(0.5, 0.01).map_err(text)?;
         settle();
         let seen = take_seen();
-        println!("  끌기 · 뒤로 · 휠: {seen:?}");
-        for want in ["끌기", "단추 3", "휠 0 -40", "휠 -20 0"] {
+        println!("  뒤로 · 휠: {seen:?}");
+        for want in ["단추 3", "휠 0 -40", "휠 -20 0"] {
             if !seen.iter().any(|l| l.starts_with(want)) {
                 return Err(format!("{want} 이 오지 않았다"));
             }
@@ -341,6 +393,10 @@ mod live {
     fn clear() {
         stage(|s, _| s.text.setString(&NSString::from_str("")));
         take_seen();
+    }
+
+    fn selected() -> String {
+        stage(|s, _| s.text.string().substringWithRange(s.text.selectedRange()).to_string())
     }
 
     fn written() -> String {
@@ -399,18 +455,57 @@ mod live {
         Ok(None)
     }
 
+    const KOREAN: &str = "com.apple.inputmethod.Korean.2SetKorean";
+
+    /// 이 맥의 전환 단축키(⌃Space)를 켜고 끈다. 설정을 바꾸므로 CI 에서만
+    fn set_shortcut(on: bool) -> bool {
+        if std::env::var_os("CI").is_none() {
+            return false;
+        }
+        let entry = |mods: u32| {
+            format!(
+                "<dict><key>enabled</key><{on}/><key>value</key><dict><key>parameters</key><array><integer>32</integer><integer>49</integer><integer>{mods}</integer></array><key>type</key><string>standard</string></dict></dict>"
+            )
+        };
+        let wrote = Command::new("defaults")
+            .args(["write", "com.apple.symbolichotkeys", "AppleSymbolicHotKeys", "-dict-add", "60", &entry(262_144), "61", &entry(786_432)])
+            .status();
+        // 떠 있는 세션이 새 설정을 읽게 한다
+        let told = Command::new("/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings").arg("-u").status();
+        std::thread::sleep(Duration::from_secs(1));
+        [wrote, told].into_iter().all(|s| s.is_ok_and(|s| s.success()))
+    }
+
     fn hangul() -> Outcome {
-        const KOREAN: &str = "com.apple.inputmethod.Korean.2SetKorean";
         println!("  켜 둔 입력 소스: {:?}, 지금: {:?}", source::enabled(false), source::current());
-        println!("  설정: {:?}", source::switching());
+        println!("  이 맥에 있는 한글: {:?}", source::enabled(true).into_iter().filter(|s| source::is_korean(s)).collect::<Vec<_>>());
         if !source::enabled(false).iter().any(|s| s == KOREAN) {
-            println!("  한글을 켬: {}", source::enable("com.apple.inputmethod.Korean") | source::enable(KOREAN));
+            println!("  한글을 켬: {} {}", source::enable("com.apple.inputmethod.Korean"), source::enable(KOREAN));
             std::thread::sleep(Duration::from_secs(1));
             println!("  켜 둔 입력 소스: {:?}", source::enabled(false));
         }
         if !source::enabled(false).iter().any(|s| s == KOREAN) {
             return Ok(Some("이 컴퓨터에서 한글 입력 소스를 켜지 못했다".into()));
         }
+        if std::env::var_os("CI").is_none() {
+            return write_hangul("mac-hangul.png");
+        }
+        // 전환 단축키로 바꾸는 길과, 단축키가 없어 직접 고르는 길을 둘 다 본다
+        let (mut bad, mut skipped) = (Vec::new(), None);
+        for (on, file) in [(true, "mac-hangul.png"), (false, "mac-hangul-select.png")] {
+            println!("  전환 단축키 {}: {}, {:?}", if on { "켬" } else { "끔" }, set_shortcut(on), source::switching());
+            match write_hangul(file) {
+                Ok(why) => skipped = skipped.or(why),
+                Err(e) => bad.push(format!("단축키 {on}: {e}")),
+            }
+        }
+        if bad.is_empty() { Ok(skipped) } else { Err(bad.join(", ")) }
+    }
+
+    fn write_hangul(file: &str) -> Outcome {
+        source::select("com.apple.keylayout.US");
+        source::select("com.apple.keylayout.ABC");
+        settle();
         let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
         clear();
         let hangul = |i: &mut MacInput| -> Result<Duration, String> {
@@ -430,7 +525,7 @@ mod live {
             && access::now().screen
             && let Ok(mut c) = Screens.open(m.id)
         {
-            let _ = shot(c.as_mut(), "mac-hangul.png");
+            let _ = shot(c.as_mut(), file);
         }
         let spent = hangul(&mut i)?;
         println!("  다시: {:?} ({}ms)", source::current(), spent.as_millis());
@@ -438,7 +533,7 @@ mod live {
         settle();
         let got = written();
         println!("  친 글: {got:?}");
-        if got == "ab안녕하세요cd" { Ok(None) } else { Err("한글이 다르다".into()) }
+        if got == "ab안녕하세요cd" { Ok(None) } else { Err(format!("한글이 다르다: {got}")) }
     }
 
     /// 보는 창이 시스템 단축키를 끄면 ⌃Space 가 이 맥의 입력 소스를 바꾸지 않고 창으로 온다
@@ -447,6 +542,18 @@ mod live {
             static GRAB: RefCell<Option<Grab>> = const { RefCell::new(None) };
         }
         let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
+        let press = |i: &mut MacInput| -> Result<(), String> {
+            i.key(0xe0, true).map_err(text)?;
+            tap(i, "Space")?;
+            i.key(0xe0, false).map_err(text)?;
+            settle();
+            Ok(())
+        };
+        // 잡지 않으면 macOS 가 먹고 입력 소스를 바꾼다
+        println!("  전환 단축키 켬: {}, {:?}", set_shortcut(true), source::switching());
+        let first = source::current();
+        press(&mut i)?;
+        println!("  잡기 전: 온 것 {:?}, 입력 소스 {first:?} → {:?}", take_seen(), source::current());
         let whole = stage(|_, _| {
             let g = Grab::new();
             let whole = g.as_ref().is_some_and(Grab::whole);
@@ -454,10 +561,7 @@ mod live {
             whole
         });
         let before = source::current();
-        i.key(0xe0, true).map_err(text)?;
-        tap(&mut i, "Space")?;
-        i.key(0xe0, false).map_err(text)?;
-        settle();
+        press(&mut i)?;
         let (seen, after) = (take_seen(), source::current());
         stage(|_, _| GRAB.set(None));
         println!("  잡음 {whole}, 온 것 {seen:?}, 입력 소스 {before:?} → {after:?}");

@@ -13,9 +13,9 @@ use objc2_core_media::{
     kCMVideoCodecType_H264, kCMVideoCodecType_HEVC,
 };
 use objc2_core_video::{
-    CVImageBuffer, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVImageBuffer, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
     CVPixelBufferUnlockBaseAddress, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_video_toolbox::{
     VTCompressionSession, VTDecodeFrameFlags, VTDecodeInfoFlags, VTDecompressionSession, VTEncodeInfoFlags, VTIsHardwareDecodeSupported, VTSessionSetProperty,
@@ -24,6 +24,7 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_YCbCrMatrix, kVTDecompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame,
     kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
+use thuminal_screen_core::convert::bgra_to_i420;
 use thuminal_screen_core::{Codec, Codecs, Decoded, EncoderConfig, Packet, Picture, Result, ScreenError, Surface, VideoDecoder, VideoEncoder};
 use tracing::{info, warn};
 
@@ -285,28 +286,34 @@ impl Drop for Encoder {
     }
 }
 
-/// CPU 에 있는 그림(BGRA)을 인코더가 받는 버퍼로 옮긴다
+/// CPU 에 있는 그림(BGRA)을 인코더가 받는 버퍼(NV12)로 옮긴다. BGRA 를 그대로 주면 VideoToolbox 가 넓은 범위(0~255)로 인코딩하는데,
+/// 그 표시를 읽지 않는 디코더(OpenH264 등)에서는 색이 진해진다. 그래서 여기서 좁은 범위로 바꿔 넣는다
 fn upload(picture: &Picture<'_>) -> Result<CFRetained<CVPixelBuffer>> {
     let mut own = Vec::new();
-    let p = picture.pixels(&mut own)?;
+    let mut yuv = Decoded::default();
+    bgra_to_i420(&picture.pixels(&mut own)?, &mut yuv);
+    let (w, h) = (yuv.width as usize, yuv.height as usize);
     let mut out = std::ptr::null_mut();
     let empty = dict(&[]);
     // SAFETY: 살아 있는 상수 글과 사전, 결과를 받을 자리를 넘긴다
     let status = unsafe {
         let options = dict(&[(kCVPixelBufferIOSurfacePropertiesKey, &empty)]);
-        CVPixelBufferCreate(None, p.width as usize, p.height as usize, kCVPixelFormatType_32BGRA, Some(options.as_opaque()), NonNull::from(&mut out))
+        CVPixelBufferCreate(None, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, Some(options.as_opaque()), NonNull::from(&mut out))
     };
     // SAFETY: 성공하면 참조를 하나 넘겨받는다
     let buffer = NonNull::new(out).filter(|_| status == 0).map(|b| unsafe { CFRetained::from_raw(b) }).ok_or_else(|| failed("그림을 담을 자리를 만들지 못했다", status))?;
-    // SAFETY: 우리만 가진 버퍼를 잠그고 줄마다 그 줄 길이 안에서만 쓴 뒤 같은 옵션으로 푼다
+    let colors: Vec<u8> = yuv.u.iter().zip(&yuv.v).flat_map(|(u, v)| [*u, *v]).collect();
+    // SAFETY: 우리만 가진 버퍼를 잠그고 판마다 그 줄 길이 안에서만 쓴 뒤 같은 옵션으로 푼다. 색 판의 한 줄도 w 바이트다
     unsafe {
         let status = CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::empty());
         if status != 0 {
             return Err(failed("그림을 담지 못했다", status));
         }
-        let (base, stride) = (CVPixelBufferGetBaseAddress(&buffer).cast::<u8>(), CVPixelBufferGetBytesPerRow(&buffer));
-        for (y, row) in p.data.chunks(p.stride).take(p.height as usize).enumerate() {
-            std::ptr::copy_nonoverlapping(row.as_ptr(), base.add(y * stride), p.width as usize * 4);
+        for (i, plane) in [&yuv.y, &colors].into_iter().enumerate() {
+            let (base, stride) = (CVPixelBufferGetBaseAddressOfPlane(&buffer, i).cast::<u8>(), CVPixelBufferGetBytesPerRowOfPlane(&buffer, i));
+            for (y, row) in plane.chunks_exact(w).enumerate() {
+                std::ptr::copy_nonoverlapping(row.as_ptr(), base.add(y * stride), w);
+            }
         }
         CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::empty());
     }

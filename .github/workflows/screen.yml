@@ -38,6 +38,16 @@ jobs:
           echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
       - run: mkdir -p target/screen-probe
       - run: cargo clippy -p "$OS_CRATE" --all-targets
+      # 사용자의 맥처럼 한글 입력기를 켜 둔다. 시험이 끝나면 사라지는 컴퓨터다
+      - name: 한글 입력기
+        if: runner.os == 'macOS'
+        run: |
+          defaults write com.apple.HIToolbox AppleEnabledInputSources -array-add \
+            '<dict><key>Bundle ID</key><string>com.apple.inputmethod.Korean</string><key>InputSourceKind</key><string>Keyboard Input Method</string></dict>' \
+            '<dict><key>Bundle ID</key><string>com.apple.inputmethod.Korean</string><key>Input Mode</key><string>com.apple.inputmethod.Korean.2SetKorean</string><key>InputSourceKind</key><string>Input Mode</string></dict>'
+          killall TextInputMenuAgent || true
+          defaults read com.apple.HIToolbox
+          sw_vers
       - run: cargo test -p "$OS_CRATE" -p thuminal-screen-core -p thuminal-codec-openh264 --no-fail-fast -- --nocapture
         env:
           RUST_BACKTRACE: 1
@@ -46,12 +56,15 @@ jobs:
       - run: cargo clippy -p thuminal-screen --bins
         if: ${{ !cancelled() }}
       - run: cargo build -p thuminal-screen
+        id: build
+        if: ${{ !cancelled() }}
       # 이 컴퓨터에서 잡기 · 코덱이 얼마나 되는지. 화면이 없는 컴퓨터여도 나머지는 잰다
       - name: 재기
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: target/debug/thuminal-screen probe --save target/screen-probe | tee target/screen-probe/probe.txt
       # macOS 도우미 앱: 서명이 맞고, ScreenCaptureKit 이 약하게 이어지고, LaunchServices 로 떠서 권한을 답한다
       - name: 도우미 앱
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success' }}
         run: |
           scripts/bundle-screen-app.sh target/debug/thuminal-screen target/screen-app debug
           app="$PWD/target/screen-app/thuminal-screen.app"

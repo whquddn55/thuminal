@@ -122,7 +122,13 @@ pub fn enabled(all: bool) -> Vec<String> {
 fn list(all: bool) -> Vec<CFRetained<CFType>> {
     // SAFETY: 주 스레드에서 부르고, 살아 있는 상수 글로 만든 사전을 넘긴다. 배열에는 입력 소스만 들어 있다
     unsafe {
-        let want = dict(&[(kTISPropertyInputSourceCategory, kTISCategoryKeyboardInputSource), (kTISPropertyInputSourceIsSelectCapable, CFBoolean::new(true))]);
+        let mut want: Vec<(&CFString, &CFType)> = Vec::new();
+        want.push((kTISPropertyInputSourceCategory, kTISCategoryKeyboardInputSource));
+        if !all {
+            // 두벌식 · 세벌식을 묶은 입력기 자체는 고를 수 없다
+            want.push((kTISPropertyInputSourceIsSelectCapable, CFBoolean::new(true)));
+        }
+        let want = dict(&want);
         let found = TISCreateInputSourceList(Some(want.as_opaque()), all as u8).map(|l| CFRetained::cast_unchecked::<CFArray<CFType>>(CFRetained::from_raw(l)));
         found.map(|l| l.iter().collect()).unwrap_or_default()
     }
