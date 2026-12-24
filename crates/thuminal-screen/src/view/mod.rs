@@ -15,19 +15,23 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowAttributes, WindowId};
 
 mod bar;
+mod files;
 mod font;
 mod gpu;
 mod grab;
 mod keys;
 mod link;
+mod pointer;
 mod prefs;
 mod sound;
 
 use bar::{Action, Scene, Status};
+use files::Files;
 use gpu::{Area, Canvas, Gpu, Overlay};
 use grab::Grabber;
 pub use link::Target;
@@ -58,6 +62,9 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
         return Err("화면이 있는 곳에서 실행해 주세요. 이 셸에는 연결된 화면이 없어요 (DISPLAY가 비어 있어요)".into());
     }
     let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| text(&e))?;
+    // 창 라이브러리는 장치 이벤트를 주려고 raw input 을 등록하는데, 그러면 Windows 가 이 프로세스의 키보드 훅(`grab`)을 부르지 않는다
+    #[cfg(windows)]
+    event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
     let speaker = Arc::new(Speaker::new(adapters::speakers()));
     let link = Link::start(target.clone(), event_loop.create_proxy(), speaker.clone()).map_err(|e| text(&e))?;
     let store = Store::new(paths.home.join("screen-view.json"));
@@ -91,6 +98,9 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
         path: Path::Unknown,
         host_os: String::new(),
         toast: None,
+        files: Files::default(),
+        leaving: None,
+        no_monitors: None,
         down: HashSet::new(),
         held: HashSet::new(),
         quiet: false,
@@ -131,6 +141,11 @@ struct App {
     host_os: String,
     /// 잠깐 보이는 알림과 걷을 때
     toast: Option<(String, Instant)>,
+    files: Files,
+    /// 파일을 보내는 중에 닫으려 했다. 이때까지 한 번 더 누르면 닫는다
+    leaving: Option<Instant>,
+    /// 볼 모니터가 없는 까닭과, 기다리면 오는지
+    no_monitors: Option<(String, bool)>,
     /// 상대에게 눌렀다고 보낸 키와, 이 컴퓨터에서 눌린 키 (맞바꾸기 전 번호 → 보낸 번호)
     down: HashSet<u16>,
     held: HashSet<u16>,
@@ -157,6 +172,8 @@ struct Pane {
     grabbed: bool,
     /// 막대가 차지한 자리 (논리 픽셀)
     bar: Option<egui::Rect>,
+    /// 파일을 보내는 상황이 차지한 자리
+    cards: Option<egui::Rect>,
     /// 전체 화면에서 막대를 언제까지 내려 두나, 언제 내리나
     bar_until: Option<Instant>,
     bar_from: Option<Instant>,
@@ -254,6 +271,7 @@ impl Pane {
             focused: false,
             grabbed: false,
             bar: None,
+            cards: None,
             bar_until: None,
             bar_from: None,
             repaint_at: None,
@@ -312,9 +330,13 @@ impl Pane {
     /// 포인터가 막대나 열린 메뉴 위에 있다
     fn over_ui(&self) -> bool {
         let Some(p) = self.pointer else { return false };
+        // 보는 모니터가 없으면 가운데 안내의 단추만 있다
+        if self.monitor.is_none() {
+            return true;
+        }
         let scale = self.window.scale_factor() as f32;
         let p = egui::pos2(p.x as f32 / scale, p.y as f32 / scale);
-        self.bar.is_some_and(|b| b.contains(p)) || egui::Popup::is_any_open(&self.egui)
+        [self.bar, self.cards].into_iter().flatten().any(|r| r.contains(p)) || egui::Popup::is_any_open(&self.egui)
     }
 
     /// 포인터가 가리키는 상대 화면의 자리 (0~1)
@@ -428,8 +450,10 @@ impl App {
         }
         let wanted: HashSet<u32> = self.panes.iter().filter_map(|p| p.monitor).collect();
         if let Some(v) = &self.viewer {
+            // 창을 옮길 때마다 다시 열지 않게, 이 컴퓨터에서 가장 빠른 모니터에 맞춘다
+            let rate = self.panes.first().and_then(|p| p.window.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max());
             for m in wanted.difference(&self.asked) {
-                v.open(*m);
+                v.open(*m, rate.map_or(0, |r| r.div_ceil(1000)));
             }
             for m in self.asked.difference(&wanted) {
                 v.close(*m);
@@ -474,6 +498,14 @@ impl App {
     fn key(&mut self, events: &ActiveEventLoop, i: usize, event: &KeyEvent) {
         let Some(hid) = keys::hid(event.physical_key, &event.logical_key) else { return };
         let pressed = event.state == ElementState::Pressed;
+        // Windows 의 한국어 자판은 한/영 · 한자 키를 떼는 소식을 주지 않아, 다시 누르면 되풀이로 온다. 누를 때마다 눌렀다 뗀 것으로 한다
+        if cfg!(windows) && matches!(event.physical_key, PhysicalKey::Code(KeyCode::Lang1 | KeyCode::Lang2)) {
+            if let (true, Some(v)) = (pressed, &self.viewer) {
+                v.key(hid, true);
+                v.key(hid, false);
+            }
+            return;
+        }
         // 되풀이는 상대 컴퓨터가 한다
         if event.repeat {
             return;
@@ -573,7 +605,8 @@ impl App {
                 self.set_status(Status::Connecting);
                 self.link.retry();
             }
-            Action::Quit => events.exit(),
+            Action::Quit if self.may_leave() => events.exit(),
+            Action::Quit => {}
         }
         self.redraw_all();
     }
@@ -587,6 +620,16 @@ impl App {
             self.speaker.stop();
         }
         v.audio(on);
+    }
+
+    /// 창을 닫아도 되나. 파일을 보내는 중이면 한 번은 알리고 그대로 둔다
+    fn may_leave(&mut self) -> bool {
+        if !self.files.busy() || self.leaving.is_some_and(|until| until > Instant::now()) {
+            return true;
+        }
+        self.leaving = Some(Instant::now() + TOAST);
+        self.say("파일을 보내고 있어요. 한 번 더 누르면 멈추고 닫아요");
+        false
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -609,7 +652,9 @@ impl App {
         }
         for (i, m) in self.monitors.iter().enumerate() {
             let fitted = self.fitted.get(&m.id).map_or(String::new(), |(w, h)| format!(" · {w}×{h}에 맞춤"));
-            out.push(format!("모니터 {}: {}×{} {:.0}Hz 배율 {}{fitted}", i + 1, m.width, m.height, m.refresh, m.scale));
+            // 가상 화면은 주사율이 없다
+            let hz = if m.refresh > 0.0 { format!(" {:.0}Hz", m.refresh) } else { String::new() };
+            out.push(format!("모니터 {}: {}×{}{hz} 배율 {}{fitted}", i + 1, m.width, m.height, m.scale));
             for p in self.panes.iter().filter(|p| p.monitor == Some(m.id)) {
                 let late = p.latency.now().map_or(String::new(), |ms| format!(" · 지연 {ms}ms"));
                 out.push(format!("  받는 화면: {}{late}", p.stats()));
@@ -668,6 +713,7 @@ impl App {
                 self.can = can;
                 self.status = Status::Live;
                 self.monitors = monitors;
+                self.no_monitors = None;
                 self.arrange();
                 if self.prefs.sound {
                     self.listen(true);
@@ -684,8 +730,25 @@ impl App {
                 }
             }
             Event::Monitors(monitors) => {
+                let first = self.monitors.is_empty();
                 self.monitors = monitors;
+                self.no_monitors = None;
+                if self.monitors.is_empty() {
+                    // 까닭은 바로 뒤에 온다. 모니터가 돌아오면 처음처럼 다시 연다
+                    self.panes.truncate(1);
+                    for p in &mut self.panes {
+                        p.monitor = None;
+                        p.message = None;
+                        p.canvas.clear();
+                    }
+                    self.asked.clear();
+                }
                 self.arrange();
+                if let (true, Some(p)) = (first, self.panes.first())
+                    && !p.fullscreen()
+                {
+                    let _ = p.window.request_inner_size(self.good_size(events, p.monitor));
+                }
             }
             Event::Opened { monitor, codec, width, height } => {
                 for p in self.panes.iter_mut().filter(|p| p.monitor == Some(monitor)) {
@@ -708,6 +771,11 @@ impl App {
                     p.window.request_redraw();
                 }
             }
+            Event::NoMonitors { message, waiting } => {
+                tracing::info!(event = "screen_no_monitors", waiting, message);
+                self.no_monitors = Some((message, waiting));
+                self.redraw_all();
+            }
             Event::Notice(message) => {
                 tracing::warn!(event = "screen_notice", message);
                 self.say(message);
@@ -715,6 +783,10 @@ impl App {
             Event::FitFailed { monitor, message } => {
                 self.fitted.remove(&monitor);
                 self.say(message);
+            }
+            Event::Files { id, progress } => {
+                self.files.progress(id, progress);
+                self.redraw_all();
             }
             Event::Sound(_) | Event::Frame(_) | Event::Disconnected(_) => {}
         }
@@ -751,20 +823,31 @@ impl App {
             path: &self.path,
             stats: &stats,
             toast: self.toast.as_ref().map(|(t, _)| t.as_str()),
+            no_monitors: self.no_monitors.as_ref().map(|(why, waiting)| (why.as_str(), *waiting)),
             latency: p.latency.now().map(|ms| (ms, true)).or_else(|| self.viewer.as_ref().map(|v| ((v.rtt().as_millis() as u32).max(1), false))),
             quiet: self.quiet,
             message: p.message.as_deref(),
             has_picture: p.canvas.picture_size().is_some(),
         };
         let mut drawn = bar::Drawn { bar: None, actions: Vec::new() };
+        let can_send = match self.status {
+            Status::Live if self.can.files => Ok(()),
+            Status::Live => Err("그 컴퓨터의 thuminal을 업데이트하면 파일을 보낼 수 있어요"),
+            _ => Err("연결된 뒤에 보낼 수 있어요"),
+        };
+        let top = if p.fullscreen() { 0.0 } else { bar::HEIGHT };
+        let (mut cards, mut dismissed) = (None, None);
         let input = p.input.take_egui_input(&p.window);
         let out = p.egui.run_ui(input, |ui| {
             let d = bar::draw(ui, &scene);
             drawn.bar = d.bar;
             // 크기를 다시 재느라 한 번에 두 번 그리기도 한다
             drawn.actions.extend(d.actions);
+            let (rect, id) = self.files.draw(ui, p.window.id(), &self.name, can_send, top);
+            (cards, dismissed) = (rect, dismissed.or(id));
         });
         p.bar = drawn.bar;
+        p.cards = cards;
         let shapes = p.egui.tessellate(out.shapes, out.pixels_per_point);
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         let area = p.area();
@@ -772,6 +855,10 @@ impl App {
         p.window.pre_present_notify();
         let done = p.canvas.draw(gpu, area, wgpu::Color { r: 0.05, g: 0.055, b: 0.06, a: 1.0 }, over);
         p.repaint_at = if done { Instant::now().checked_add(delay) } else { Some(Instant::now()) };
+        if let Some(id) = dismissed {
+            self.files.dismiss(id);
+            self.redraw_all();
+        }
         drawn.actions
     }
 }
@@ -846,6 +933,13 @@ impl ApplicationHandler<Wake> for App {
             }
         }
         match event {
+            WindowEvent::HoveredFile(path) => self.files.enter(&self.panes[i].window, path),
+            WindowEvent::HoveredFileCancelled => {
+                self.files.leave();
+                self.panes[i].window.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) => self.files.dropped(&self.panes[i].window, path),
+            WindowEvent::CloseRequested if self.panes.len() == 1 && !self.may_leave() => {}
             WindowEvent::CloseRequested => {
                 self.release_all();
                 self.panes.remove(i);
@@ -918,10 +1012,15 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let over = self.panes[i].over_ui();
                 for a in self.draw(i) {
                     self.act(events, i, a);
                 }
                 if let Some(p) = self.panes.get(i) {
+                    // 메뉴가 닫혀 포인터 밑이 상대 화면이 됐다. 마우스를 움직이지 않아도 그 자리의 포인터 모양이 보이게 한다
+                    if let (true, Some(v), Some(m), Some((x, y))) = (over, &self.viewer, p.monitor, p.target()) {
+                        v.move_to(m, x, y);
+                    }
                     p.show_cursor(&self.pointer);
                 }
             }
@@ -941,8 +1040,25 @@ impl ApplicationHandler<Wake> for App {
             self.toast = None;
             self.redraw_all();
         }
+        if let Some((paths, place)) = self.files.take() {
+            match &self.viewer {
+                Some(v) if self.status == Status::Live && self.can.files => self.files.send(v, paths, place),
+                _ => {}
+            }
+            self.redraw_all();
+        }
+        let hover = self.files.hovering().and_then(|id| self.panes.iter().find(|p| p.window.id() == id)).map(|p| {
+            if self.files.follow(&p.window) {
+                p.window.request_redraw();
+            }
+            now + files::FOLLOW
+        });
+        let (swept, sweep) = self.files.sweep();
+        if swept {
+            self.redraw_all();
+        }
         let toast = self.toast.as_ref().map(|(_, until)| *until);
-        let mut next: Option<Instant> = [self.viewer.as_ref().map(|_| now + QUIET / 4), toast].into_iter().flatten().min();
+        let mut next: Option<Instant> = [self.viewer.as_ref().map(|_| now + QUIET / 4), toast, hover, sweep].into_iter().flatten().min();
         for p in &mut self.panes {
             // 화면이 멈추면 그릴 일이 없어 막대의 숫자도 옛것으로 남는다
             let still = p.latency.now().is_none();
@@ -976,9 +1092,12 @@ impl ApplicationHandler<Wake> for App {
             self.grabber.release(&p.window);
         }
         self.speaker.stop();
-        // 연결을 닫는 소식이 나갈 틈을 준다. 없으면 상대는 시간이 다 돼서야 끊긴 줄 안다
+        for p in &self.panes {
+            p.window.set_visible(false);
+        }
+        self.files = Files::default();
         if self.viewer.take().is_some() {
-            std::thread::sleep(Duration::from_millis(80));
+            self.link.finish();
         }
     }
 }

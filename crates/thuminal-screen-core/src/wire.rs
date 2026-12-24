@@ -29,7 +29,12 @@ pub enum ToHost {
         codecs: Vec<Codec>,
     },
     /// 이 모니터를 보내 달라
-    Open { monitor: u32 },
+    Open {
+        monitor: u32,
+        /// 보는 쪽 모니터가 1초에 그릴 수 있는 장수. 0 이면 모른다
+        #[serde(default)]
+        max_fps: u32,
+    },
     Close { monitor: u32 },
     /// 프레임을 놓쳐 앞 프레임 없이 풀리는 것이 필요하다
     KeyFrame { monitor: u32 },
@@ -73,6 +78,12 @@ pub enum ToViewer {
     Opened { monitor: u32, codec: Codec, width: u32, height: u32 },
     /// 이 모니터를 더 보내지 못한다
     Closed { monitor: u32, message: String },
+    /// 보일 모니터가 하나도 없는 까닭. `waiting` 이면 그 컴퓨터에서 허용하는 대로 모니터가 온다
+    NoMonitors {
+        message: String,
+        #[serde(default)]
+        waiting: bool,
+    },
     /// 화면은 나오지만 알려야 할 것 (입력을 넣지 못한다 등)
     Notice { message: String },
     /// 해상도를 맞추지 못했다. 화면은 그대로 온다
@@ -91,6 +102,8 @@ pub struct Can {
     pub fit: bool,
     pub audio: bool,
     pub secure_attention: bool,
+    /// 끌어 놓은 파일을 받는다
+    pub files: bool,
 }
 
 pub async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, message: &T) -> std::io::Result<()> {

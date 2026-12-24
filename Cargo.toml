@@ -26,6 +26,7 @@ thuminal-vcs-git = { path = "crates/thuminal-vcs-git" }
 thuminal-ipc = { path = "crates/thuminal-ipc" }
 thuminal-screen-core = { path = "crates/thuminal-screen-core" }
 thuminal-screen-x11 = { path = "crates/thuminal-screen-x11" }
+thuminal-screen-wayland = { path = "crates/thuminal-screen-wayland" }
 thuminal-screen-windows = { path = "crates/thuminal-screen-windows" }
 thuminal-screen-macos = { path = "crates/thuminal-screen-macos" }
 thuminal-clipboard = { path = "crates/thuminal-clipboard" }
@@ -36,6 +37,7 @@ thuminal-audio-cpal = { path = "crates/thuminal-audio-cpal" }
 thuminal-audio-opus = { path = "crates/thuminal-audio-opus" }
 thuminal-audio-pulse = { path = "crates/thuminal-audio-pulse" }
 thuminal-codec-openh264 = { path = "crates/thuminal-codec-openh264" }
+thuminal-codec-vaapi = { path = "crates/thuminal-codec-vaapi" }
 # snapshot API 는 crates.io 0.2.2 에 없어 커밋을 고정해 쓴다 (2026-10-19)
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "0ef80413de1326685743378efbfa06d849e041a7" }
 serde = { version = "1", features = ["derive"] }
@@ -62,6 +64,11 @@ debug = false
 
 # 원격 제어의 코덱과 색 변환은 최적화하지 않으면 개발 빌드에서 한 장에 0.1초가 넘게 걸려 써 볼 수 없다
 [profile.dev.package.openh264-sys2]
+opt-level = 3
+[profile.dev.package.thuminal-codec-vaapi]
+opt-level = 3
+# 읽을 때마다 1MB 를 0 으로 채워, 최적화하지 않으면 코어 하나를 통째로 쓴다
+[profile.dev.package.pulseaudio]
 opt-level = 3
 [profile.dev.package.thuminal-screen-core]
 opt-level = 3

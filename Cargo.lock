@@ -6791,6 +6791,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "thuminal-codec-vaapi"
+version = "0.3.4"
+dependencies = [
+ "libc",
+ "libloading 0.8.9",
+ "thuminal-codec-openh264",
+ "thuminal-screen-core",
+ "tracing",
+]
+
+[[package]]
 name = "thuminal-daemon"
 version = "0.3.4"
 dependencies = [
@@ -6931,6 +6942,7 @@ name = "thuminal-screen"
 version = "0.3.4"
 dependencies = [
  "clap",
+ "dirs",
  "egui",
  "egui-wgpu",
  "egui-winit",
@@ -6949,12 +6961,14 @@ dependencies = [
  "thuminal-clipboard-windows",
  "thuminal-clipboard-x11",
  "thuminal-codec-openh264",
+ "thuminal-codec-vaapi",
  "thuminal-daemon",
  "thuminal-engine-ghostty",
  "thuminal-protocol",
  "thuminal-pty-portable",
  "thuminal-screen-core",
  "thuminal-screen-macos",
+ "thuminal-screen-wayland",
  "thuminal-screen-windows",
  "thuminal-screen-x11",
  "thuminal-tailnet",
@@ -6973,15 +6987,18 @@ name = "thuminal-screen-core"
 version = "0.3.4"
 dependencies = [
  "bytes",
+ "libc",
  "quinn",
  "rcgen",
  "ring",
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -6992,10 +7009,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "thuminal-screen-wayland"
+version = "0.3.4"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "libloading 0.8.9",
+ "thuminal-screen-core",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "thuminal-screen-windows"
 version = "0.3.4"
 dependencies = [
+ "png",
+ "thuminal-codec-openh264",
  "thuminal-screen-core",
+ "tokio",
+ "tracing",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -7539,6 +7576,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-properties"

@@ -2,15 +2,18 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use quinn::{ConnectionError, VarInt};
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::wire::{Can, HEADER, Header, MAX_STREAM, Move, ToHost, ToViewer, VERSION, read_message, write_message};
+use crate::files::{self, Place, Progress, Sending};
 use crate::{Codec, Codecs, Cursor, Decoded, Monitor, MouseButton, Result, ScreenError, VideoDecoder, host, net, sound};
 
 /// 앞 프레임이 이만큼 오지 않으면 새 키 프레임을 청한다
@@ -25,10 +28,14 @@ pub enum Event {
     Cursor(Cursor),
     /// 이 모니터가 멈췄다
     Closed { monitor: u32, message: String },
+    /// 볼 모니터가 없는 까닭. `waiting` 이면 기다리면 온다
+    NoMonitors { message: String, waiting: bool },
     Notice(String),
     /// 해상도를 맞추지 못했다
     FitFailed { monitor: u32, message: String },
     Sound(sound::Packet),
+    /// [`Viewer::send_files`] 가 어디까지 됐나
+    Files { id: u64, progress: Progress },
     /// 연결이 끝났다. `None` 이면 이쪽이 닫은 것이다
     Disconnected(Option<Ended>),
 }
@@ -59,7 +66,9 @@ pub struct Viewer {
     clock: Arc<Clock>,
     say: mpsc::UnboundedSender<ToHost>,
     seq: AtomicU64,
-    _endpoint: quinn::Endpoint,
+    on: OnEvent,
+    runtime: Handle,
+    endpoint: quinn::Endpoint,
 }
 
 impl Drop for Viewer {
@@ -107,6 +116,7 @@ impl Viewer {
                         ToViewer::Monitors { monitors } => Event::Monitors(monitors),
                         ToViewer::Opened { monitor, codec, width, height } => Event::Opened { monitor, codec, width, height },
                         ToViewer::Closed { monitor, message } => Event::Closed { monitor, message },
+                        ToViewer::NoMonitors { message, waiting } => Event::NoMonitors { message, waiting },
                         ToViewer::Notice { message } => Event::Notice(message),
                         ToViewer::FitFailed { monitor, message } => Event::FitFailed { monitor, message },
                         ToViewer::Pong { t, now_us } => {
@@ -132,7 +142,7 @@ impl Viewer {
             }
         });
         tokio::spawn({
-            let conn = conn.clone();
+            let (conn, on) = (conn.clone(), on.clone());
             async move {
                 let why = loop {
                     let mut s = match conn.accept_uni().await {
@@ -153,15 +163,16 @@ impl Viewer {
                 on(Event::Disconnected(ended(why)));
             }
         });
-        Ok(Self { conn, say, clock, seq: AtomicU64::new(1), _endpoint: endpoint })
+        Ok(Self { conn, say, clock, seq: AtomicU64::new(1), on, runtime: Handle::current(), endpoint })
     }
 
     fn send(&self, m: ToHost) {
         let _ = self.say.send(m);
     }
 
-    pub fn open(&self, monitor: u32) {
-        self.send(ToHost::Open { monitor });
+    /// `max_fps` 는 이쪽 모니터의 주사율. 모르면 0
+    pub fn open(&self, monitor: u32, max_fps: u32) {
+        self.send(ToHost::Open { monitor, max_fps });
     }
 
     pub fn close(&self, monitor: u32) {
@@ -211,8 +222,22 @@ impl Viewer {
         self.send(ToHost::SecureAttention);
     }
 
+    /// 파일과 폴더를 상대 컴퓨터의 폴더에 넣는다. 소식은 [`Event::Files`] 로 오고, 돌려준 것을 버리면 멈춘다.
+    /// 상대가 받을 수 있을 때만 ([`Can::files`]) 부른다
+    pub fn send_files(&self, id: u64, paths: Vec<PathBuf>, place: Place) -> Sending {
+        let on = self.on.clone();
+        files::send(&self.runtime, self.conn.clone(), paths, place, move |progress| on(Event::Files { id, progress }))
+    }
+
     pub fn rtt(&self) -> Duration {
         self.conn.rtt()
+    }
+
+    /// 연결을 닫은 뒤 상대가 그것을 알 때까지. 파일을 보내느라 길이 차 있으면 닫는다는 소식이 사라지기도 해서, 상대가 더 보내오면 다시 알린다.
+    /// 끝나기 전에 런타임을 버리면 상대는 시간이 다 돼서야 안다
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let endpoint = self.endpoint.clone();
+        async move { endpoint.wait_idle().await }
     }
 
     /// 지금까지 받은 바이트와, 보낸 것 가운데 잃어버린 조각 수

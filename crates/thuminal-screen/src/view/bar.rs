@@ -10,16 +10,16 @@ use super::prefs::{Prefs, Quality};
 /// 창 모드에서 막대 높이 (논리 픽셀)
 pub const HEIGHT: f32 = 38.0;
 
-const BACK: Color32 = Color32::from_rgb(0x1b, 0x1d, 0x21);
+pub(super) const BACK: Color32 = Color32::from_rgb(0x1b, 0x1d, 0x21);
 const RAISED: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x33);
-const LINE: Color32 = Color32::from_rgb(0x33, 0x36, 0x3d);
-const EDGE: Color32 = Color32::from_rgb(0x55, 0x5a, 0x64);
-const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
-const DIM: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xaa);
-const BLUE: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
-const GREEN: Color32 = Color32::from_rgb(0x34, 0xc7, 0x7b);
+pub(super) const LINE: Color32 = Color32::from_rgb(0x33, 0x36, 0x3d);
+pub(super) const EDGE: Color32 = Color32::from_rgb(0x55, 0x5a, 0x64);
+pub(super) const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
+pub(super) const DIM: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xaa);
+pub(super) const BLUE: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
+pub(super) const GREEN: Color32 = Color32::from_rgb(0x34, 0xc7, 0x7b);
 const AMBER: Color32 = Color32::from_rgb(0xe5, 0xa5, 0x3b);
-const RED: Color32 = Color32::from_rgb(0xf0, 0x6a, 0x6a);
+pub(super) const RED: Color32 = Color32::from_rgb(0xf0, 0x6a, 0x6a);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -74,6 +74,8 @@ pub struct Scene<'a> {
     pub latency: Option<(u32, bool)>,
     /// 상대가 한동안 답이 없다. 곧 돌아올 수도 있어 화면은 그대로 둔다
     pub quiet: bool,
+    /// 연결됐지만 볼 모니터가 없는 까닭과, 기다리면 오는지 (그 컴퓨터의 허용을 기다린다)
+    pub no_monitors: Option<(&'a str, bool)>,
     /// 이 모니터만 안 나오는 까닭
     pub message: Option<&'a str>,
     pub has_picture: bool,
@@ -284,8 +286,8 @@ fn settings(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
             actions.push(Action::Fit(on));
         }
     }
-    // 맥 · Windows 는 아직 시스템 단축키를 잡지 못한다
-    let grabs = cfg!(target_os = "linux");
+    // 맥은 아직 시스템 단축키를 잡지 못한다
+    let grabs = cfg!(not(target_os = "macos"));
     if grabs || s.mixed || s.can.secure_attention {
         ui.separator();
         ui.label(RichText::new("키보드").color(DIM));
@@ -385,6 +387,10 @@ fn center(ui: &mut Ui, screen: Rect, s: &Scene<'_>, actions: &mut Vec<Action>) {
         (Status::Retrying(why), _) if s.monitors.is_empty() => (format!("{}에 연결하는 중이에요", s.name), Some(why.as_str()), true),
         (Status::Retrying(why), _) => ("다시 연결하는 중이에요".to_string(), Some(why.as_str()), true),
         (Status::Stopped(why), _) => (why.clone(), None, false),
+        (Status::Live, _) if s.monitors.is_empty() => match s.no_monitors {
+            Some((why, false)) => ("그 컴퓨터의 화면을 볼 수 없어요".to_string(), Some(why), false),
+            why => ("그 컴퓨터의 화면을 기다리고 있어요".to_string(), why.map(|(why, _)| why), true),
+        },
         (Status::Live, Some(why)) => ("이 모니터를 볼 수 없어요".to_string(), Some(why), false),
         (Status::Live, None) if !s.has_picture => ("화면을 받는 중이에요".to_string(), None, true),
         (Status::Live, None) => return,
@@ -406,7 +412,7 @@ fn center(ui: &mut Ui, screen: Rect, s: &Scene<'_>, actions: &mut Vec<Action>) {
                 if let Some(detail) = detail {
                     ui.label(RichText::new(detail).color(DIM));
                 }
-                if !matches!(s.status, Status::Stopped(_)) {
+                if !matches!(s.status, Status::Stopped(_)) && !(matches!(s.status, Status::Live) && s.monitors.is_empty()) {
                     return;
                 }
                 ui.add_space(4.0);

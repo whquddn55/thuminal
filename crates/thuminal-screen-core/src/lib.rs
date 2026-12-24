@@ -3,14 +3,17 @@
 //! 화면을 내는 쪽([`host`])과 보는 쪽([`viewer`])은 OS 를 모른다. 화면 잡기 · 입력 · 코덱은 여기 trait 으로만 부르고,
 //! 어댑터는 실행 파일(`thuminal-screen`)이 고른다.
 //!
-//! 연결은 QUIC 하나다 ([`net`]). 그 안에서 길을 셋으로 나눈다 ([`wire`]):
+//! 연결은 QUIC 하나다 ([`net`]). 그 안에서 길을 넷으로 나눈다 ([`wire`]):
 //! - 제어 스트림(양방향 하나): 모니터 목록, 열기 · 닫기, 키와 단추. 순서가 지켜진다.
 //! - 화면 스트림(프레임마다 단방향 하나): 한 프레임이 늦어도 다음 프레임을 막지 않는다.
+//! - 파일 스트림(놓을 때마다 양방향 하나): 끌어 놓은 파일. 키보다 뒤로 미룬다 ([`files`]).
 //! - 데이터그램: 마우스 이동과 소리([`sound`]). 잃어버려도 다음 것이 덮는다.
 
 pub mod convert;
+pub mod files;
 pub mod host;
 pub mod keys;
+pub mod nap;
 pub mod net;
 pub mod rate;
 pub mod sound;
@@ -21,11 +24,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScreenError {
     /// 이 컴퓨터에서 쓸 수 없다 (화면이 없다, 권한이 없다). 글은 보는 쪽 화면에 그대로 뜬다
     #[error("{0}")]
     Unavailable(String),
+    /// 지금은 안 되지만 그 컴퓨터에서 허용하면 저절로 된다. 글은 [`Self::Unavailable`] 처럼 쓴다
+    #[error("{0}")]
+    Waiting(String),
     #[error("{0}")]
     Other(String),
 }
@@ -157,6 +163,10 @@ pub trait Capture {
     fn last(&mut self) -> Option<Picture<'_>>;
     /// 포인터 모양이 바뀌었으면 준다
     fn cursor(&mut self) -> Option<Cursor>;
+    /// 어떤 길로 잡고 있나 (진단용)
+    fn name(&self) -> String {
+        "기본".into()
+    }
 }
 
 /// 입력을 넣는 어댑터. 한 스레드에서만 쓴다
@@ -224,6 +234,14 @@ pub trait VideoEncoder {
     /// 한 장을 인코딩한다. `key` 면 앞 프레임 없이 풀리는 프레임으로 만든다. 인코더가 건너뛰면 `None`
     fn encode(&mut self, picture: &Picture<'_>, key: bool) -> Result<Option<Packet>>;
     fn set_bitrate(&mut self, bitrate: u32) -> Result<()>;
+    /// 어떤 인코더인가 (진단용)
+    fn name(&self) -> String {
+        "소프트웨어".into()
+    }
+    /// 그래픽 카드로 만들어 초당 60장 넘게도 거뜬하다
+    fn fast(&self) -> bool {
+        false
+    }
 }
 
 /// 푼 프레임 (I420, BT.709 · 좁은 범위)
@@ -238,6 +256,10 @@ pub struct Decoded {
 
 pub trait VideoDecoder: Send {
     fn decode(&mut self, data: &[u8]) -> Result<Option<Decoded>>;
+    /// 어떤 디코더인가 (진단용)
+    fn name(&self) -> String {
+        "소프트웨어".into()
+    }
 }
 
 /// 코덱을 만드는 곳. 하드웨어를 먼저 써 보고 안 되면 소프트웨어로 만드는 일은 어댑터가 한다
@@ -247,6 +269,18 @@ pub trait Codecs: Send + Sync {
     /// 상대가 풀 수 있는 것 가운데 하나로 인코더를 만든다
     fn encoder(&self, accepts: &[Codec], config: EncoderConfig) -> Result<(Codec, Box<dyn VideoEncoder>)>;
     fn decoder(&self, codec: Codec) -> Result<Box<dyn VideoDecoder>>;
+    /// [`Codecs::encoder`] 와 같고, 인코딩할 첫 그림을 함께 준다. GPU 가 여럿인 컴퓨터에서 그림이 있는 GPU 의 인코더를 고를 수 있다
+    fn encoder_for(&self, _picture: &Picture<'_>, accepts: &[Codec], config: EncoderConfig) -> Result<(Codec, Box<dyn VideoEncoder>)> {
+        self.encoder(accepts, config)
+    }
+    /// CPU 그림을 하드웨어 인코더가 바로 쓰는 GPU 그림으로 올린다. 잡은 화면처럼 인코딩해 재 보는 진단에만 쓴다
+    fn upload(&self, _picture: &Picture<'_>) -> Option<Box<dyn Surface>> {
+        None
+    }
+    /// 이 컴퓨터에 있는 코덱들을 한 줄에 하나씩 (진단용)
+    fn list(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

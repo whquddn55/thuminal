@@ -14,7 +14,7 @@ async fn main() {
     println!("{monitor:?}");
     let codecs = Arc::new(thuminal_codec_openh264::OpenH264);
     let input: host::InputFactory = Arc::new(|| Err(ScreenError::Unavailable("재기만 한다".into())));
-    let h = host::Host::new(host::Parts { screen: source, input, codecs: codecs.clone(), audio: None, secure_attention: false });
+    let h = host::Host::new(host::Parts { screen: source, input, codecs: codecs.clone(), audio: None, secure_attention: false, folders: Arc::new(|_| None) });
     let id = net::Identity::generate().unwrap();
     let endpoint = id.listen("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = endpoint.local_addr().unwrap();
@@ -27,7 +27,7 @@ async fn main() {
     }))
     .await
     .unwrap();
-    v.open(monitor.id);
+    v.open(monitor.id, 0);
     let secs = arg(2).unwrap_or(8);
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     seen.lock().unwrap().clear();

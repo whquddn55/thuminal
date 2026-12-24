@@ -3,11 +3,11 @@
 //! 연결 하나가 [`Session`] 하나다. 보는 쪽이 연 모니터마다 잡기 · 인코딩 스레드가 하나씩 돌고, 입력은 스레드 하나가 차례대로 넣는다.
 //!
 //! 인코딩한 프레임은 버리지 못한다 (다음 프레임이 그것을 바탕으로 풀린다). 그래서 길이 막히면 보내는 중인 프레임이
-//! [`IN_FLIGHT`] 아래로 줄 때까지 **인코딩을 하지 않고**, 자리가 나면 그때의 가장 새 화면을 인코딩한다.
+//! 왕복 시간에 드는 만큼([`Shared::room`]) 아래로 줄 때까지 **인코딩을 하지 않고**, 자리가 나면 그때의 가장 새 화면을 인코딩한다.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -16,19 +16,28 @@ use quinn::{Connection, Endpoint, VarInt};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
+use crate::files::{self, Folders};
+use crate::nap::nap;
 use crate::rate::Rate;
 use crate::sound::{self, AudioCodec, Cutter};
 use crate::wire::{Can, Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
-use crate::{AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenSource};
+use crate::{AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenError, ScreenSource};
 
-/// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다
+/// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다. 먼 길이면 왕복하는 동안 보낼 장수만큼 늘린다
 const IN_FLIGHT: usize = 3;
-const MAX_FPS: f32 = 60.0;
+const MOST_IN_FLIGHT: usize = 40;
+/// 왕복 말고 프레임 하나를 보내고 푸는 데 드는 시간을 이만큼으로 본다
+const HANDLING: Duration = Duration::from_millis(35);
+/// 보통은 60장까지. 양쪽 모니터가 더 빠르고 그래픽 카드로 인코딩하면 120장까지 보낸다
+const USUAL_FPS: f32 = 60.0;
+const MOST_FPS: f32 = 120.0;
 /// 표를 쓸 수 있는 동안
 const TICKET_LIFE: Duration = Duration::from_secs(30);
 /// 화면이 멈추면 이 간격으로 몇 번 더 보내 또렷하게 만든다 (움직이는 동안은 비트가 모자라 흐리다)
 const REFINE_EVERY: Duration = Duration::from_millis(120);
 const REFINE: u32 = 4;
+/// 인코더가 잇달아 이만큼 실패하면 화면을 닫는다. 그 전에는 새로 만들어 이어 간다 (GPU 가 다시 시작되면 하드웨어 인코더는 못 쓰게 된다)
+const ENCODER_TRIES: u32 = 3;
 /// 모니터를 꽂고 빼는 것을 보는 간격
 const MONITORS_EVERY: Duration = Duration::from_secs(2);
 
@@ -54,6 +63,8 @@ pub struct Parts {
     pub audio: Option<(Arc<dyn AudioSource>, Arc<dyn AudioCodec>)>,
     /// Ctrl+Alt+Del 을 보낼 수 있다
     pub secure_attention: bool,
+    /// 끌어 놓은 파일을 받을 폴더
+    pub folders: Folders,
 }
 
 /// 지금 보고 있는 상대
@@ -174,8 +185,9 @@ impl Host {
         let (_awake, can_fit) = tokio::task::spawn_blocking(move || (screen.keep_awake(), screen.can_fit())).await.map_err(std::io::Error::other)?;
         let monitors = self.monitors().await;
         let notice = monitors.as_ref().err().cloned();
+        let mut told = notice.clone();
         let monitors = monitors.unwrap_or_default();
-        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention };
+        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention, files: true };
         write_message(
             &mut tx,
             &ToViewer::Welcome { version: VERSION, os: std::env::consts::OS.into(), monitors: monitors.clone(), can },
@@ -187,8 +199,8 @@ impl Host {
         let _guard = Leave { host: self.clone(), id };
 
         let (say, mut said) = mpsc::unbounded_channel::<ToViewer>();
-        if let Some(message) = notice {
-            let _ = say.send(ToViewer::Notice { message });
+        if let Some(why) = notice {
+            let _ = say.send(no_monitors(&why));
         }
         let writer = tokio::spawn(async move {
             while let Some(m) = said.recv().await {
@@ -209,6 +221,7 @@ impl Host {
                 }
             }
         });
+        let receiving = tokio::spawn(files::serve(conn.clone(), self.parts.folders.clone()));
         let heard = Arc::new(Mutex::new(Instant::now()));
         let guard = tokio::spawn({
             let (heard, input) = (heard.clone(), input.clone());
@@ -227,13 +240,24 @@ impl Host {
                 let mut last = monitors;
                 loop {
                     tokio::time::sleep(MONITORS_EVERY).await;
-                    if let Ok(now) = me.monitors().await
-                        && now != last
-                    {
-                        last = now.clone();
-                        if say.send(ToViewer::Monitors { monitors: now }).is_err() {
-                            break;
+                    let news = match me.monitors().await {
+                        Ok(now) if now != last || told.is_some() => {
+                            (last, told) = (now.clone(), None);
+                            ToViewer::Monitors { monitors: now }
                         }
+                        // 허용을 기다리다 거절된 것처럼 까닭이 바뀌면 다시 알린다
+                        Err(why) if told.as_ref() != Some(&why) => {
+                            told = Some(why.clone());
+                            // 보이던 모니터가 모두 없어졌다
+                            if !std::mem::take(&mut last).is_empty() && say.send(ToViewer::Monitors { monitors: Vec::new() }).is_err() {
+                                break;
+                            }
+                            no_monitors(&why)
+                        }
+                        _ => continue,
+                    };
+                    if say.send(news).is_err() {
+                        break;
                     }
                 }
             }
@@ -253,11 +277,11 @@ impl Host {
             };
             *heard.lock().unwrap() = Instant::now();
             match message {
-                ToHost::Open { monitor } => {
+                ToHost::Open { monitor, max_fps } => {
                     if let Some(old) = streams.remove(&monitor) {
                         old.halt();
                     }
-                    let shared = Arc::new(Shared::new(limit, counters.entry(monitor).or_default().clone()));
+                    let shared = Arc::new(Shared::new(max_fps, limit, counters.entry(monitor).or_default().clone()));
                     streams.insert(monitor, shared.clone());
                     self.spawn_stream(conn.clone(), monitor, codecs.clone(), shared, say.clone());
                 }
@@ -327,6 +351,7 @@ impl Host {
             s.halt();
         }
         moves.abort();
+        receiving.abort();
         guard.abort();
         watch_monitors.abort();
         writer.abort();
@@ -335,11 +360,11 @@ impl Host {
         result
     }
 
-    async fn monitors(&self) -> std::result::Result<Vec<Monitor>, String> {
+    async fn monitors(&self) -> Result<Vec<Monitor>> {
         let screen = self.parts.screen.clone();
         match tokio::task::spawn_blocking(move || screen.monitors()).await {
-            Ok(r) => r.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
+            Ok(r) => r,
+            Err(e) => Err(ScreenError::other(e)),
         }
     }
 
@@ -394,12 +419,17 @@ struct Shared {
     /// 보냈지만 받았다는 답이 오지 않은 프레임과 보낸 때
     in_flight: Mutex<BTreeMap<u64, Instant>>,
     room: Condvar,
+    /// 답 없이 보내 둘 수 있는 장수
+    most: AtomicUsize,
+    /// 보는 쪽 모니터의 주사율 (0 이면 모른다) 과, 지금 보내는 빠르기
+    max_fps: u32,
+    fps: AtomicU32,
     rate: Mutex<Option<Rate>>,
     bitrate: AtomicU32,
 }
 
 impl Shared {
-    fn new(limit: u32, seq: Arc<AtomicU64>) -> Self {
+    fn new(max_fps: u32, limit: u32, seq: Arc<AtomicU64>) -> Self {
         Self {
             stop: AtomicBool::new(false),
             key: AtomicBool::new(false),
@@ -407,6 +437,9 @@ impl Shared {
             seq,
             in_flight: Default::default(),
             room: Condvar::new(),
+            most: AtomicUsize::new(IN_FLIGHT),
+            max_fps,
+            fps: AtomicU32::new(USUAL_FPS as u32),
             rate: Mutex::new(None),
             bitrate: AtomicU32::new(0),
         }
@@ -428,7 +461,7 @@ impl Shared {
     /// 보낼 자리가 날 때까지 기다린다. 멈추라는 신호면 `false`
     fn wait_room(&self) -> bool {
         let mut n = self.in_flight.lock().unwrap();
-        while n.len() >= IN_FLIGHT && !self.stopped() {
+        while n.len() >= self.most.load(Ordering::Relaxed) && !self.stopped() {
             n = self.room.wait_timeout(n, Duration::from_millis(200)).unwrap().0;
         }
         !self.stopped()
@@ -449,6 +482,8 @@ impl Shared {
             n.retain(|s, _| *s > seq);
             sent
         };
+        let trip = (min_rtt + HANDLING).as_secs_f32() * self.fps.load(Ordering::Relaxed) as f32;
+        self.most.store((trip.ceil() as usize).clamp(IN_FLIGHT, MOST_IN_FLIGHT), Ordering::Relaxed);
         self.room.notify_all();
         if let Some(sent) = sent
             && let Some(r) = self.rate.lock().unwrap().as_mut()
@@ -457,6 +492,12 @@ impl Shared {
             self.bitrate.store(to, Ordering::Relaxed);
         }
     }
+}
+
+/// 1초에 몇 장을 보내나. 내는 모니터와 보는 모니터 가운데 느린 쪽을 따르고, 어느 쪽이든 모르면 60장까지만 보낸다
+fn pace(refresh: f32, max_fps: u32) -> f32 {
+    let theirs = if max_fps == 0 { USUAL_FPS } else { (max_fps as f32).clamp(24.0, MOST_FPS) };
+    if refresh > 1.0 { refresh.min(theirs) } else { theirs.min(USUAL_FPS) }
 }
 
 /// 모니터 하나를 잡아 인코딩한다. 멈추라고 할 때까지 돈다
@@ -470,24 +511,25 @@ fn stream(
     out: &mpsc::UnboundedSender<(Header, Vec<u8>)>,
 ) -> Result<()> {
     let refresh = parts.screen.monitors()?.into_iter().find(|m| m.id == monitor).map_or(0.0, |m| m.refresh);
-    let fps = if refresh > 1.0 { refresh.min(MAX_FPS) } else { MAX_FPS };
+    let mut fps = pace(refresh, shared.max_fps);
     // 간격을 조금 짧게 잡아, 주사율과 맞물릴 때 한 장 걸러 놓치지 않게 한다
-    let gap = Duration::from_secs_f32(0.9 / fps);
+    let mut gap = Duration::from_secs_f32(0.9 / fps);
     let mut capture = parts.screen.open(monitor)?;
     let mut encoder: Option<(Codec, Box<dyn crate::VideoEncoder>)> = None;
     let mut size = (0, 0);
     let (mut cursor_seq, mut bitrate, mut limit) = (0u64, 0u32, 0u32);
     let mut last = Instant::now() - gap;
+    // 다음 장을 보낼 때. 늦으면 한 장까지만 바로 따라잡는다 (보낸 때부터 다시 세면 늦은 만큼 그대로 느려진다)
+    let mut due = last;
     let mut refined = REFINE;
+    let mut broken = 0;
 
     while shared.wait_room() {
         if let Some(c) = capture.cursor() {
             cursor_seq += 1;
             let _ = out.send((Header::cursor(cursor_seq, &c), c.rgba));
         }
-        if let Some(rest) = gap.checked_sub(last.elapsed()) {
-            std::thread::sleep(rest);
-        }
+        nap(due.saturating_duration_since(Instant::now()));
         let want_key = shared.key.load(Ordering::Relaxed);
         let wait = if want_key { Duration::ZERO } else { Duration::from_millis(16) };
         let picture = match capture.next(wait)? {
@@ -507,13 +549,20 @@ fn stream(
         let at_us = started.elapsed().as_micros() as u64;
 
         if encoder.is_none() || size != (picture.width, picture.height) {
-            size = (picture.width, picture.height);
-            limit = shared.limit.load(Ordering::Relaxed);
-            let mut rate = Rate::for_size(size.0, size.1);
-            bitrate = rate.set_limit(limit);
-            shared.bitrate.store(bitrate, Ordering::Relaxed);
-            *shared.rate.lock().unwrap() = Some(rate);
-            let made = parts.codecs.encoder(accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
+            if size != (picture.width, picture.height) {
+                size = (picture.width, picture.height);
+                limit = shared.limit.load(Ordering::Relaxed);
+                let mut rate = Rate::for_size(size.0, size.1, fps);
+                bitrate = rate.set_limit(limit);
+                shared.bitrate.store(bitrate, Ordering::Relaxed);
+                *shared.rate.lock().unwrap() = Some(rate);
+            }
+            let mut made = parts.codecs.encoder_for(&picture, accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
+            if fps > USUAL_FPS && !made.1.fast() {
+                fps = USUAL_FPS;
+                made = parts.codecs.encoder_for(&picture, accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
+            }
+            shared.fps.store(fps as u32, Ordering::Relaxed);
             info!(event = "screen_stream", monitor, codec = ?made.0, width = size.0, height = size.1, fps, bitrate);
             let _ = say.send(ToViewer::Opened { monitor, codec: made.0, width: size.0, height: size.1 });
             encoder = Some(made);
@@ -528,19 +577,41 @@ fn stream(
             }
         }
         let to = shared.bitrate.load(Ordering::Relaxed);
-        if to != bitrate {
+        let changed = if to != bitrate {
             bitrate = to;
-            enc.set_bitrate(bitrate)?;
-        }
+            enc.set_bitrate(bitrate)
+        } else {
+            Ok(())
+        };
 
         let key = shared.key.swap(false, Ordering::Relaxed);
         last = Instant::now();
-        if let Some(Packet { key, data }) = enc.encode(&picture, key)? {
+        due = (due + gap).max(last);
+        let packet = match changed.and_then(|()| enc.encode(&picture, key)) {
+            Ok(packet) => packet,
+            Err(e) => {
+                broken += 1;
+                warn!(event = "screen_encoder_failed", monitor, encoder = enc.name(), broken, error = %e);
+                if broken >= ENCODER_TRIES {
+                    return Err(e);
+                }
+                encoder = None;
+                shared.key.store(true, Ordering::Relaxed);
+                continue;
+            }
+        };
+        broken = 0;
+        if let Some(Packet { key, data }) = packet {
             let seq = shared.launch();
             let header = Header::Frame { key, codec: *codec, monitor, seq, at_us, width: size.0 as u16, height: size.1 as u16 };
             if out.send((header, data)).is_err() {
                 break;
             }
+            // 도중에 그래픽 카드를 쓰지 못하게 됐다
+            if fps > USUAL_FPS && !enc.fast() {
+                fps = USUAL_FPS;
+            }
+            gap = Duration::from_secs_f32(0.9 / fps);
         } else {
             // 비트가 모자라 인코더가 건너뛰었다. 화면이 멈춰도 이 장을 다시 보내고, 달라고 한 키 프레임도 다시 청한다
             refined = 0;
@@ -618,6 +689,10 @@ fn spawn_speak(source: Arc<dyn AudioSource>, codec: Arc<dyn AudioCodec>, conn: C
     if let Err(e) = std::thread::Builder::new().name("screen-audio".into()).spawn(run) {
         warn!(event = "screen_audio_failed", error = %e);
     }
+}
+
+fn no_monitors(why: &ScreenError) -> ToViewer {
+    ToViewer::NoMonitors { message: why.to_string(), waiting: matches!(why, ScreenError::Waiting(_)) }
 }
 
 /// 입력을 차례대로 넣는 스레드. 보내는 쪽이 모두 사라지면(연결이 끊기면) 눌린 것을 떼고 끝난다

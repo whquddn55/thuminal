@@ -55,10 +55,13 @@ pub type Frames = Arc<Mutex<HashMap<u32, Slot>>>;
 /// 직접 연결이 되기까지 몇 초 걸리기도 한다. 그동안은 자주 본다
 const PATH_SOON: Duration = Duration::from_secs(4);
 const PATH_LATER: Duration = Duration::from_secs(30);
+/// 창을 닫을 때 상대가 알기를 이만큼까지 기다린다
+const GOODBYE: Duration = Duration::from_secs(1);
 
 pub struct Link {
     pub frames: Frames,
     retry: mpsc::UnboundedSender<()>,
+    ended: std::sync::mpsc::Receiver<()>,
 }
 
 impl Link {
@@ -67,8 +70,17 @@ impl Link {
         let (retry, retries) = mpsc::unbounded_channel();
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let slots = frames.clone();
-        std::thread::Builder::new().name("link".into()).spawn(move || rt.block_on(keep(target, wake, slots, speaker, retries)))?;
-        Ok(Self { frames, retry })
+        let (end, ended) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("link".into()).spawn(move || {
+            rt.block_on(keep(target, wake, slots, speaker, retries));
+            drop(end);
+        })?;
+        Ok(Self { frames, retry, ended })
+    }
+
+    /// 연결을 닫은 뒤 상대가 그것을 알 때까지 기다린다. 상대가 답이 없으면 오래 붙들지 않는다
+    pub fn finish(&self) {
+        let _ = self.ended.recv_timeout(GOODBYE);
     }
 
     pub fn retry(&self) {
@@ -97,14 +109,21 @@ async fn keep(target: Target, wake: EventLoopProxy<Wake>, frames: Frames, speake
         let failed = match open(&target, &wake, &frames, &speaker).await {
             Ok((viewer, ip, ended)) => {
                 wait = Duration::from_millis(500);
+                let closed = viewer.closed();
                 let _ = wake.send_event(Wake::Connected(viewer));
                 let ended = tokio::select! {
                     e = ended => e,
                     // 끝나지 않는다
                     _ = watch_path(ip, &wake) => return,
+                    // 연결된 채로 [다시 연결]을 눌렀다. 그 컴퓨터가 허용을 다시 묻는다
+                    Some(()) = retries.recv() => {
+                        frames.lock().unwrap().clear();
+                        let _ = wake.send_event(Wake::Retrying("그 컴퓨터에 다시 물어보고 있어요".into()));
+                        continue;
+                    }
                 };
                 match ended {
-                    Ok(None) | Err(_) => return,
+                    Ok(None) | Err(_) => return closed.await,
                     Ok(Some(Ended::Kicked)) => Failed::Never(format!("{}에서 원격 제어를 끊었어요", target.name)),
                     Ok(Some(Ended::Refused)) => Failed::Later("연결 허가가 만료됐어요".into()),
                     Ok(Some(Ended::Lost(why))) => {

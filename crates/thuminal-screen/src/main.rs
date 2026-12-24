@@ -3,6 +3,7 @@
 //! - `host`: 데몬이 띄우는 도우미. 이 컴퓨터 화면을 내고 입력을 넣는다. 데몬이 꺼지면 함께 끝난다.
 //! - `clipboard`: 데몬이 띄우는 다른 도우미. 이 컴퓨터의 클립보드를 읽고 쓴다.
 //! - `view`: 다른 컴퓨터의 화면을 보는 창. 앱의 [원격 제어] 와 `thuminal --host <이름> screen` 이 띄운다.
+//! - `probe`: 이 컴퓨터에서 잡기 · 인코딩 · 풀기가 얼마나 빠른지 재어 글로 찍는다.
 //!
 //! 데몬 · 앱과 다른 프로세스라 여기가 죽어도 터미널은 산다.
 
@@ -15,6 +16,7 @@ use tracing_subscriber::EnvFilter;
 mod adapters;
 mod clipboard;
 mod host;
+mod probe;
 mod view;
 
 #[derive(Parser)]
@@ -52,20 +54,41 @@ enum Command {
     },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
+    /// 화면 잡기 · 코덱 · 소리를 재어 글로 찍는다 (1분 안에 끝난다). 창을 띄우거나 입력을 넣지 않는다
+    Probe {
+        /// 모니터마다 잡은 첫 화면을 이 폴더에 PNG 로 남긴다. 화면에 뜬 것이 그대로 담긴다
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// 하나를 재는 초
+        #[arg(long, default_value_t = 1.5)]
+        seconds: f32,
+    },
+    /// 그래픽 카드로 인코딩한 것이 제대로 풀리는지 본다. 도우미가 따로 띄운다
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    CheckEncoder,
 }
 
 fn main() {
     let args = Args::parse();
-    let filter = EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    // pulseaudio 크레이트는 우리가 소리를 끌 때마다 연결이 끊겼다고 오류를 남긴다. 진짜 오류는 어댑터가 적는다
+    let filter = EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info,pulseaudio=off"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let done = match args.command {
-        Command::Host { home } => host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
+        Command::Host { home } => {
+            let paths = home.map(Paths::new).unwrap_or_else(Paths::default_home);
+            adapters::set_home(paths.home.clone());
+            host::run(paths)
+        }
         Command::View { base, name, home } => {
             let target = view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() };
             view::run(target, home.map(Paths::new).unwrap_or_else(Paths::default_home))
         }
         Command::Clipboard { home } => clipboard::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
         Command::Monitors => monitors(),
+        Command::Probe { save, seconds } => probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0))),
+        #[cfg(target_os = "linux")]
+        Command::CheckEncoder => adapters::check_encoder(),
     };
     if let Err(e) = done {
         eprintln!("{e}");
