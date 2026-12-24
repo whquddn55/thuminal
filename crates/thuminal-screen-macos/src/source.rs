@@ -13,7 +13,7 @@ use thuminal_screen_core::Result;
 
 use crate::cf::{as_dict, as_int, dict, get, preference, refresh};
 use crate::app;
-use crate::keys::{Keyboard, modifier_flag, virtual_key};
+use crate::keys::{APART, Keyboard, modifier_flag, virtual_key};
 
 /// 단축키를 누른 뒤 입력 소스가 바뀌기를 기다리는 한도. 보통 0.1초 안에 바뀌고, 한글 입력기가 처음 뜰 때만 더 걸린다
 const SETTLE: Duration = Duration::from_millis(300);
@@ -178,10 +178,14 @@ impl Switcher {
         let shortcut = switching().shortcuts.first().copied();
         let misses = self.missed.filter(|(s, _)| Some(*s) == shortcut).map_or(0, |(_, n)| n);
         if let Some(s) = shortcut.filter(|_| misses < GIVE_UP) {
-            keyboard.chord(s.flags, s.key)?;
+            // 바뀔 때까지 누르고 있다. 바뀌기 전에 다음 글자를 넣으면 옛 소스로 들어가므로 이 스레드(입력 전부)를 세운다
+            let mut changed = false;
+            keyboard.chord(s.flags, s.key, || match &before {
+                Some(b) => changed = wait_change(b),
+                None => std::thread::sleep(APART),
+            })?;
             let Some(before) = &before else { return Ok(()) };
-            // 바뀌기 전에 다음 글자를 넣으면 옛 소스로 들어간다. 바뀔 때까지 이 스레드(입력 전부)를 세운다
-            if wait_change(before) {
+            if changed {
                 self.missed = None;
                 self.remember(before);
                 return Ok(());

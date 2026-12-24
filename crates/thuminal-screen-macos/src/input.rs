@@ -12,7 +12,7 @@ use thuminal_screen_core::{InputSink, MouseButton, Result, ScreenError, keys as 
 
 use crate::cf::Carry;
 use crate::display::{Display, displays};
-use crate::keys::{Keyboard, VK_RETURN, event_source};
+use crate::keys::{APART, Keyboard, VK_RETURN, event_source};
 use crate::source::{Switcher, switching};
 use crate::access;
 
@@ -199,7 +199,7 @@ impl InputSink for MacInput {
             hid::HANGUL | hid::HANJA | CAPS_LOCK if !down => Ok(()),
             hid::HANGUL => self.switcher.press(&self.keyboard),
             // 맥의 한국어 입력기는 ⌥Return 이 한자 변환이다
-            hid::HANJA => self.keyboard.chord(CGEventFlags::MaskAlternate, VK_RETURN),
+            hid::HANJA => self.keyboard.chord(CGEventFlags::MaskAlternate, VK_RETURN, || std::thread::sleep(APART)),
             CAPS_LOCK => self.caps_lock(),
             _ => self.keyboard.key(key, down),
         }

@@ -4,7 +4,7 @@
 //! 누르고 있어도 되풀이를 만들어 주지 않는다. 그래서 둘 다 여기서 한다.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_core_foundation::{CFRetained, CGPoint};
@@ -20,8 +20,9 @@ pub const VK_SHIFT: u16 = 0x38;
 pub const VK_OPTION: u16 = 0x3a;
 pub const VK_COMMAND: u16 = 0x37;
 
-/// 조합 하나를 넣을 때 이벤트 사이의 틈. 틈 없이 넣으면 ⌃Space 로 바뀐 입력 소스가 0.1초 안에 저절로 되돌아가는 일이 있다
-const APART: Duration = Duration::from_millis(10);
+/// 단축키를 이루는 이벤트 사이의 틈. 몰아서 넣으면 ⌃Space 로 바뀐 입력 소스가 0.1초 안에 저절로 되돌아간다
+/// (틈이 없으면 80번에 7~29번, 10ms 면 1번, 20ms 면 0번)
+pub const APART: Duration = Duration::from_millis(20);
 
 /// HID 번호와 가상 키 코드. 맥 자판에 없는 키는 같은 자리의 키로 보낸다 (PrintScreen 은 F13, Insert 는 Help, NumLock 은 Clear)
 #[rustfmt::skip]
@@ -111,7 +112,20 @@ struct Held {
     repeat: Option<u16>,
     /// 되풀이할 키가 바뀔 때마다 하나씩 커진다
     turn: u64,
+    /// 마지막으로 넣은 때
+    last: Instant,
     closed: bool,
+}
+
+impl Held {
+    /// ⌃ · ⌥ · ⌘ 가 끼면 앞 이벤트와 틈을 둔다. 사람이 띄워 눌러도 길이 막히면 뭉쳐 온다
+    fn space_out(&mut self, before: u8) {
+        const SHIFTS: u8 = 1 << 1 | 1 << 5;
+        if (before | self.modifiers) & !SHIFTS != 0 {
+            std::thread::sleep(APART.saturating_sub(self.last.elapsed()));
+        }
+        self.last = Instant::now();
+    }
 }
 
 /// 자판 하나
@@ -119,7 +133,7 @@ pub struct Keyboard(Arc<(Mutex<Held>, Condvar)>);
 
 impl Keyboard {
     pub fn new() -> Result<Self> {
-        let held = Held { source: Carry(event_source()?), modifiers: 0, repeat: None, turn: 0, closed: false };
+        let held = Held { source: Carry(event_source()?), modifiers: 0, repeat: None, turn: 0, last: Instant::now(), closed: false };
         let shared = Arc::new((Mutex::new(held), Condvar::new()));
         let mine = shared.clone();
         std::thread::Builder::new().name("key-repeat".into()).spawn(move || repeat(&mine.0, &mine.1)).map_err(ScreenError::other)?;
@@ -137,8 +151,10 @@ impl Keyboard {
 
     pub fn key(&self, hid: u16, down: bool) -> Result<()> {
         let mut held = self.lock();
+        let before = held.modifiers;
         if let Some(i) = modifier(hid) {
             held.modifiers = if down { held.modifiers | 1 << i } else { held.modifiers & !(1 << i) };
+            held.space_out(before);
             return post(&held.source.0, MODIFIERS[i].0, down, held_flags(held.modifiers) | caps_flag(), Kind::Modifier);
         }
         if let Some(code) = media_key(hid) {
@@ -154,14 +170,15 @@ impl Keyboard {
             held.repeat = None;
         }
         held.turn += 1;
+        held.space_out(before);
         self.0.1.notify_all();
         // 잠근 채로 넣어야 뗀 뒤에 되풀이가 하나 더 들어가지 않는다
         post(&held.source.0, vk, down, held_flags(held.modifiers) | caps_flag() | key_flags(vk), Kind::Key)
     }
 
-    /// 눌러 둔 것과 상관없이 이 조합만 한 번 누른다. 보조 키도 진짜로 눌렀다 뗀 것처럼 넣어야 시스템 단축키가 듣는다
-    pub fn chord(&self, flags: CGEventFlags, vk: u16) -> Result<()> {
-        let held = self.lock();
+    /// 눌러 둔 것과 상관없이 이 조합만 한 번 누르고, `hold` 가 끝나면 뗀다. 보조 키도 진짜로 눌렀다 뗀 것처럼 넣어야 시스템 단축키가 듣는다
+    pub fn chord(&self, flags: CGEventFlags, vk: u16, hold: impl FnOnce()) -> Result<()> {
+        let mut held = self.lock();
         let source = &held.source.0;
         let mods: Vec<_> = MODIFIERS[..4].iter().filter(|m| flags.contains(m.1)).collect();
         let mut now = held_flags(held.modifiers) | caps_flag();
@@ -172,13 +189,14 @@ impl Keyboard {
         }
         std::thread::sleep(APART);
         post(source, vk, true, now | key_flags(vk), Kind::Key)?;
-        std::thread::sleep(APART);
+        hold();
         post(source, vk, false, now | key_flags(vk), Kind::Key)?;
         std::thread::sleep(APART);
         for (i, m) in mods.iter().enumerate().rev() {
             let left = mods[..i].iter().fold(before, |f, m| f | m.1 | CGEventFlags::from_bits_retain(m.2));
             post(source, m.0, false, left, Kind::Modifier)?;
         }
+        held.last = Instant::now();
         Ok(())
     }
 }

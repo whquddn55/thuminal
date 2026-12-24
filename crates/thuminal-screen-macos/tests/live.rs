@@ -62,7 +62,7 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 13] = [
+            let steps: [(&str, fn() -> Outcome); 14] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
@@ -71,7 +71,8 @@ mod live {
                 ("한/영", hangul),
                 ("전환 단축키가 듣는 때", shortcut_timing),
                 ("한/영 되풀이", hangul_again),
-                ("한/영이 되돌아가는 때", bounces),
+                ("뭉쳐 온 ⌃Space", bunched),
+                ("짧은 기다림", naps),
                 ("시스템 단축키 잡기", system_keys),
                 ("해상도", fit),
                 ("끝에서 끝까지", whole),
@@ -555,84 +556,63 @@ mod live {
         if got == "ab안녕하세요cd" { Ok(None) } else { Err(format!("한글이 다르다: {got}")) }
     }
 
-    /// (실험) 누르는 방식마다, 바뀐 소스가 저절로 되돌아가는 일이 얼마나 있는지 센다
-    fn bounces() -> Outcome {
+    /// 다른 OS 의 자판에서 사람이 친 ⌃Space 가 길에서 뭉쳐 한꺼번에 와도, 바뀐 소스가 그대로 있는지
+    fn bunched() -> Outcome {
         if std::env::var_os("CI").is_none() || !set_shortcut(true) || !source::enabled(false).iter().any(|s| s == KOREAN) {
             return Ok(Some("CI 에서 한글을 켰을 때만 한다".into()));
         }
         let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
-        const CTRL: u16 = 0xe0;
-        const SPACE: u16 = 0x2c;
-        let changed = |before: &Option<String>, limit: u64| {
+        source::select("com.apple.keylayout.US");
+        settle();
+        let (mut back, mut never) = (Vec::new(), 0);
+        for _ in 0..80 {
+            let before = source::current();
+            for (key, down) in [(0xe0, true), (0x2c, true), (0x2c, false), (0xe0, false)] {
+                i.key(key, down).map_err(text)?;
+            }
             let at = Instant::now();
-            while at.elapsed() < Duration::from_millis(limit) {
-                if source::current() != *before {
-                    return true;
+            while source::current() == before && at.elapsed() < Duration::from_millis(600) {
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            if source::current() == before {
+                never += 1;
+                continue;
+            }
+            let at = Instant::now();
+            while at.elapsed() < Duration::from_millis(200) {
+                if source::current() == before {
+                    back.push(at.elapsed().as_millis());
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(3));
             }
-            false
-        };
-        let mut slept: Vec<_> = (0..50)
-            .map(|_| {
-                let at = Instant::now();
-                std::thread::sleep(Duration::from_millis(10));
-                at.elapsed().as_micros()
-            })
-            .collect();
-        slept.sort();
-        println!("  sleep(10ms) 이 실제로 잔 시간: 가운데값 {}us, 95% {}us", slept[25], slept[47]);
-        // 틈 (ms): ⌃ 누름 뒤, Space 누름 뒤 (999 는 바뀔 때까지), Space 뗌 뒤
-        for (name, gaps, typed) in [
-            ("모두 5ms", [5, 5, 5], false),
-            ("모두 10ms", [10, 10, 10], false),
-            ("모두 20ms", [20, 20, 20], false),
-            ("모두 30ms", [30, 30, 30], false),
-            ("바뀔 때까지 누르고, ⌃ 를 뗄 때 10ms", [0, 999, 10], false),
-            ("바뀔 때까지 누르고, ⌃ 를 뗄 때 20ms", [0, 999, 20], false),
-        ] {
-            source::select("com.apple.keylayout.US");
-            settle();
-            clear();
-            let (mut back, mut never) = (Vec::new(), 0);
-            for _ in 0..80 {
-                let before = source::current();
-                let gap = |i: usize| match gaps[i] {
-                    0 => {}
-                    999 => drop(changed(&before, 300)),
-                    // 이 컴퓨터는 sleep 이 훨씬 오래 잔다. 틈을 바르게 재려고 돌면서 기다린다
-                    ms => {
-                        let at = Instant::now();
-                        while at.elapsed() < Duration::from_millis(ms) {
-                            std::hint::spin_loop();
-                        }
-                    }
-                };
-                for (n, (key, down)) in [(CTRL, true), (SPACE, true), (SPACE, false), (CTRL, false)].into_iter().enumerate() {
-                    i.key(key, down).map_err(text)?;
-                    if n < 3 {
-                        gap(n);
-                    }
-                }
-                if !changed(&before, 600) {
-                    never += 1;
-                    continue;
-                }
-                let at = Instant::now();
-                if typed {
-                    letters(&mut i, "dk")?;
-                }
-                while at.elapsed() < Duration::from_millis(200) {
-                    if source::current() == before {
-                        back.push(at.elapsed().as_millis());
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(3));
-                }
-            }
-            println!("  {name}: 80번 가운데 되돌아감 {} {back:?}, 바뀌지 않음 {never}", back.len());
         }
         source::select("com.apple.keylayout.US");
+        println!("  80번 가운데 되돌아감 {} {back:?}, 바뀌지 않음 {never}", back.len());
+        if back.is_empty() && never == 0 { Ok(None) } else { Err("입력 소스가 제대로 바뀌지 않는다".into()) }
+    }
+
+    /// (임시) 짧은 기다림이 얼마나 늘어지나
+    fn naps() -> Outcome {
+        let measure = |name: &str| {
+            let mut slept: Vec<_> = (0..60)
+                .map(|_| {
+                    let at = Instant::now();
+                    std::thread::sleep(Duration::from_millis(10));
+                    at.elapsed().as_micros()
+                })
+                .collect();
+            slept.sort();
+            println!("  {name}: sleep(10ms) 가운데값 {}us, 95% {}us", slept[30], slept[57]);
+        };
+        measure("그냥");
+        let awake = Screens.keep_awake();
+        measure("보는 사람이 있을 때 (LatencyCritical)");
+        // SAFETY: 이 스레드의 우선순위만 바꾼다
+        let done = unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+        measure(&format!("거기에 스레드 QoS user-interactive ({done})"));
+        drop(awake);
+        measure("QoS 만");
         Ok(None)
     }
 
