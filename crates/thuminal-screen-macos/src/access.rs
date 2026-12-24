@@ -65,8 +65,9 @@ pub fn need_screen() -> Result<(), ScreenError> {
     if given { Ok(()) } else { Err(denied_screen()) }
 }
 
+/// 켜면 저절로 되므로 보는 쪽은 기다린다
 pub fn denied_screen() -> ScreenError {
-    ScreenError::Unavailable(
+    ScreenError::Waiting(
         "그 맥에서 화면 기록을 허용해 주세요. 시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 thuminal 원격 제어를 켜면 저절로 다시 연결돼요".into(),
     )
 }
@@ -80,7 +81,7 @@ pub fn need_input() -> Result<(), ScreenError> {
     ASK.call_once(|| {
         ask_input();
     });
-    Err(ScreenError::Unavailable("그 맥에서 입력을 허용해 주세요. 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 thuminal 원격 제어를 켜면 바로 쓸 수 있어요".into()))
+    Err(ScreenError::Waiting("그 맥에서 입력을 허용해 주세요. 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 thuminal 원격 제어를 켜면 바로 쓸 수 있어요".into()))
 }
 
 static GRANTED: AtomicBool = AtomicBool::new(false);

@@ -195,12 +195,12 @@ mod live {
     }
 
     fn screen() -> Outcome {
+        if !access::now().screen {
+            let refused = Screens.monitors().err().map(text).ok_or("권한이 없는데 모니터를 줬다")?;
+            return Ok(Some(refused));
+        }
         for m in Screens.monitors().map_err(text)? {
             println!("  {m:?}");
-        }
-        if !access::now().screen {
-            let refused = Screens.open(primary()?.id).err().map(text).ok_or("권한이 없는데 열렸다")?;
-            return Ok(Some(refused));
         }
         let m = primary()?;
         let at = Instant::now();

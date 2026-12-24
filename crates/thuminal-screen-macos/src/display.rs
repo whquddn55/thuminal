@@ -128,7 +128,9 @@ fn stable_id(id: CGDirectDisplayID) -> u32 {
 }
 
 impl ScreenSource for Screens {
+    /// 화면 기록 권한이 없으면 목록도 주지 않는다. 보는 쪽은 무엇을 켜야 하는지 보이고 기다린다
     fn monitors(&self) -> Result<Vec<Monitor>> {
+        access::need_screen()?;
         Ok(displays()?.into_iter().map(|d| d.monitor).collect())
     }
 

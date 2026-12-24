@@ -6878,6 +6878,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "thuminal-codec-vaapi"
+version = "0.3.4"
+dependencies = [
+ "libc",
+ "libloading 0.8.9",
+ "thuminal-codec-openh264",
+ "thuminal-screen-core",
+ "tracing",
+]
+
+[[package]]
 name = "thuminal-daemon"
 version = "0.3.4"
 dependencies = [
@@ -7030,12 +7041,14 @@ dependencies = [
  "thuminal-audio-pulse",
  "thuminal-client",
  "thuminal-codec-openh264",
+ "thuminal-codec-vaapi",
  "thuminal-daemon",
  "thuminal-engine-ghostty",
  "thuminal-protocol",
  "thuminal-pty-portable",
  "thuminal-screen-core",
  "thuminal-screen-macos",
+ "thuminal-screen-wayland",
  "thuminal-screen-windows",
  "thuminal-screen-x11",
  "thuminal-tailnet",
@@ -7089,6 +7102,20 @@ dependencies = [
  "thuminal-screen-core",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "thuminal-screen-wayland"
+version = "0.3.4"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "libloading 0.8.9",
+ "thuminal-screen-core",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

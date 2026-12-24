@@ -167,20 +167,13 @@ async fn daemon_launches_the_helper_app() {
     let (v, rx) = open(&c).await;
     let Event::Welcome { monitors, .. } = next(&rx) else { panic!() };
     eprintln!("모니터: {monitors:?}");
-    v.open(monitors[0].id);
-    loop {
-        match next(&rx) {
-            Event::Frame(f) => {
-                assert_eq!((f.picture.width, f.picture.height), (monitors[0].width & !1, monitors[0].height & !1));
-                break;
-            }
-            Event::Closed { message, .. } => {
-                eprintln!("권한이 없다: {message}");
-                assert!(message.contains("화면 기록"), "{message}");
-                break;
-            }
-            e => eprintln!("{e:?}"),
-        }
+    if let Some(m) = monitors.first() {
+        v.open(m.id);
+        while !matches!(next(&rx), Event::Frame(f) if (f.picture.width, f.picture.height) == (m.width & !1, m.height & !1)) {}
+    } else {
+        let Event::NoMonitors { message, waiting } = next(&rx) else { panic!() };
+        eprintln!("{message}");
+        assert!(waiting && message.contains("화면 기록을 허용해"));
     }
     // 도우미의 기록은 LaunchServices 를 거쳐도 데이터 폴더에 남는다
     let log = std::fs::read_to_string(dir.path().join("home/logs/screen.log")).unwrap();

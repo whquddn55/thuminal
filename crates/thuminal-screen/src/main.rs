@@ -71,6 +71,10 @@ enum Command {
         #[arg(long, default_value_t = 1.5)]
         seconds: f32,
     },
+    /// 그래픽 카드로 인코딩한 것이 제대로 풀리는지 본다. 도우미가 따로 띄운다
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    CheckEncoder,
 }
 
 fn main() {
@@ -92,9 +96,15 @@ fn main() {
             view::run(target, home.map(Paths::new).unwrap_or_else(Paths::default_home))
         }
         Command::Permissions { ask, out, need_screen } => permissions(ask, out, need_screen),
-        Command::Host { home, .. } => adapters::run(|| host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home))),
+        Command::Host { home, .. } => {
+            let paths = home.map(Paths::new).unwrap_or_else(Paths::default_home);
+            adapters::set_home(paths.home.clone());
+            adapters::run(|| host::run(paths))
+        }
         Command::Monitors => adapters::run(monitors),
         Command::Probe { save, seconds } => adapters::run(move || probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0)))),
+        #[cfg(target_os = "linux")]
+        Command::CheckEncoder => adapters::check_encoder(),
     };
     if let Err(e) = done {
         eprintln!("{e}");
