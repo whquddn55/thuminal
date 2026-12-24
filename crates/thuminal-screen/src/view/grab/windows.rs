@@ -37,7 +37,7 @@ mod tests {
     use thuminal_screen_windows::{Screens, WindowsInput};
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, WindowEvent};
-    use winit::event_loop::{ActiveEventLoop, EventLoop};
+    use winit::event_loop::{ActiveEventLoop, DeviceEvents, EventLoop};
     use winit::platform::pump_events::EventLoopExtPumpEvents;
     use winit::platform::windows::EventLoopBuilderExtWindows;
     use winit::window::{WindowId, WindowLevel};
@@ -81,6 +81,8 @@ mod tests {
     #[test]
     fn every_key_comes_back_even_the_ones_windows_takes() {
         let mut events = EventLoop::builder().with_any_thread(true).build().unwrap();
+        // 보는 창(`view::run`)과 같게 한다. 켜 두면 훅이 불리지 않는다
+        events.listen_device_events(DeviceEvents::Never);
         let mut app = App::default();
         let mut pump = |app: &mut App, ms: u64, done: &dyn Fn(&App) -> bool| {
             let until = Instant::now() + Duration::from_millis(ms);

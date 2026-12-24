@@ -150,6 +150,9 @@ fn send(window: isize, k: &KBDLLHOOKSTRUCT, repeat: bool) -> LPARAM {
         }
         // 훅에서는 오른쪽 Shift 에도 확장 표시가 붙는다
         (s, VK_RSHIFT) => (s, false),
+        // 둘은 스캔 코드가 같고 확장 표시로만 갈린다. 프로그램이 넣은 NumLock 에는 표시가 없다
+        (s, VK_NUMLOCK) => (s, true),
+        (s, VK_PAUSE) => (s, false),
         (s, _) => (s, k.flags.contains(LLKHF_EXTENDED)),
     };
     let base = 1 | scan << 16 | u32::from(extended) << 24;

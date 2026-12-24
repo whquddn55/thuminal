@@ -82,6 +82,9 @@ impl Grab for Dxgi {
         } else {
             self.picture.copy_from(&source);
         }
+        // 옮기는 명령을 GPU 에 보낸 뒤에 돌려준다. 돌려준 그림에는 Windows 가 다음 화면을 그린다
+        // SAFETY: 쌓인 명령을 보내기만 한다
+        unsafe { self.picture.gpu.context.Flush() };
         self.give_back();
         Ok(true)
     }

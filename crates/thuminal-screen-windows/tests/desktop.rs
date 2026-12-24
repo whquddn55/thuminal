@@ -542,16 +542,25 @@ async fn watches_and_controls_over_the_network() {
     let (tx, seen) = mpsc::channel();
     let tx = Mutex::new(tx);
     let viewer = Viewer::connect(addr, &id.fingerprint, "표".into(), codecs, Arc::new(move |e| drop(tx.lock().unwrap().send(e)))).await.unwrap();
+    let (x, y) = ((board.center().0 - main.x) as usize, (board.center().1 - main.y) as usize);
     let wait = |what: &str, f: &mut dyn FnMut(Event) -> bool| {
-        let until = Instant::now() + Duration::from_secs(10);
-        while let Ok(e) = seen.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        let from = Instant::now();
+        let mut came = Vec::new();
+        while let Ok(e) = seen.recv_timeout(Duration::from_secs(10).saturating_sub(from.elapsed())) {
+            came.push(match &e {
+                Event::Frame(f) => format!("{}ms 화면 {}×{} {:02x?}", from.elapsed().as_millis(), f.picture.width, f.picture.height, rgb_at(&f.picture, x, y)),
+                Event::Cursor(_) => "포인터".into(),
+                e => format!("{e:?}"),
+            });
             if f(e) {
                 return;
             }
         }
-        panic!("{what} 을(를) 받지 못했다");
+        // 화면에 정말 무엇이 떠 있었나
+        let mut c = Screens::only(Some(Way::Gdi)).open(main.id).unwrap();
+        save("missed.png", &c.last().unwrap());
+        panic!("{what} 을(를) 받지 못했다. 온 것: {came:#?}");
     };
-    let (x, y) = ((board.center().0 - main.x) as usize, (board.center().1 - main.y) as usize);
     let shows = |e: Event, want: u32| {
         let Event::Frame(f) = e else { return false };
         let [_, r, g, b] = want.to_be_bytes();
@@ -595,4 +604,44 @@ async fn watches_and_controls_over_the_network() {
     drop(viewer);
     assert_eq!(next(&heard, "떼기", |m| m == WM_KEYUP).1, 0x41);
     *HEARD.lock().unwrap() = None;
+}
+
+const LOSE_GPU: &str = "THUMINAL_TEST_LOSE_GPU";
+
+/// 다음 시험이 따로 띄우는 프로세스. GPU 가 없는 VM 에서는 해상도를 되돌릴 때 가짜 GPU 가 사라진다
+#[test]
+fn watches_while_the_gpu_goes_away() {
+    if std::env::var_os(LOSE_GPU).is_none() {
+        return;
+    }
+    let (screens, main) = (Screens::only(Some(Way::Wgc)), main_size());
+    let id = screens.monitors().unwrap().into_iter().find(|m| m.primary).unwrap().id;
+    let want = if main == (1280, 720) { (1920, 1080) } else { (1280, 720) };
+    let mut c = screens.open(id).unwrap();
+    let mut watch = |ms: u64| {
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_millis(ms) {
+            let _ = c.next(Duration::from_millis(16));
+            // 인코딩하느라 늦는 만큼
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let held = screens.fit(id, want.0, want.1).unwrap();
+    watch(400);
+    drop(held);
+    watch(1200);
+}
+
+/// 잡던 GPU 가 사라져도 프로세스가 죽지 않는다. `wgc.rs` 의 `Guard` 가 없으면 GraphicsCapture.dll 이 죽인다
+#[test]
+fn losing_the_gpu_does_not_kill_the_process() {
+    let _one = alone();
+    if !Screens::default().can_fit() || Screens::only(Some(Way::Wgc)).open(Screens::default().monitors().unwrap()[0].id).is_err() {
+        println!("GPU 를 잃는 것은 시험하지 못했다");
+        return;
+    }
+    for n in 0..5 {
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["watches_while_the_gpu_goes_away", "--exact"]).env(LOSE_GPU, "1").output().unwrap();
+        assert!(out.status.success(), "{n}번째: {} {}", out.status, String::from_utf8_lossy(&out.stderr));
+    }
 }

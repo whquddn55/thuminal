@@ -13,12 +13,15 @@ const RIGHT: u16 = 4;
 /// 창 라이브러리가 이름을 모르는 X 키 기호 (`X11/keysymdef.h`)
 const XK_HANGUL: u32 = 0xff31;
 const XK_HANJA: u32 = 0xff34;
+/// 창 라이브러리는 자판 배열이 한국어일 때만 이 가상 키를 한/영 · 한자로 안다 (`winuser.h`)
+const VK_HANGUL: u16 = 0x15;
+const VK_HANJA: u16 = 0x19;
 
 /// 한/영 전환은 자리가 아니라 뜻을 보낸다: 오른쪽 Alt 를 한/영으로 쓰는 배열이어도 상대는 한/영 키를 받는다
 pub fn hid(physical: PhysicalKey, logical: &Key) -> Option<u16> {
     match logical {
-        Key::Named(NamedKey::HangulMode) | Key::Unidentified(NativeKey::Xkb(XK_HANGUL)) => return Some(HANGUL),
-        Key::Named(NamedKey::HanjaMode) | Key::Unidentified(NativeKey::Xkb(XK_HANJA)) => return Some(HANJA),
+        Key::Named(NamedKey::HangulMode) | Key::Unidentified(NativeKey::Xkb(XK_HANGUL) | NativeKey::Windows(VK_HANGUL)) => return Some(HANGUL),
+        Key::Named(NamedKey::HanjaMode) | Key::Unidentified(NativeKey::Xkb(XK_HANJA) | NativeKey::Windows(VK_HANJA)) => return Some(HANJA),
         _ => {}
     }
     let PhysicalKey::Code(code) = physical else { return None };
@@ -48,7 +51,7 @@ pub fn own_modifiers(mut down: impl FnMut(u16) -> bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use winit::keyboard::KeyCode;
+    use winit::keyboard::{KeyCode, NativeKeyCode};
 
     use super::*;
 
@@ -61,6 +64,7 @@ mod tests {
         assert_eq!(hid(PhysicalKey::Code(KeyCode::AltRight), &Key::Named(NamedKey::HangulMode)), Some(HANGUL));
         assert_eq!(hid(PhysicalKey::Code(KeyCode::AltRight), &Key::Unidentified(NativeKey::Xkb(0xff31))), Some(HANGUL));
         assert_eq!(hid(PhysicalKey::Code(KeyCode::Lang1), &plain), Some(HANGUL));
+        assert_eq!(hid(PhysicalKey::Unidentified(NativeKeyCode::Unidentified), &Key::Unidentified(NativeKey::Windows(0x19))), Some(HANJA));
     }
 
     #[test]

@@ -59,6 +59,9 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
         return Err("화면이 있는 곳에서 실행해 주세요. 이 셸에는 연결된 화면이 없어요 (DISPLAY가 비어 있어요)".into());
     }
     let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| text(&e))?;
+    // 창 라이브러리는 장치 이벤트를 주려고 raw input 을 등록하는데, 그러면 Windows 가 이 프로세스의 키보드 훅(`grab`)을 부르지 않는다
+    #[cfg(windows)]
+    event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
     let speaker = Arc::new(Speaker::new(adapters::speakers()));
     let link = Link::start(target.clone(), event_loop.create_proxy(), speaker.clone()).map_err(|e| text(&e))?;
     let store = Store::new(paths.home.join("screen-view.json"));
