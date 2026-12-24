@@ -150,14 +150,17 @@ jobs:
       - run: mkdir -p target/screen-probe
       - run: cargo clippy -p "$OS_CRATE" --all-targets
       - run: cargo test -p "$OS_CRATE" -p thuminal-screen-core -p thuminal-codec-openh264 --no-fail-fast -- --nocapture
+        timeout-minutes: 10
         env:
           RUST_BACKTRACE: 1
           THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
       # 어댑터 시험이 하나 실패해도 실행 파일까지 본다
-      - run: cargo clippy -p thuminal-screen --all-targets
+      - run: cargo clippy -p thuminal-screen ${{ matrix.os == 'windows-2025' && '--bins' || '--all-targets' }}
         if: ${{ !cancelled() }}
+      # windows-2025 의 clang 은 libghostty-vt 를 빌드하지 못한다
       - run: cargo test -p thuminal-screen --no-fail-fast -- --nocapture
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.os != 'windows-2025' }}
+        timeout-minutes: 12
       - run: cargo build -p thuminal-screen
         if: ${{ !cancelled() }}
       # 이 컴퓨터에서 잡기 · 코덱이 얼마나 되는지. 화면이 없는 컴퓨터여도 나머지는 잰다

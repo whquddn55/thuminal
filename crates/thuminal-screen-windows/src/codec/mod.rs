@@ -318,6 +318,14 @@ mod tests {
         assert!(enc.fits(&Picture::on_gpu(w as u32, h as u32, &other)).is_err());
     }
 
+    /// (임시 실험) 견본이 늦게 풀리는 일이 얼마나 잦나
+    #[test]
+    fn lab_late_samples() {
+        let all: Vec<_> = (0..4).map(|_| std::thread::spawn(|| (0..40).filter_map(|_| MfDecoder::new(mf().unwrap(), Codec::H264, None).unwrap().check(Codec::H264).err().map(|e| e.to_string())).collect::<Vec<_>>())).collect();
+        let bad: Vec<_> = all.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        println!("[lab] 견본 160번 가운데 안 풀린 것 {}: {:?}", bad.len(), bad.first());
+    }
+
     #[test]
     fn sample_decodes_with_the_right_colors() {
         let mut d = MfDecoder::new(mf().unwrap(), Codec::H264, None).unwrap();

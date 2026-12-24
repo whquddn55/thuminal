@@ -40,7 +40,7 @@ mod tests {
     use winit::event_loop::{ActiveEventLoop, EventLoop};
     use winit::platform::pump_events::EventLoopExtPumpEvents;
     use winit::platform::windows::EventLoopBuilderExtWindows;
-    use winit::window::WindowId;
+    use winit::window::{WindowId, WindowLevel};
 
     use super::*;
     use crate::view::keys::hid;
@@ -56,7 +56,8 @@ mod tests {
 
     impl ApplicationHandler for App {
         fn resumed(&mut self, events: &ActiveEventLoop) {
-            let w = events.create_window(Window::default_attributes().with_title("thuminal 키 시험")).unwrap();
+            // 맨 위에 둔다. 가려져 있으면 아래에서 누르는 것이 남의 창에 간다 (CI 는 제 콘솔이 눌리면 통째로 멈춘다)
+            let w = events.create_window(Window::default_attributes().with_title("thuminal 키 시험").with_window_level(WindowLevel::AlwaysOnTop)).unwrap();
             w.focus_window();
             self.window = Some(w);
         }
@@ -119,6 +120,7 @@ mod tests {
             .collect();
         let mut wrong = Vec::new();
         for chord in chords {
+            assert!(app.focused, "포커스를 잃었다. 남의 창에 키를 넣지 않는다. 지금까지: {wrong:#?}");
             app.keys.clear();
             press(&mut input, &chord);
             let want: Vec<_> = chord.iter().map(|k| (*k, true)).chain(chord.iter().rev().map(|k| (*k, false))).collect();

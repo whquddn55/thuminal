@@ -202,9 +202,10 @@ fn every_way_sees_the_desktop() {
     }
     println!("되는 길: {works:?}");
     assert!(works.contains(&Way::Gdi), "GDI 는 어디서나 돼야 한다");
-    // 정하지 않으면 되는 것 가운데 앞의 것을 쓴다
+    // 정하지 않으면 스스로 고른다. GPU 가 없는 VM 이면 GDI 다
     let c = Screens::default().open(main.id).unwrap();
-    assert_eq!(c.name(), works[0].name());
+    println!("고른 길: {}", c.name());
+    assert!(works.iter().any(|w| w.name() == c.name()));
 }
 
 /// 창이 받은 것을 듣는다

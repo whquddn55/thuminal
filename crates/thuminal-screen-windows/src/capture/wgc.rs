@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use thuminal_screen_core::{Picture, Result, ScreenError};
@@ -12,8 +13,10 @@ use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFrameP
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Foundation::WAIT_OBJECT_0;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device4, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::core::{IInspectable, Interface};
@@ -40,6 +43,7 @@ pub struct Wgc {
     size: SizeInt32,
     gain: f32,
     picture: Option<Texture>,
+    _guard: Option<Guard>,
 }
 
 impl Wgc {
@@ -77,8 +81,9 @@ impl Wgc {
             Ok(())
         }))
         .map_err(&f)?;
+        let _guard = Guard::new(&gpu, &pool, &arrived);
         session.StartCapture().map_err(&f)?;
-        Ok(Self { painter: Painter::new(&gpu)?, gpu, device, pool, session, _item: item, arrived, closed, format, size, gain, picture: None })
+        Ok(Self { painter: Painter::new(&gpu)?, gpu, device, pool, session, _item: item, arrived, closed, format, size, gain, picture: None, _guard })
     }
 
     /// 쌓인 것 가운데 가장 새 장. 앞의 것은 버린다
@@ -145,24 +150,54 @@ impl Grab for Wgc {
 
 impl Drop for Wgc {
     fn drop(&mut self) {
-        // (임시 실험) GPU 를 잃은 뒤 어떻게 닫아야 GraphicsCapture.dll 이 죽지 않나
-        let how = std::env::var("THUMINAL_LAB_DROP").unwrap_or_default();
-        let lost = self.gpu.lost().is_some();
-        eprintln!("[lab] 닫는다: 잃음 {lost}, 방법 {how}");
-        match how.as_str() {
-            "pool-first" => {
-                let _ = self.pool.Close();
-                let _ = self.session.Close();
+        // 버퍼를 먼저 닫는다. GPU 를 잃었을 때 까닭은 `Guard` 에 적었다
+        let _ = self.pool.Close();
+        let _ = self.session.Close();
+    }
+}
+
+/// GPU 를 잃으면(드라이버 업데이트 · 다시 시작 · VM 의 해상도 변경) 바로 버퍼를 닫는다.
+///
+/// 닫지 않으면 다음 장이 올 때 GraphicsCapture.dll 이 자기 스레드에서 잡지 않은 예외를 던져 프로세스가 통째로 죽는다
+/// (Windows Server 2022 · 2025 에서 확인했다). 잡는 스레드는 인코딩하느라 한 장만큼 늦을 수 있어 따로 지켜본다
+struct Guard {
+    /// 장치가 알림을 거둘 때까지 살아 있어야 한다
+    _removed: Arc<Signal>,
+    stop: Arc<Signal>,
+    thread: Option<JoinHandle<()>>,
+    device: ID3D11Device4,
+    cookie: u32,
+}
+
+impl Guard {
+    /// 옛 Windows 라 알림을 받지 못하면 `None`. 그때는 잡는 스레드가 보고 닫는다
+    fn new(gpu: &Gpu, pool: &Direct3D11CaptureFramePool, arrived: &Arc<Signal>) -> Option<Self> {
+        let device: ID3D11Device4 = gpu.device.cast().ok()?;
+        let (stop, removed) = (Arc::new(Signal::new().ok()?), Arc::new(Signal::new().ok()?));
+        // SAFETY: 알림 개체는 이 값이 들고 있고, 버릴 때 알림부터 거둔다
+        let cookie = unsafe { device.RegisterDeviceRemovedEvent(removed.raw()) }.ok()?;
+        let (gone, ended, pool, arrived) = (removed.clone(), stop.clone(), pool.clone(), arrived.clone());
+        let thread = std::thread::Builder::new().name("screen-gpu".into()).spawn(move || {
+            // SAFETY: 이 스레드가 든 손잡이들이다. 0 번은 GPU 를 잃은 것, 나머지는 그만두라는 것이다
+            if unsafe { WaitForMultipleObjects(&[gone.raw(), ended.raw()], false, INFINITE) } == WAIT_OBJECT_0 {
+                let _ = pool.Close();
+                arrived.set();
             }
-            "leak" if lost => std::mem::forget((self.pool.clone(), self.session.clone(), self._item.clone(), self.device.clone())),
-            "session-only" if lost => {
-                let _ = self.session.Close();
-                std::mem::forget((self.pool.clone(), self.device.clone()));
-            }
-            _ => {
-                let _ = self.session.Close();
-                let _ = self.pool.Close();
-            }
+        });
+        // 스레드를 만들지 못하면 여기서 버려지며 알림도 거둔다
+        let mut me = Self { _removed: removed, stop, thread: None, device, cookie };
+        me.thread = Some(thread.ok()?);
+        Some(me)
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // SAFETY: 이 장치에서 받은 번호다
+        unsafe { self.device.UnregisterDeviceRemoved(self.cookie) };
+        self.stop.set();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
     }
 }

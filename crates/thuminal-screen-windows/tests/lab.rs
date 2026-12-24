@@ -48,15 +48,16 @@ fn a_wgc_child() {
 #[test]
 fn b_wgc_ways_to_close() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    for how in ["now", "pool-first", "leak", "session-only"] {
-        let ends: Vec<_> = (0..5)
+    {
+        let how = "now";
+        let ends: Vec<_> = (0..16)
             .map(|_| {
                 let out = Command::new(std::env::current_exe().unwrap()).args(["a_wgc_child", "--exact", "--nocapture"]).env("THUMINAL_LAB_CHILD", "1").env("THUMINAL_LAB_DROP", how).output().unwrap();
                 let err = String::from_utf8_lossy(&out.stderr).into_owned();
-                (out.status.code().map(|c| format!("{c:x}")), err.matches("잃음 true").count(), err.matches("잃음 false").count())
+                (out.status.code().map(|c| format!("{c:x}")), err.matches("panicked").count())
             })
             .collect();
-        println!("[lab] {how}: (끝난 코드, 잃고 닫은 수, 그냥 닫은 수) {ends:?}");
+        println!("[lab] {how}: (끝난 코드, 패닉) {ends:?}");
     }
 }
 

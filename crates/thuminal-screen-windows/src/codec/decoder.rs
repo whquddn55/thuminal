@@ -1,6 +1,7 @@
 //! Media Foundation 디코더. 그래픽 카드가 풀고(DXVA), 푼 그림을 내려받아 준다.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use thuminal_screen_core::{Codec, Decoded, Result, ScreenError, VideoDecoder};
 use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, D3D11_TEXTURE2D_DESC, D3D11_VIDEO_DECODER_DESC, ID3D11Texture2D, ID3D11VideoDevice};
@@ -16,6 +17,9 @@ use crate::system::failed;
 
 /// 이 크기까지 풀 수 있어야 GPU 디코더를 쓴다
 const LARGEST: (u32, u32) = (3840, 2160);
+
+/// 바로 달라고 해도 안에서 다른 스레드가 푸느라 한 박자 늦게 내놓는 디코더가 있다. 이만큼은 기다린다
+const SETTLE: Duration = Duration::from_millis(12);
 
 /// 이 GPU 가 그 코덱을 4K 까지 푼다
 pub fn accelerates(gpu: &Gpu, codec: Codec) -> bool {
@@ -131,7 +135,7 @@ impl MfDecoder {
 
     fn drain(&mut self) -> Result<Option<Decoded>> {
         let f = failed("프레임을 풀지 못했다");
-        let mut last = None;
+        let (mut last, from) = (None, Instant::now());
         loop {
             // SAFETY: 읽기만 한다
             let info = unsafe { self.open.transform.GetOutputStreamInfo(0) }.map_err(&f)?;
@@ -140,6 +144,7 @@ impl MfDecoder {
             match pull(&self.open.transform, 0, own).map_err(&f)? {
                 Out::Sample(s) => last = Some(self.read(&s)?),
                 Out::Changed => self.choose()?,
+                Out::Empty if last.is_none() && from.elapsed() < SETTLE => std::thread::sleep(Duration::from_millis(1)),
                 Out::Empty => return Ok(last),
             }
         }
