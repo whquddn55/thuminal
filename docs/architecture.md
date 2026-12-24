@@ -54,8 +54,8 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 렌더러 | `term-core` 의 `Renderer` | WebGL2 글자 그림판 | WebGPU, Canvas |
 | 앱 껍데기 | `term-core` 의 `HostApi` | Tauri, 브라우저(`apps/web`) | Electron |
 | 버전 관리 | `thuminal_workspace::Vcs` | git 명령 | libgit2, jj |
-| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST) | Windows, macOS, Wayland |
-| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264 | 하드웨어 (FFmpeg) |
+| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), macOS (ScreenCaptureKit · CGEvent) | Windows, Wayland |
+| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, macOS VideoToolbox (H.264 · HEVC) | Linux 하드웨어 |
 
 ## 데몬 (`thuminald`)
 
@@ -190,9 +190,13 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **끊기면** 창은 남아 저절로 다시 연결한다. 상대가 끊거나 막은 것이면 다시 붙지 않고 까닭과 [다시 연결]을 보인다.
 - **꺼진 화면을 깨운다**: 상대가 붙으면 모니터를 읽기 전에 화면을 켜고, 보고 있는 동안 화면 보호기와 절전을 막는다 (`ScreenSource::keep_awake`). 모두 나가면 되돌리고, 도우미가 죽어도 남지 않는다. 잠금은 풀지 않는다.
 - **CPU 로 인코딩한다**. 그래서 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
-- 지금 화면을 내보내는 것은 Linux X11 뿐이다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면 · Wayland · 소리는 아직 없다.
+- 화면을 내보내는 것은 Linux X11 과 macOS 다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면 · Wayland 는 아직 없다.
+- **macOS 는 도우미 앱으로 띄운다**. 화면 기록 · 손쉬운 사용 권한은 책임 프로세스의 번들 id 와 인증서에 붙는다. 그래서 `thuminal-screen` 을 고정 번들 id(`dev.thuminal.screen`, 개발 빌드는 `.dev`)의 `thuminal-screen.app` 에 넣어 thuminal.app 과 같은 인증서로 서명하고(`scripts/bundle-screen-app.sh`), 데몬이 `open -W -n -g` 로 띄워 도우미가 권한의 주인이 되게 한다. 앱을 업데이트하거나 `runtime/` 으로 복사해도 id 와 인증서가 같아 권한이 남는다. ad-hoc 서명이면 실행 파일이 바뀔 때마다 다시 묻는다. 보는 창은 앱이 바로 실행하므로 스스로 책임을 넘겨받아 다시 뜬다 (`screen-macos/src/app.rs` `own_permissions`).
+- **macOS 권한이 없으면** 처음 한 번 시스템 권한 창을 띄우고 보는 쪽 창에 어디서 켜는지 보인다. 이미 도는 프로세스는 화면 기록을 새로 허락받아도 모르므로, 도우미가 2초마다 자식 프로세스로 물어 허락됐으면 스스로 끝난다. 보는 창은 저절로 다시 붙는다. 앱이 업데이트돼 실행 파일이 바뀐 때도 보는 사람이 없으면 끝난다 (`access.rs`, `screen/src/host.rs`). `thuminal-screen permissions` 가 지금 상태를 찍는다.
+- **macOS 화면**은 ScreenCaptureKit(12.3 부터, 소리는 13 부터)으로 sRGB · BT.709 의 NV12 를 받아 그대로 VideoToolbox 에 넣는다. 하드웨어 인코더가 없으면 BGRA 로 받아 OpenH264 로 보낸다. ScreenCaptureKit 은 약하게 이어 그보다 낮은 macOS 에서도 보는 창은 뜬다 (`screen/build.rs`).
+- **macOS 한/영**: 받는 맥은 입력 소스를 억지로 고르지 않고 그 맥의 전환 단축키(`com.apple.symbolichotkeys` 60 · 61)를 읽어 그대로 누른 뒤 소스가 바뀔 때까지(200ms 까지) 다음 글자를 세워 둔다. 바뀌지 않을 때만 `TISSelectInputSource` 로 고른다. 보내는 맥은 전환이 키로 오지 않으므로(⌃Space 는 시스템이 먹고 CapsLock · 🌐 는 입력 소스만 바뀐다) 전환 단축키와 입력 소스 변경을 둘 다 보고 한/영 키로 바꿔 보낸다 (`screen-macos/src/source.rs`, `screen/src/view/hangul.rs`). 누르고 있는 키의 되풀이와 화살표 · F키의 장식 플래그도 받는 쪽이 만든다. macOS 는 넣은 이벤트에 붙여 주지 않는다 (`keys.rs`).
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
-- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키를 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다.
+- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키를 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다. `cargo test -p thuminal-screen-macos` 의 `live` 는 자기 창을 띄워 잡고 그 창에 키 · 한글을 넣어 본다. 포인터와 입력 소스를 움직이므로 CI 나 `THUMINAL_LIVE=1` 에서만 돈다. 브랜치 `feat/screen-macos*` · `feat/screen-windows*` 에 push 하면 `screen.yml` 이 그 OS 에서 이것들을 돌린다.
 
 ## 데이터 폴더
 
@@ -254,4 +258,4 @@ shell/              셸 통합 파일, claude 실행기(claude-launch), 프로�
 
 ## 앱 번들
 
-`scripts/build-app.sh` 가 `thuminal.app` 을 만든다. 데몬(`thuminald`)과 CLI(`thuminal`), 원격 제어(`thuminal-screen`)가 `Contents/MacOS` 에 함께 들어가고, 앱과 CLI 는 자기 옆의 `thuminald` 를 띄운다. 원격 접속 웹 화면은 `Contents/Resources/web` 에 들어간다 (Android SDK 가 있으면 안드로이드 앱도 그 안 `download/` 에). 개발할 때는 `pnpm dev` (데이터 폴더 `~/scratch/thuminal/main/dev-home`).
+`scripts/build-app.sh` 가 `thuminal.app` 을 만든다. 데몬(`thuminald`)과 CLI(`thuminal`), 원격 제어(`thuminal-screen`)가 `Contents/MacOS` 에 함께 들어가고, 앱과 CLI 는 자기 옆의 `thuminald` 를 띄운다. macOS 만 원격 제어를 `Contents/Helpers/thuminal-screen.app` 에 둔다 (`tauri.macos.conf.json`). 안쪽 앱을 먼저 서명하므로 인증서를 사이드카 준비보다 먼저 정한다. 원격 접속 웹 화면은 `Contents/Resources/web` 에 들어간다 (Android SDK 가 있으면 안드로이드 앱도 그 안 `download/` 에). 개발할 때는 `pnpm dev` (데이터 폴더 `~/scratch/thuminal/main/dev-home`).

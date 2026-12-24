@@ -30,6 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: screen
+          cache-on-failure: true
       - name: nasm
         if: runner.os == 'Windows'
         run: |
@@ -41,14 +42,16 @@ jobs:
         env:
           RUST_BACKTRACE: 1
           THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
+      # 어댑터 시험이 하나 실패해도 실행 파일까지 본다
       - run: cargo clippy -p thuminal-screen --bins
+        if: ${{ !cancelled() }}
       - run: cargo build -p thuminal-screen
       # 이 컴퓨터에서 잡기 · 코덱이 얼마나 되는지. 화면이 없는 컴퓨터여도 나머지는 잰다
       - name: 재기
         run: target/debug/thuminal-screen probe --save target/screen-probe | tee target/screen-probe/probe.txt
       # macOS 도우미 앱: 서명이 맞고, ScreenCaptureKit 이 약하게 이어지고, LaunchServices 로 떠서 권한을 답한다
       - name: 도우미 앱
-        if: runner.os == 'macOS' && !cancelled()
+        if: runner.os == 'macOS'
         run: |
           scripts/bundle-screen-app.sh target/debug/thuminal-screen target/screen-app debug
           app="$PWD/target/screen-app/thuminal-screen.app"

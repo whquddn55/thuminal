@@ -20,7 +20,7 @@ mod live {
 
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSTextView, NSView, NSWindow, NSWindowStyleMask};
+    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSTextView, NSWindow, NSWindowStyleMask};
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGEvent, CGMainDisplayID, CGDisplayBounds};
     use objc2_foundation::NSString;
@@ -34,7 +34,6 @@ mod live {
     struct Stage {
         window: Retained<NSWindow>,
         text: Retained<NSTextView>,
-        paint: Retained<NSView>,
         seen: std::rc::Rc<RefCell<Vec<String>>>,
     }
 
@@ -103,9 +102,6 @@ mod live {
             text.setAutomaticSpellingCorrectionEnabled(false);
             text.setAutomaticTextReplacementEnabled(false);
             content.addSubview(&text);
-            let paint = NSView::initWithFrame(NSView::alloc(mtm), CGRect::new(CGPoint::new(600.0, 0.0), CGSize::new(40.0, 40.0)));
-            paint.setWantsLayer(true);
-            content.addSubview(&paint);
             window.makeKeyAndOrderFront(None);
             #[expect(deprecated)]
             NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
@@ -122,7 +118,7 @@ mod live {
             // SAFETY: 주 스레드에서 불리는 블록이고, 받은 이벤트를 그대로 돌려준다
             let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::Any, &look) };
             std::mem::forget(monitor);
-            STAGE.with_borrow_mut(|s| *s = Some(Stage { window, text, paint, seen }));
+            STAGE.with_borrow_mut(|s| *s = Some(Stage { window, text, seen }));
         });
         std::thread::sleep(Duration::from_millis(800));
     }
@@ -208,11 +204,11 @@ mod live {
             println!("  포인터 {}×{} 끝 ({}, {})", p.width, p.height, p.hot_x, p.hot_y);
             save("mac-cursor.png", p.width as u32, p.height as u32, &p.rgba);
         }
-        // 한 구석을 계속 바꾸며 몇 장이 오는지 센다
+        // 창의 색을 계속 바꾸며 몇 장이 오는지 센다
         let (started, mut frames, mut gaps, mut last) = (Instant::now(), 0, Vec::new(), Instant::now());
         while started.elapsed() < Duration::from_secs(2) {
             let v = (frames % 20) as f64 / 20.0;
-            stage(move |s, _| s.paint.layer().unwrap().setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(v, 1.0 - v, 0.5, 1.0).CGColor())));
+            stage(move |s, _| s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(v, 1.0 - v, 0.5, 1.0))));
             if c.next(Duration::from_millis(50)).map_err(text)?.is_some() {
                 frames += 1;
                 gaps.push(last.elapsed().as_micros());
