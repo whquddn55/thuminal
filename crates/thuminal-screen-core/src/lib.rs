@@ -1,0 +1,172 @@
+//! 원격 제어의 뼈대.
+//!
+//! 화면을 내는 쪽([`host`])과 보는 쪽([`viewer`])은 OS 를 모른다. 화면 잡기 · 입력 · 코덱은 여기 trait 으로만 부르고,
+//! 어댑터는 실행 파일(`thuminal-screen`)이 고른다.
+//!
+//! 연결은 QUIC 하나다 ([`net`]). 그 안에서 길을 셋으로 나눈다 ([`wire`]):
+//! - 제어 스트림(양방향 하나): 모니터 목록, 열기 · 닫기, 키와 단추. 순서가 지켜진다.
+//! - 화면 스트림(프레임마다 단방향 하나): 한 프레임이 늦어도 다음 프레임을 막지 않는다.
+//! - 데이터그램: 마우스 이동. 잃어버려도 다음 것이 덮는다.
+
+pub mod convert;
+pub mod host;
+pub mod keys;
+pub mod net;
+pub mod rate;
+pub mod viewer;
+pub mod wire;
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ScreenError {
+    /// 이 컴퓨터에서 쓸 수 없다 (화면이 없다, 권한이 없다). 글은 보는 쪽 화면에 그대로 뜬다
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl ScreenError {
+    pub fn other(e: impl std::fmt::Display) -> Self {
+        Self::Other(e.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, ScreenError>;
+
+/// 모니터 하나. 자리와 크기는 그 화면의 실제 픽셀이다
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Monitor {
+    /// 이 컴퓨터 안에서 모니터를 가리키는 번호. 꽂고 빼도 같은 모니터면 같다
+    pub id: u32,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default = "one")]
+    pub scale: f32,
+    /// 주사율(Hz). 모르면 0
+    #[serde(default)]
+    pub refresh: f32,
+    #[serde(default)]
+    pub primary: bool,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// 잡은 화면 한 장 (BGRA, 위에서 아래로). 어댑터의 버퍼를 빌려 쓴다
+#[derive(Debug, Clone, Copy)]
+pub struct Picture<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// 한 줄의 바이트 수
+    pub stride: usize,
+    pub data: &'a [u8],
+}
+
+/// 마우스 포인터 그림 (RGBA, 알파를 곱하지 않은 값). 화면 그림에는 포인터를 그리지 않고 따로 보내, 보는 쪽이 제 포인터로 그린다
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Cursor {
+    pub width: u16,
+    pub height: u16,
+    pub hot_x: u16,
+    pub hot_y: u16,
+    /// 비었으면 포인터를 숨긴 것이다
+    pub rgba: Vec<u8>,
+}
+
+/// 화면을 잡는 어댑터
+pub trait ScreenSource: Send + Sync {
+    /// 지금 꽂힌 모니터들
+    fn monitors(&self) -> Result<Vec<Monitor>>;
+    /// 모니터 하나를 잡기 시작한다. 잡는 스레드에서 부른다
+    fn open(&self, monitor: u32) -> Result<Box<dyn Capture>>;
+}
+
+/// 모니터 하나를 잡고 있는 것. 한 스레드에서만 쓴다
+pub trait Capture {
+    /// 화면이 바뀔 때까지 `timeout` 만큼 기다렸다가 준다. 바뀌지 않았으면 `None`
+    fn next(&mut self, timeout: Duration) -> Result<Option<Picture<'_>>>;
+    /// 마지막으로 준 그림을 다시 준다 (바뀌지 않은 화면을 또렷하게 다시 보내거나 키 프레임을 만들 때)
+    fn last(&mut self) -> Option<Picture<'_>>;
+    /// 포인터 모양이 바뀌었으면 준다
+    fn cursor(&mut self) -> Option<Cursor>;
+}
+
+/// 입력을 넣는 어댑터. 한 스레드에서만 쓴다
+pub trait InputSink: Send {
+    /// 모니터 안 자리(0~1)로 포인터를 옮긴다
+    fn move_to(&mut self, monitor: u32, x: f32, y: f32) -> Result<()>;
+    fn button(&mut self, button: MouseButton, down: bool) -> Result<()>;
+    /// 휠. 한 칸이 1.0 이고 아래 · 오른쪽이 양수다
+    fn wheel(&mut self, dx: f32, dy: f32) -> Result<()>;
+    /// 물리 키 (USB HID 키보드 사용 번호, [`keys`])
+    fn key(&mut self, hid: u16, down: bool) -> Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Codec {
+    H264,
+    Hevc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EncoderConfig {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub bitrate: u32,
+}
+
+/// 인코딩한 프레임 하나 (Annex B)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Packet {
+    pub key: bool,
+    pub data: Vec<u8>,
+}
+
+pub trait VideoEncoder {
+    /// 한 장을 인코딩한다. `key` 면 앞 프레임 없이 풀리는 프레임으로 만든다. 인코더가 건너뛰면 `None`
+    fn encode(&mut self, picture: &Picture<'_>, key: bool) -> Result<Option<Packet>>;
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<()>;
+}
+
+/// 푼 프레임 (I420, BT.709 · 좁은 범위)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
+}
+
+pub trait VideoDecoder: Send {
+    fn decode(&mut self, data: &[u8]) -> Result<Option<Decoded>>;
+}
+
+/// 코덱을 만드는 곳. 하드웨어를 먼저 써 보고 안 되면 소프트웨어로 만드는 일은 어댑터가 한다
+pub trait Codecs: Send + Sync {
+    /// 풀 수 있는 코덱, 좋아하는 차례
+    fn decodes(&self) -> Vec<Codec>;
+    /// 상대가 풀 수 있는 것 가운데 하나로 인코더를 만든다
+    fn encoder(&self, accepts: &[Codec], config: EncoderConfig) -> Result<(Codec, Box<dyn VideoEncoder>)>;
+    fn decoder(&self, codec: Codec) -> Result<Box<dyn VideoDecoder>>;
+}

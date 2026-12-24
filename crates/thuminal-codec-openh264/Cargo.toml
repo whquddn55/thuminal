@@ -1,0 +1,12 @@
+[package]
+name = "thuminal-codec-openh264"
+description = "OpenH264 소프트웨어 코덱 (하드웨어를 쓸 수 없을 때)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+openh264 = "0.9.10"
+openh264-sys2 = "0.9.10"
+thuminal-screen-core.workspace = true

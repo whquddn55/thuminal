@@ -1,0 +1,591 @@
+//! 화면을 내는 쪽.
+//!
+//! 연결 하나가 [`Session`] 하나다. 보는 쪽이 연 모니터마다 잡기 · 인코딩 스레드가 하나씩 돌고, 입력은 스레드 하나가 차례대로 넣는다.
+//!
+//! 인코딩한 프레임은 버리지 못한다 (다음 프레임이 그것을 바탕으로 풀린다). 그래서 길이 막히면 보내는 중인 프레임이
+//! [`IN_FLIGHT`] 아래로 줄 때까지 **인코딩을 하지 않고**, 자리가 나면 그때의 가장 새 화면을 인코딩한다.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use quinn::{Connection, Endpoint, VarInt};
+use tokio::sync::{mpsc, watch};
+use tracing::{info, warn};
+
+use crate::rate::Rate;
+use crate::wire::{Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
+use crate::{Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenSource};
+
+/// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다
+const IN_FLIGHT: usize = 3;
+const MAX_FPS: f32 = 60.0;
+/// 표를 쓸 수 있는 동안
+const TICKET_LIFE: Duration = Duration::from_secs(30);
+/// 화면이 멈추면 이 간격으로 몇 번 더 보내 또렷하게 만든다 (움직이는 동안은 비트가 모자라 흐리다)
+const REFINE_EVERY: Duration = Duration::from_millis(120);
+const REFINE: u32 = 4;
+/// 모니터를 꽂고 빼는 것을 보는 간격
+const MONITORS_EVERY: Duration = Duration::from_secs(2);
+
+/// 끊을 때 보는 쪽에 주는 까닭
+pub const CLOSE_DONE: u32 = 0;
+pub const CLOSE_REFUSED: u32 = 1;
+/// 제어받는 쪽에서 [끊기]를 눌렀다
+pub const CLOSE_KICKED: u32 = 2;
+
+pub type InputFactory = Arc<dyn Fn() -> Result<Box<dyn InputSink>> + Send + Sync>;
+
+/// 이 컴퓨터의 어댑터들
+#[derive(Clone)]
+pub struct Parts {
+    pub name: String,
+    pub screen: Arc<dyn ScreenSource>,
+    pub input: InputFactory,
+    pub codecs: Arc<dyn Codecs>,
+}
+
+/// 지금 보고 있는 상대
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watcher {
+    pub id: u64,
+    pub name: String,
+}
+
+struct Ticket {
+    from: IpAddr,
+    name: String,
+    until: Instant,
+}
+
+pub struct Host {
+    parts: Parts,
+    tickets: Mutex<HashMap<String, Ticket>>,
+    next: AtomicU64,
+    watchers: watch::Sender<Vec<Watcher>>,
+    live: Mutex<HashMap<u64, Connection>>,
+    started: Instant,
+}
+
+impl Host {
+    pub fn new(parts: Parts) -> Arc<Self> {
+        Arc::new(Self {
+            parts,
+            tickets: Default::default(),
+            next: AtomicU64::new(1),
+            watchers: watch::channel(Vec::new()).0,
+            live: Default::default(),
+            started: Instant::now(),
+        })
+    }
+
+    /// 한 번 쓰는 표를 넣는다. `from` 에서 온 연결만 쓸 수 있다
+    pub fn admit(&self, ticket: String, from: IpAddr, name: String) {
+        let mut tickets = self.tickets.lock().unwrap();
+        let now = Instant::now();
+        tickets.retain(|_, t| t.until > now);
+        tickets.insert(ticket, Ticket { from: from.to_canonical(), name, until: now + TICKET_LIFE });
+    }
+
+    fn redeem(&self, ticket: &str, from: IpAddr) -> Option<String> {
+        let mut tickets = self.tickets.lock().unwrap();
+        let t = tickets.get(ticket)?;
+        if t.until <= Instant::now() || t.from != from.to_canonical() {
+            return None;
+        }
+        tickets.remove(ticket).map(|t| t.name)
+    }
+
+    pub fn watchers(&self) -> watch::Receiver<Vec<Watcher>> {
+        self.watchers.subscribe()
+    }
+
+    /// 보고 있는 상대를 끊는다. `None` 이면 모두
+    pub fn kick(&self, id: Option<u64>) {
+        for (i, conn) in self.live.lock().unwrap().iter() {
+            if id.is_none_or(|id| id == *i) {
+                conn.close(VarInt::from_u32(CLOSE_KICKED), "kicked".as_bytes());
+            }
+        }
+    }
+
+    /// 이 문으로 들어오는 연결을 받는다. 문이 닫히면 끝난다
+    pub async fn serve(self: Arc<Self>, endpoint: Endpoint) {
+        while let Some(incoming) = endpoint.accept().await {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let Ok(conn) = incoming.await else { return };
+                let from = conn.remote_address();
+                if let Err(e) = me.session(&conn).await {
+                    info!(event = "screen_session_error", %from, error = %e);
+                }
+                conn.close(VarInt::from_u32(CLOSE_DONE), b"");
+            });
+        }
+    }
+
+    async fn session(self: &Arc<Self>, conn: &Connection) -> std::io::Result<()> {
+        let hello = async {
+            let (tx, mut rx) = conn.accept_bi().await?;
+            let hello = read_message::<_, ToHost>(&mut rx).await?;
+            std::io::Result::Ok((tx, rx, hello))
+        };
+        // 표 없이 붙어만 있는 연결을 오래 두지 않는다
+        let (mut tx, mut rx, hello) = tokio::time::timeout(Duration::from_secs(5), hello).await.map_err(std::io::Error::other)??;
+        let Some(ToHost::Hello { ticket, codecs, version }) = hello else {
+            conn.close(VarInt::from_u32(CLOSE_REFUSED), b"hello");
+            return Ok(());
+        };
+        let Some(name) = self.redeem(&ticket, conn.remote_address().ip()) else {
+            warn!(event = "screen_refused", from = %conn.remote_address());
+            conn.close(VarInt::from_u32(CLOSE_REFUSED), b"ticket");
+            return Ok(());
+        };
+
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        info!(event = "screen_connected", id, from = %conn.remote_address(), viewer = %name, version);
+        let monitors = self.monitors().await;
+        let notice = monitors.as_ref().err().cloned();
+        let monitors = monitors.unwrap_or_default();
+        write_message(
+            &mut tx,
+            &ToViewer::Welcome { version: VERSION, name: self.parts.name.clone(), os: std::env::consts::OS.into(), monitors: monitors.clone() },
+        )
+        .await?;
+
+        self.live.lock().unwrap().insert(id, conn.clone());
+        self.watchers.send_modify(|w| w.push(Watcher { id, name }));
+        let _guard = Leave { host: self.clone(), id };
+
+        let (say, mut said) = mpsc::unbounded_channel::<ToViewer>();
+        if let Some(message) = notice {
+            let _ = say.send(ToViewer::Notice { message });
+        }
+        let writer = tokio::spawn(async move {
+            while let Some(m) = said.recv().await {
+                if write_message(&mut tx, &m).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let input = spawn_input(self.parts.input.clone(), say.clone());
+        let moves = tokio::spawn({
+            let (conn, input) = (conn.clone(), input.clone());
+            async move {
+                while let Ok(d) = conn.read_datagram().await {
+                    if let Some(m) = Move::decode(&d) {
+                        let _ = input.send(Input::Move(m));
+                    }
+                }
+            }
+        });
+        let watch_monitors = tokio::spawn({
+            let (me, say) = (self.clone(), say.clone());
+            async move {
+                let mut last = monitors;
+                loop {
+                    tokio::time::sleep(MONITORS_EVERY).await;
+                    if let Ok(now) = me.monitors().await
+                        && now != last
+                    {
+                        last = now.clone();
+                        if say.send(ToViewer::Monitors { monitors: now }).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut streams: HashMap<u32, Arc<Shared>> = HashMap::new();
+        // 닫았다 다시 열어도 번호를 이어 세어, 보는 쪽이 옛 프레임을 새것으로 보지 않게 한다
+        let mut counters: HashMap<u32, Arc<AtomicU64>> = HashMap::new();
+        let mut limit = 0;
+        let result = loop {
+            let message = match read_message::<_, ToHost>(&mut rx).await {
+                Ok(Some(m)) => m,
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            };
+            match message {
+                ToHost::Open { monitor } => {
+                    if let Some(old) = streams.remove(&monitor) {
+                        old.halt();
+                    }
+                    let shared = Arc::new(Shared::new(limit, counters.entry(monitor).or_default().clone()));
+                    streams.insert(monitor, shared.clone());
+                    self.spawn_stream(conn.clone(), monitor, codecs.clone(), shared, say.clone());
+                }
+                ToHost::Got { monitor, seq } => {
+                    if let Some(s) = streams.get(&monitor) {
+                        s.landed(seq, conn.min_rtt());
+                    }
+                }
+                ToHost::Close { monitor } => {
+                    if let Some(s) = streams.remove(&monitor) {
+                        s.halt();
+                    }
+                }
+                ToHost::KeyFrame { monitor } => {
+                    if let Some(s) = streams.get(&monitor) {
+                        s.key.store(true, Ordering::Relaxed);
+                        s.wake();
+                    }
+                }
+                ToHost::Quality { max_bitrate } => {
+                    limit = max_bitrate;
+                    for s in streams.values() {
+                        s.limit.store(limit, Ordering::Relaxed);
+                    }
+                }
+                ToHost::Key { hid, down } => {
+                    let _ = input.send(Input::Key(hid, down));
+                }
+                ToHost::Button { seq, monitor, x, y, button, down } => {
+                    let _ = input.send(Input::Button(Move { seq, monitor, x, y }, button, down));
+                }
+                ToHost::Wheel { dx, dy } => {
+                    let _ = input.send(Input::Wheel(dx, dy));
+                }
+                ToHost::ReleaseAll => {
+                    let _ = input.send(Input::ReleaseAll);
+                }
+                ToHost::Ping { t } => {
+                    let _ = say.send(ToViewer::Pong { t, now_us: self.started.elapsed().as_micros() as u64 });
+                }
+                ToHost::Hello { .. } | ToHost::Unknown => {}
+            }
+        };
+        for s in streams.values() {
+            s.halt();
+        }
+        moves.abort();
+        watch_monitors.abort();
+        writer.abort();
+        result
+    }
+
+    async fn monitors(&self) -> std::result::Result<Vec<Monitor>, String> {
+        let screen = self.parts.screen.clone();
+        match tokio::task::spawn_blocking(move || screen.monitors()).await {
+            Ok(r) => r.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn spawn_stream(self: &Arc<Self>, conn: Connection, monitor: u32, accepts: Vec<Codec>, shared: Arc<Shared>, say: mpsc::UnboundedSender<ToViewer>) {
+        let (out, mut queue) = mpsc::unbounded_channel::<(Header, Vec<u8>)>();
+        tokio::spawn(async move {
+            while let Some((header, body)) = queue.recv().await {
+                let Ok(mut s) = conn.open_uni().await else { break };
+                // 앞 프레임을 다 쓰기를 기다리지 않는다
+                tokio::spawn(async move {
+                    s.write_all(&header.encode()).await.ok()?;
+                    s.write_all(&body).await.ok()?;
+                    s.finish().ok()
+                });
+            }
+        });
+        let (parts, started) = (self.parts.clone(), self.started);
+        std::thread::Builder::new()
+            .name(format!("screen-{monitor}"))
+            .spawn(move || {
+                let message = match stream(&parts, monitor, &accepts, &shared, &say, started, &out) {
+                    Ok(()) => return,
+                    Err(e) => e.to_string(),
+                };
+                warn!(event = "screen_stream_failed", monitor, error = %message);
+                let _ = say.send(ToViewer::Closed { monitor, message });
+            })
+            .expect("스레드를 만들지 못했다");
+    }
+}
+
+/// 연결이 끝나면 목록에서 뺀다
+struct Leave {
+    host: Arc<Host>,
+    id: u64,
+}
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        self.host.live.lock().unwrap().remove(&self.id);
+        self.host.watchers.send_modify(|w| w.retain(|w| w.id != self.id));
+        info!(event = "screen_disconnected", id = self.id);
+    }
+}
+
+/// 잡기 스레드와 보내는 쪽이 함께 보는 것
+struct Shared {
+    stop: AtomicBool,
+    key: AtomicBool,
+    limit: AtomicU32,
+    seq: Arc<AtomicU64>,
+    /// 보냈지만 받았다는 답이 오지 않은 프레임과 보낸 때
+    in_flight: Mutex<BTreeMap<u64, Instant>>,
+    room: Condvar,
+    rate: Mutex<Option<Rate>>,
+    bitrate: AtomicU32,
+}
+
+impl Shared {
+    fn new(limit: u32, seq: Arc<AtomicU64>) -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            key: AtomicBool::new(false),
+            limit: AtomicU32::new(limit),
+            seq,
+            in_flight: Default::default(),
+            room: Condvar::new(),
+            rate: Mutex::new(None),
+            bitrate: AtomicU32::new(0),
+        }
+    }
+
+    fn halt(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        self.room.notify_all();
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// 보낼 자리가 날 때까지 기다린다. 멈추라는 신호면 `false`
+    fn wait_room(&self) -> bool {
+        let mut n = self.in_flight.lock().unwrap();
+        while n.len() >= IN_FLIGHT && !self.stopped() {
+            n = self.room.wait_timeout(n, Duration::from_millis(200)).unwrap().0;
+        }
+        !self.stopped()
+    }
+
+    /// 다음 프레임의 번호를 받고 보낸 것으로 적는다
+    fn launch(&self) -> u64 {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.in_flight.lock().unwrap().insert(seq, Instant::now());
+        seq
+    }
+
+    /// 상대가 `seq` 까지 받아 풀었다
+    fn landed(&self, seq: u64, min_rtt: Duration) {
+        let sent = {
+            let mut n = self.in_flight.lock().unwrap();
+            let sent = n.get(&seq).copied();
+            n.retain(|s, _| *s > seq);
+            sent
+        };
+        self.room.notify_all();
+        if let Some(sent) = sent
+            && let Some(r) = self.rate.lock().unwrap().as_mut()
+            && let Some(to) = r.delivered(sent.elapsed(), min_rtt, Instant::now())
+        {
+            self.bitrate.store(to, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 모니터 하나를 잡아 인코딩한다. 멈추라고 할 때까지 돈다
+fn stream(
+    parts: &Parts,
+    monitor: u32,
+    accepts: &[Codec],
+    shared: &Shared,
+    say: &mpsc::UnboundedSender<ToViewer>,
+    started: Instant,
+    out: &mpsc::UnboundedSender<(Header, Vec<u8>)>,
+) -> Result<()> {
+    let refresh = parts.screen.monitors()?.into_iter().find(|m| m.id == monitor).map_or(0.0, |m| m.refresh);
+    let fps = if refresh > 1.0 { refresh.min(MAX_FPS) } else { MAX_FPS };
+    // 간격을 조금 짧게 잡아, 주사율과 맞물릴 때 한 장 걸러 놓치지 않게 한다
+    let gap = Duration::from_secs_f32(0.9 / fps);
+    let mut capture = parts.screen.open(monitor)?;
+    let mut encoder: Option<(Codec, Box<dyn crate::VideoEncoder>)> = None;
+    let mut size = (0, 0);
+    let (mut cursor_seq, mut bitrate, mut limit) = (0u64, 0u32, 0u32);
+    let mut last = Instant::now() - gap;
+    let mut refined = REFINE;
+
+    while shared.wait_room() {
+        if let Some(c) = capture.cursor() {
+            cursor_seq += 1;
+            let _ = out.send((Header::cursor(cursor_seq, &c), c.rgba));
+        }
+        if let Some(rest) = gap.checked_sub(last.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        let want_key = shared.key.load(Ordering::Relaxed);
+        let wait = if want_key { Duration::ZERO } else { Duration::from_millis(16) };
+        let picture = match capture.next(wait)? {
+            Some(p) => {
+                refined = 0;
+                p
+            }
+            None if want_key || (refined < REFINE && last.elapsed() >= REFINE_EVERY) => {
+                refined += 1;
+                match capture.last() {
+                    Some(p) => p,
+                    None => continue,
+                }
+            }
+            None => continue,
+        };
+        let at_us = started.elapsed().as_micros() as u64;
+
+        if encoder.is_none() || size != (picture.width, picture.height) {
+            size = (picture.width, picture.height);
+            limit = shared.limit.load(Ordering::Relaxed);
+            let mut rate = Rate::for_size(size.0, size.1);
+            bitrate = rate.set_limit(limit);
+            shared.bitrate.store(bitrate, Ordering::Relaxed);
+            *shared.rate.lock().unwrap() = Some(rate);
+            let made = parts.codecs.encoder(accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
+            info!(event = "screen_stream", monitor, codec = ?made.0, width = size.0, height = size.1, fps, bitrate);
+            let _ = say.send(ToViewer::Opened { monitor, codec: made.0, width: size.0, height: size.1 });
+            encoder = Some(made);
+            shared.key.store(true, Ordering::Relaxed);
+        }
+        let (codec, enc) = encoder.as_mut().expect("바로 위에서 만들었다");
+        let asked = shared.limit.load(Ordering::Relaxed);
+        if asked != limit {
+            limit = asked;
+            if let Some(r) = shared.rate.lock().unwrap().as_mut() {
+                shared.bitrate.store(r.set_limit(limit), Ordering::Relaxed);
+            }
+        }
+        let to = shared.bitrate.load(Ordering::Relaxed);
+        if to != bitrate {
+            bitrate = to;
+            enc.set_bitrate(bitrate)?;
+        }
+
+        let key = shared.key.swap(false, Ordering::Relaxed);
+        last = Instant::now();
+        if let Some(Packet { key, data }) = enc.encode(&picture, key)? {
+            let seq = shared.launch();
+            let header = Header::Frame { key, codec: *codec, monitor, seq, at_us, width: size.0 as u16, height: size.1 as u16 };
+            if out.send((header, data)).is_err() {
+                break;
+            }
+        } else {
+            // 비트가 모자라 인코더가 건너뛰었다. 화면이 멈춰도 이 장을 다시 보내고, 달라고 한 키 프레임도 다시 청한다
+            refined = 0;
+            if key {
+                shared.key.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+enum Input {
+    Move(Move),
+    Button(Move, MouseButton, bool),
+    Wheel(f32, f32),
+    Key(u16, bool),
+    ReleaseAll,
+}
+
+/// 입력을 차례대로 넣는 스레드. 보내는 쪽이 모두 사라지면(연결이 끊기면) 눌린 것을 떼고 끝난다
+fn spawn_input(make: InputFactory, say: mpsc::UnboundedSender<ToViewer>) -> std::sync::mpsc::Sender<Input> {
+    let (tx, rx) = std::sync::mpsc::channel::<Input>();
+    std::thread::Builder::new()
+        .name("screen-input".into())
+        .spawn(move || {
+            let mut sink = match make() {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = say.send(ToViewer::Notice { message: format!("입력을 넣을 수 없어요: {e}") });
+                    return;
+                }
+            };
+            let mut held = Held::default();
+            let mut told = false;
+            while let Ok(first) = rx.recv() {
+                // 밀린 이동은 마지막 것만 넣는다
+                let mut next = Some(first);
+                while let Some(input) = next.take() {
+                    if matches!(input, Input::Move(_)) {
+                        match rx.try_recv() {
+                            Ok(newer @ Input::Move(_)) => {
+                                next = Some(newer);
+                                continue;
+                            }
+                            Ok(other) => next = Some(other),
+                            Err(_) => {}
+                        }
+                    }
+                    if let Err(e) = held.apply(sink.as_mut(), input)
+                        && !told
+                    {
+                        told = true;
+                        let _ = say.send(ToViewer::Notice { message: format!("입력을 넣지 못했어요: {e}") });
+                    }
+                }
+            }
+            let _ = held.apply(sink.as_mut(), Input::ReleaseAll);
+        })
+        .expect("스레드를 만들지 못했다");
+    tx
+}
+
+/// 눌려 있는 것. 연결이 끊겨도 눌린 채 남지 않게 모두 뗀다
+#[derive(Default)]
+struct Held {
+    keys: HashSet<u16>,
+    buttons: HashSet<MouseButton>,
+    seq: u64,
+}
+
+impl Held {
+    fn apply(&mut self, sink: &mut dyn InputSink, input: Input) -> Result<()> {
+        match input {
+            Input::Move(m) => self.move_to(sink, m),
+            Input::Button(m, button, down) => {
+                self.move_to(sink, m)?;
+                if down { self.buttons.insert(button) } else { self.buttons.remove(&button) };
+                sink.button(button, down)
+            }
+            Input::Wheel(dx, dy) => sink.wheel(dx.clamp(-50.0, 50.0), dy.clamp(-50.0, 50.0)),
+            Input::Key(hid, down) => {
+                if down { self.keys.insert(hid) } else { self.keys.remove(&hid) };
+                sink.key(hid, down)
+            }
+            Input::ReleaseAll => {
+                for hid in std::mem::take(&mut self.keys) {
+                    sink.key(hid, false)?;
+                }
+                for b in std::mem::take(&mut self.buttons) {
+                    sink.button(b, false)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// 늦게 온 이동은 버린다
+    fn move_to(&mut self, sink: &mut dyn InputSink, m: Move) -> Result<()> {
+        if m.seq <= self.seq {
+            return Ok(());
+        }
+        self.seq = m.seq;
+        sink.move_to(m.monitor, m.x.clamp(0.0, 1.0), m.y.clamp(0.0, 1.0))
+    }
+}
+
+/// 화면이 포인터 그림을 바꿨는지 볼 때 쓰는 비교 (어댑터가 같은 그림을 다시 주지 않게)
+pub fn cursor_changed(last: &mut Option<Cursor>, now: Cursor) -> Option<Cursor> {
+    if last.as_ref() == Some(&now) {
+        return None;
+    }
+    *last = Some(now.clone());
+    Some(now)
+}

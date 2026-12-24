@@ -1,0 +1,17 @@
+[package]
+name = "thuminal-screen-x11"
+description = "X11 화면 잡기(MIT-SHM · DAMAGE · RandR · XFixes)와 입력(XTEST)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+thuminal-screen-core.workspace = true
+tracing.workspace = true
+x11rb = { version = "0.14", features = ["damage", "randr", "shm", "xfixes", "xtest"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+thuminal-codec-openh264.workspace = true
+tokio.workspace = true
