@@ -25,7 +25,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/thuminal-screen"
 cp "$root/apps/desktop/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
 # Finder · 시스템 설정은 CFBundleDisplayName 이 파일 이름과 같을 때만 번역한 이름을 보인다. 그래서 여기는 파일 이름을 쓰고
-# 보일 이름은 lproj 에 둔다. LSUIElement: 도우미는 Dock 에 보이지 않는다. 보는 창은 스스로 보통 앱으로 바꾼다
+# 보일 이름은 lproj 에 둔다. 폴더 설명은 파일을 처음 받을 때 뜨는 macOS 권한 창에 보인다. LSUIElement: 도우미는 Dock 에 보이지 않는다. 보는 창은 스스로 보통 앱으로 바꾼다
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -44,6 +44,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSDownloadsFolderUsageDescription</key><string>원격 제어 창에 끌어 놓은 파일을 다운로드 폴더에 저장해요</string>
+  <key>NSDesktopFolderUsageDescription</key><string>원격 제어 창에 끌어 놓은 파일을 데스크탑에 저장해요</string>
 </dict>
 </plist>
 PLIST
