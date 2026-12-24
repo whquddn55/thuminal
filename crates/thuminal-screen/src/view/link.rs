@@ -67,6 +67,12 @@ enum Failed {
     Never(String),
 }
 
+/// 까닭은 로그에 남기고 화면에는 할 일을 보인다
+fn later(event: &str, e: &dyn std::fmt::Display, text: &str) -> Failed {
+    tracing::warn!(event, error = %e);
+    Failed::Later(text.into())
+}
+
 async fn keep(target: Target, wake: EventLoopProxy<Wake>, frames: Frames, mut retries: mpsc::UnboundedReceiver<()>) {
     let mut wait = Duration::from_millis(500);
     loop {
@@ -116,7 +122,7 @@ async fn open(target: &Target, wake: &EventLoopProxy<Wake>, frames: &Frames) -> 
     let client = match connecting.await {
         Ok(Ok(c)) => c,
         Ok(Err(e @ (ClientError::Unauthorized | ClientError::VersionMismatch(_)))) => return Err(Failed::Never(e.to_string())),
-        Ok(Err(e)) => return Err(Failed::Later(e.to_string())),
+        Ok(Err(e)) => return Err(later("screen_connect_failed", &e, "컴퓨터가 켜져 있고 Tailscale에 연결돼 있는지 확인해 주세요")),
         Err(_) => return Err(Failed::Later("그 컴퓨터가 응답하지 않아요".into())),
     };
     if client.hello().is_none_or(|(_, _, minor)| minor < SCREEN_PROTOCOL_MINOR) {
@@ -126,7 +132,7 @@ async fn open(target: &Target, wake: &EventLoopProxy<Wake>, frames: &Frames) -> 
         Ok(Response::ScreenOffer { port, fingerprint, ticket }) => (port, fingerprint, ticket),
         Ok(r) => return Err(Failed::Never(ClientError::Unexpected(Box::new(r)).to_string())),
         Err(ClientError::Daemon(_, message)) => return Err(Failed::Never(message)),
-        Err(e) => return Err(Failed::Later(e.to_string())),
+        Err(e) => return Err(later("screen_offer_failed", &e, "연결이 끊겼어요")),
     };
 
     let (over, ended) = oneshot::channel();
@@ -149,7 +155,7 @@ async fn open(target: &Target, wake: &EventLoopProxy<Wake>, frames: &Frames) -> 
     });
     let viewer = Viewer::connect(SocketAddr::new(ip, port), &fingerprint, ticket, adapters::codecs(), on)
         .await
-        .map_err(|e| Failed::Later(format!("화면 연결을 열지 못했어요: {e}")))?;
+        .map_err(|e| later("screen_quic_failed", &e, "화면 연결을 열지 못했어요. 그 컴퓨터의 방화벽이 막고 있을 수 있어요"))?;
     Ok((Arc::new(viewer), ended))
 }
 

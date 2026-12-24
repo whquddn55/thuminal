@@ -570,6 +570,8 @@ impl ApplicationHandler<Wake> for App {
 
     fn user_event(&mut self, events: &ActiveEventLoop, wake: Wake) {
         match wake {
+            // 저절로 다시 붙어 보는 동안에는 까닭을 그대로 둔다. 바꾸면 안내가 깜박인다
+            Wake::Connecting if matches!(self.status, Status::Retrying(_)) => {}
             Wake::Connecting => self.set_status(Status::Connecting),
             Wake::Retrying(why) => self.set_status(Status::Retrying(why)),
             Wake::Stopped(why) => self.set_status(Status::Stopped(why)),

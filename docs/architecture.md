@@ -36,6 +36,11 @@ crates/thuminal-daemon (thuminald)
       │    └─ crates/thuminal-vcs-git    (git 명령 어댑터)
       └─ crates/thuminal-protocol        (메시지, 프레이밍, 버전. 입출력 없음)
 
+crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
+      ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
+      ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터)
+      └─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
+
 plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent report` → 데몬, thuminal 용 스킬 new-work · agenda-picker.
                                설치하지 않고 셸 통합의 `claude --plugin-dir` 로 thuminal 안의 실행에만 얹는다)
 ```
@@ -49,6 +54,8 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 렌더러 | `term-core` 의 `Renderer` | WebGL2 글자 그림판 | WebGPU, Canvas |
 | 앱 껍데기 | `term-core` 의 `HostApi` | Tauri, 브라우저(`apps/web`) | Electron |
 | 버전 관리 | `thuminal_workspace::Vcs` | git 명령 | libgit2, jj |
+| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST) | Windows, macOS, Wayland |
+| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264 | 하드웨어 (FFmpeg) |
 
 ## 데몬 (`thuminald`)
 
@@ -166,6 +173,26 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **한 창에 여러 호스트**: 세션·칸·탭 번호와 워크트리 경로는 호스트마다 따로 센다. 그래서 화면은 호스트마다 `AppModel` 을 하나씩 둔다 (로컬이 root, 원격은 root 가 `hosts.onChange` 에 맞춰 만들고 없앤다). 창 전체 상태(`WINDOW_KEYS`: 테마·글꼴·배율·플로팅·키보드 자리·열린 창·알림 설정·사이드바·오른쪽 패널·읽은 때·최근 목록·고른 호스트·원격 목록·오류 띠)는 root 가 들고 자식 store 에 그대로 비추며, 자식이 그 키를 바꾸면 root 로 보낸다. 고른 곳은 (`activeHost`, 그 모델의 `active`) 이고, 읽은 때·최근 목록·방문 기록 키는 `placeKey`(원격은 `<호스트>|<워크스페이스>`)다. 화면은 `ModelContext` 를 호스트별로 감싼다 (사이드바 원격 칸은 그 호스트 모델, 메인 면·오른쪽 사이드바는 고른 호스트 모델, 열린 창은 연 호스트 모델). 끌어 놓기는 가장 가까운 `data-host` 가 같을 때만 된다. 플로팅 패널은 창에 하나이고, 비추는 호스트(`floating.host`)를 골라 원격 컴퓨터의 플로팅 워크스페이스도 띄운다. 알림은 root 껍데기로 띄우고, 원격 세션은 따로 센 번호(10억부터)를 실어 누르면 그 호스트 세션으로 간다. 원격이 처음 붙으면 그 모델이 읽고, 다시 붙으면(`daemon_reconnected`) 터미널을 모두 놓고 저장본으로 다시 그린다.
 - **CLI 와 claude (`--host`)**: `thuminal --host <이름|id> …`(또는 `THUMINAL_HOST`)는 `hosts.json` 의 주소로 그 컴퓨터 데몬에 붙어 로컬과 같은 명령을 한다 (`cli/src/remote.rs`). 원격일 때 이 셸 · 이 폴더를 뜻하는 것(대상 생략, `.`, 지금 폴더, `repo add`/`wt status` 의 기본 경로)은 그 컴퓨터의 엉뚱한 칸을 가리키므로 거절하고, 경로 인자는 이 컴퓨터에서 풀지 않는다. `daemon stop`·`restart` 도 거절한다. `host ls` 는 등록한 컴퓨터마다 붙어 버전 · 세션 수를 찍는다. `run -- <명령>` 은 데몬 `exec` 요청(부 버전 15)으로 PTY 없이 명령을 돌려 stdout · stderr · 종료 코드를 그대로 돌려준다 (`daemon/src/exec.rs`: 유닉스 `$SHELL -lc`, Windows PowerShell `-Command`, 시간이 넘으면 프로세스 묶음째 멈추고 124, 출력은 하나마다 4MB). 옛 데몬에는 보내지 않고 업데이트하라고 알린다. thuminal 이 실행한 claude 는 플러그인 훅이 SessionStart 에 쓰는 법과 등록한 컴퓨터를 알리고(`agent context`), Bash 의 ssh · scp · sftp · mosh · 원격 rsync 를 막는다(`agent guard`, `cli/src/guard.rs`. 명령 자리 낱말만 보고 git 서버로 가는 ssh 는 둔다). claude 샌드박스는 네트워크를 막아 `--host` 는 샌드박스 밖에서 돌려야 한다.
 
+### 원격 제어 (다른 컴퓨터의 화면을 별도 창으로)
+
+```
+앱 [원격 제어] · CLI ─ 실행 → thuminal-screen view (창)
+                                │ ① /ws 로 open_screen → 포트 · 인증서 지문 · 한 번 쓰는 표
+                                ▼ ② QUIC 로 직접 연결 (Tailscale 주소)
+상대 데몬 ─ 실행 → thuminal-screen host (화면 잡기 · 인코딩 · 입력)
+```
+
+- **데몬과 다른 프로세스**다. 화면 쪽이 죽어도 터미널은 산다. 데몬은 `open_screen` 을 처음 받을 때 옆의 `thuminal-screen host` 를 띄우고, 도우미는 데몬 소켓에 클라이언트로 붙어 `screen_host` 로 자기를 알린다 (`daemon/src/screen.rs`). 로그는 `logs/screen.log`, 보는 창은 `logs/screen-view.log`.
+- **누구를 받는가**: `open_screen` 은 원격 접속(`/ws`)으로만 오므로 이미 계정 확인을 지났다. 데몬이 준 표는 한 번만 통하고 그 상대 주소에서만 통한다. 보는 쪽은 받은 지문과 같은 인증서에만 붙는다. `get_screen` · `set_screen` · `kick_screen` · 도우미용 요청은 로컬 연결만 보낼 수 있다. 설정의 "원격 제어 허용"을 끄면 보고 있던 상대도 끊긴다.
+- **길을 셋으로 나눈다** (`screen-core/src/wire.rs`): 키 · 단추 · 모니터 목록은 순서가 지켜지는 스트림, 화면은 프레임마다 단방향 스트림(늦은 프레임이 다음 것을 막지 않는다), 마우스 이동은 데이터그램. 1.5초 동안 소식이 없으면 도우미가 눌린 키를 모두 뗀다.
+- **모니터마다 창 하나**, 연결은 창끼리 함께 쓴다. 마우스는 모니터 번호와 그 안의 비율로 보낸다. 상대 포인터는 그림에 굽지 않고 모양만 받아 내 포인터로 그린다.
+- **키보드**는 글자가 아니라 물리 키(HID)를 보내고 상대 입력기가 조합한다. 한/영 · 한자만 뜻으로 보낸다 (키보드마다 자리가 다르다). 창에 포커스가 있으면 X11 키보드를 통째로 잡아 Alt+Tab · Super 도 넘긴다. 한쪽만 맥이면 Ctrl 과 ⌘ 를 맞바꾼다 (끌 수 있다).
+- **끊기면** 창은 남아 저절로 다시 연결한다. 상대가 끊거나 막은 것이면 다시 붙지 않고 까닭과 [다시 연결]을 보인다.
+- **CPU 로 인코딩한다**. 그래서 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
+- 지금 화면을 내보내는 것은 Linux X11 뿐이다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면 · Wayland · 소리는 아직 없다.
+- 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
+- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키를 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다.
+
 ## 데이터 폴더
 
 `~/Library/Application Support/thuminal/` (환경 변수 `THUMINAL_HOME` 으로 바꿀 수 있다. 시험은 임시 폴더를 쓴다).
@@ -174,6 +201,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 daemon-v1.sock      데몬 소켓
 daemon-v1.lock      한 개만 뜨게 하는 잠금 + pid
 logs/daemon.log     JSON 한 줄 로그
+logs/screen.log     원격 제어 도우미 로그 (`screen-view.log` 는 보는 창)
 workspace.json      등록한 저장소, 워크트리 이름·고정·부모·그룹, 사이드바 워크스페이스(groups), 워크트리 그룹(worktree_groups)
 sessions-v1.json    되살릴 세션 정보
 sessions/<번호>.vt  되살릴 화면 저장본
@@ -202,6 +230,7 @@ shell/              셸 통합 파일, claude 실행기(claude-launch), 프로�
 - `--in <대상>`: 워크트리 경로나 브랜치 이름, `floating`, `other`, `.`(이 셸의 workspace, 기본)
 - `ps [-a] [--json]`: 세션마다 셸 pid · CPU · 메모리 · 연 포트(`-a` 면 그 밑 프로세스까지), 데몬 자신, LISTEN 포트와 붙인 곳(세션 · 워크트리 · 근거). 요청 `list_processes` 하나와 제목을 찍을 세션 목록 하나
 - `remote status|on|off|url|rotate|rm <id>`: 원격 접속 켜기·끄기, 접속 주소 보기(`pair` 도 같다), 토큰 바꾸기, 예전 기기 토큰 지우기
+- `--host <컴퓨터> screen`: 그 컴퓨터의 화면을 보고 조작하는 창을 연다. `screen [on|off|kick]` 은 이 컴퓨터를 누가 보고 있는지, 허용 여부, 끊기
 - `repo …`, `wt …`: 저장소 등록, 워크트리 만들기·지우기·상태. `wt rm --force` 는 워크트리만, `--delete-branch` 는 합친 브랜치만 지우고, 합치지 않은 브랜치는 `--force-branch` 를 줘야 지운다. `wt new --name` · `wt set --name/--pin/--unpin` 은 사이드바 이름·고정을 바꾼다 (`update_worktree`)
 
 ## 화면 (`packages/ui`)
@@ -224,4 +253,4 @@ shell/              셸 통합 파일, claude 실행기(claude-launch), 프로�
 
 ## 앱 번들
 
-`scripts/build-app.sh` 가 `thuminal.app` 을 만든다. 데몬(`thuminald`)과 CLI(`thuminal`)가 `Contents/MacOS` 에 함께 들어가고, 앱과 CLI 는 자기 옆의 `thuminald` 를 띄운다. 원격 접속 웹 화면은 `Contents/Resources/web` 에 들어간다 (Android SDK 가 있으면 안드로이드 앱도 그 안 `download/` 에). 개발할 때는 `pnpm dev` (데이터 폴더 `~/scratch/thuminal/main/dev-home`).
+`scripts/build-app.sh` 가 `thuminal.app` 을 만든다. 데몬(`thuminald`)과 CLI(`thuminal`), 원격 제어(`thuminal-screen`)가 `Contents/MacOS` 에 함께 들어가고, 앱과 CLI 는 자기 옆의 `thuminald` 를 띄운다. 원격 접속 웹 화면은 `Contents/Resources/web` 에 들어간다 (Android SDK 가 있으면 안드로이드 앱도 그 안 `download/` 에). 개발할 때는 `pnpm dev` (데이터 폴더 `~/scratch/thuminal/main/dev-home`).

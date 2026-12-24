@@ -270,6 +270,8 @@ fn settings(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
 fn center(ui: &mut Ui, screen: Rect, s: &Scene<'_>, actions: &mut Vec<Action>) {
     let (title, detail, spin) = match (s.status, s.message) {
         (Status::Connecting, _) => (format!("{}에 연결하는 중이에요", s.name), None, true),
+        // 모니터 목록이 없으면 아직 한 번도 연결되지 않은 것이다
+        (Status::Retrying(why), _) if s.monitors.is_empty() => (format!("{}에 연결하는 중이에요", s.name), Some(why.as_str()), true),
         (Status::Retrying(why), _) => ("다시 연결하는 중이에요".to_string(), Some(why.as_str()), true),
         (Status::Stopped(why), _) => (why.clone(), None, false),
         (Status::Live, Some(why)) => ("이 모니터를 볼 수 없어요".to_string(), Some(why), false),
