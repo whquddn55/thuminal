@@ -20,11 +20,7 @@ pub struct Display {
 }
 
 impl Display {
-    pub fn open(number: u32) -> Result<Self> {
-        Self::open_with(number, &mut Keys::default())
-    }
-
-    pub(crate) fn open_with(number: u32, keys: &mut Keys) -> Result<Self> {
+    pub fn open(number: u32, keys: &mut Keys) -> Result<Self> {
         let mut last = ScreenError::Unavailable(format!("X 서버 :{number} 에 붙지 못했어요"));
         for find in [Keys::near, Keys::running] {
             for auth in find(keys, number) {
@@ -146,7 +142,7 @@ impl X11 {
         let mut last = ScreenError::Unavailable("이 컴퓨터에 X11 화면이 없어요".into());
         let mut keys = Keys::default();
         for n in self.numbers() {
-            match Display::open_with(n, &mut keys).and_then(|d| if d.is_xwayland() { Ok((d, Vec::new())) } else { d.monitors().map(|m| (d, m)) }) {
+            match Display::open(n, &mut keys).and_then(|d| if d.is_xwayland() { Ok((d, Vec::new())) } else { d.monitors().map(|m| (d, m)) }) {
                 Ok((d, m)) if !m.is_empty() => out.push((d, m)),
                 Ok(_) => debug!(event = "x11_no_monitor", display = n),
                 Err(e) => {

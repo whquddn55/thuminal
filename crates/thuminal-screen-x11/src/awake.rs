@@ -24,7 +24,7 @@ impl Awake {
     pub fn new(numbers: Vec<u32>) -> Self {
         let (stop, stopped) = mpsc::channel();
         let mut keys = Keys::default();
-        let displays: Vec<_> = numbers.into_iter().filter_map(|n| Display::open_with(n, &mut keys).ok()).filter(|d| wake(d).is_ok()).collect();
+        let displays: Vec<_> = numbers.into_iter().filter_map(|n| Display::open(n, &mut keys).ok()).filter(|d| wake(d).is_ok()).collect();
         std::thread::spawn(move || {
             while !displays.is_empty() && stopped.recv_timeout(NUDGE) == Err(RecvTimeoutError::Timeout) {
                 for d in &displays {
