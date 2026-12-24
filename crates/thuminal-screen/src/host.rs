@@ -28,10 +28,10 @@ pub async fn run(paths: Paths) -> Result<(), String> {
     let mut watchers = host.watchers();
     loop {
         tokio::select! {
-            _ = client.closed() => return Ok(()),
+            _ = client.closed() => break,
             changed = watchers.changed() => {
                 if changed.is_err() {
-                    return Ok(());
+                    break;
                 }
                 let now = watchers.borrow_and_update().iter().map(|w| ScreenWatcher { id: w.id, name: w.name.clone() }).collect();
                 let _ = client.request(Request::ScreenWatchers { watchers: now }).await;
@@ -57,8 +57,10 @@ pub async fn run(paths: Paths) -> Result<(), String> {
                 }
                 Ok(Event::ScreenKick { id }) => host.kick(id),
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return Ok(()),
+                Err(RecvError::Closed) => break,
             }
         }
     }
+    host.shut().await;
+    Ok(())
 }

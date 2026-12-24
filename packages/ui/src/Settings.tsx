@@ -19,8 +19,8 @@ import {
 import { useEffect, useState } from "react";
 import { renderSVG } from "uqr";
 
-import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR } from "@thuminal/term-core";
-import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, TailnetHost, UpdatesApi } from "@thuminal/term-core";
+import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR, SCREEN_PROTOCOL_MINOR } from "@thuminal/term-core";
+import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, ScreenStatus, TailnetHost, UpdatesApi } from "@thuminal/term-core";
 import { type TerminalTheme, themes } from "@thuminal/themes";
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./components/ui/dialog";
@@ -47,7 +47,7 @@ import {
   shortcutLabel,
   useShortcutOverrides,
 } from "./shortcuts";
-import { type SettingsSection, useApp, useModel, validProfileAlias, validProfileName } from "./store";
+import { canOpenScreen, type SettingsSection, useApp, useModel, validProfileAlias, validProfileName } from "./store";
 import { DEFAULT_TERMINAL_FONT, FONT_SIZE_MAX, FONT_SIZE_MIN, fontStack } from "./terminal-font";
 import { currentTheme } from "./theme";
 
@@ -800,6 +800,14 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
   const model = useModel();
   const [st, setSt] = useState<RemoteStatus | null>(null);
   const [port, setPort] = useState("");
+  const [screen, setScreen] = useState<ScreenStatus | null>(null);
+  useEffect(() => {
+    // 부 버전 28 보다 옛 데몬은 이 요청을 모른다
+    void model.root.services.host
+      .daemon()
+      .then((d) => ((d.protocol?.[1] ?? 0) >= SCREEN_PROTOCOL_MINOR ? remote.screen() : null))
+      .then(setScreen, () => undefined);
+  }, [remote, model]);
   useEffect(() => {
     let alive = true;
     const load = () => void remote.status().then((r) => alive && setSt(r), model.fail);
@@ -848,6 +856,11 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
             onBlur={() => Number(port) && Number(port) !== st.port && change({ port: Number(port) })}
           />
         </Row>
+        {screen?.available && (
+          <Toggle checked={screen.allowed} onChange={(v) => void remote.allowScreen(v).then(setScreen, model.fail)} title="원격 제어 허용">
+            같은 Tailscale 계정으로 로그인한 다른 컴퓨터에서 이 컴퓨터의 화면을 보고 마우스와 키보드를 써요. 보고 있는 동안 앱 위에 띠로 알려요.
+          </Toggle>
+        )}
         {problems.map((p) => (
           <div key={String(p)} className="py-2 text-xs whitespace-pre-wrap text-agent-attention">
             {p}
@@ -1070,6 +1083,11 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
                 </>
               }
             >
+              {h.state === "connected" && hosts.openScreen && canOpenScreen(h) && (
+                <button className={button} onClick={() => void hosts.openScreen?.(h.id).catch(model.fail)}>
+                  원격 제어
+                </button>
+              )}
               {h.state !== "connected" && (
                 <button className={button} onClick={() => void hosts.reconnect(h.id).catch(model.fail)}>
                   다시 연결

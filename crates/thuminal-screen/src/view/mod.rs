@@ -1,0 +1,783 @@
+//! 보는 창. 모니터 하나에 창 하나이고, 창들은 연결 하나를 함께 쓴다.
+//!
+//! 창 쪽(이 스레드)은 그리기와 입력만 한다. 연결 · 디코딩은 다른 스레드가 하고 [`Wake`] 로 깨운다.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use thuminal_screen_core::viewer::{Event, Viewer};
+use thuminal_screen_core::{Cursor, Monitor, MouseButton};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::monitor::MonitorHandle;
+use winit::window::{CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowAttributes, WindowId};
+
+mod bar;
+mod font;
+mod gpu;
+mod grab;
+mod keys;
+mod link;
+
+use bar::{Action, Prefs, Quality, Scene, Status};
+use gpu::{Area, Canvas, Gpu, Overlay};
+use grab::Grabber;
+pub use link::Target;
+use link::{Link, Wake};
+
+/// 전체 화면에서 맨 위에 이만큼 머물면 막대가 내려온다. 바로 내리면 위쪽 탭을 누를 때마다 가린다
+const REVEAL: Duration = Duration::from_millis(300);
+/// 포인터가 막대를 떠난 뒤 올라갈 때까지
+const HIDE: Duration = Duration::from_millis(700);
+/// 전체 화면에 들어간 직후에는 막대가 있다는 것을 보인다
+const GREET: Duration = Duration::from_secs(3);
+/// 키보드를 다른 프로그램이 잡고 있으면 이만큼 뒤에 다시 잡는다
+const REGRAB: Duration = Duration::from_millis(200);
+/// 상대가 이만큼 답이 없으면 막대에 알린다
+const QUIET: Duration = Duration::from_secs(2);
+
+pub fn run(target: Target) -> Result<(), String> {
+    let text = |e: &dyn std::fmt::Display| format!("창을 열지 못했어요: {e}");
+    if cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty())) {
+        return Err("화면이 있는 곳에서 실행해 주세요. 이 셸에는 연결된 화면이 없어요 (DISPLAY가 비어 있어요)".into());
+    }
+    let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| text(&e))?;
+    let link = Link::start(target.clone(), event_loop.create_proxy()).map_err(|e| text(&e))?;
+    // 앱이 이미 뜬 창을 앞으로 부를 때 표준 입력에 `raise` 한 줄을 쓴다
+    let wake = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if line.trim() == "raise" && wake.send_event(Wake::Raise).is_err() {
+                return;
+            }
+        }
+    });
+    let mut app = App {
+        name: target.name,
+        link,
+        gpu: None,
+        fonts: font::fonts(),
+        panes: Vec::new(),
+        grabber: Grabber::new(),
+        viewer: None,
+        status: Status::Connecting,
+        monitors: Vec::new(),
+        mixed: false,
+        asked: HashSet::new(),
+        pointer: Pointer::Unknown,
+        prefs: Prefs { quality: Quality::Auto, system_keys: true, swap: false },
+        down: HashSet::new(),
+        held: HashSet::new(),
+        quiet: false,
+        failed: None,
+    };
+    event_loop.run_app(&mut app).map_err(|e| text(&e))?;
+    app.failed.map_or(Ok(()), Err)
+}
+
+/// 상대 컴퓨터의 포인터 모양
+enum Pointer {
+    Unknown,
+    Hidden,
+    Shape(CustomCursor),
+}
+
+struct App {
+    name: String,
+    link: Link,
+    gpu: Option<Gpu>,
+    fonts: egui::FontDefinitions,
+    panes: Vec<Pane>,
+    grabber: Grabber,
+    viewer: Option<Arc<Viewer>>,
+    status: Status,
+    monitors: Vec<Monitor>,
+    mixed: bool,
+    /// 이 연결에 보내 달라고 한 모니터
+    asked: HashSet<u32>,
+    pointer: Pointer,
+    prefs: Prefs,
+    /// 상대에게 눌렀다고 보낸 키와, 이 컴퓨터에서 눌린 키 (맞바꾸기 전 번호 → 보낸 번호)
+    down: HashSet<u16>,
+    held: HashSet<u16>,
+    quiet: bool,
+    failed: Option<String>,
+}
+
+/// 창 하나
+struct Pane {
+    window: Arc<Window>,
+    canvas: Canvas,
+    egui: egui::Context,
+    input: egui_winit::State,
+    painter: egui_wgpu::Renderer,
+    monitor: Option<u32>,
+    /// 이 모니터만 안 나오는 까닭
+    message: Option<String>,
+    pointer: Option<PhysicalPosition<f64>>,
+    /// 그림 위에서 눌러 상대에게 보낸 단추. 밖에서 떼도 상대에게 뗐다고 알린다
+    buttons: HashSet<MouseButton>,
+    focused: bool,
+    grabbed: bool,
+    /// 막대가 차지한 자리 (논리 픽셀)
+    bar: Option<egui::Rect>,
+    /// 전체 화면에서 막대를 언제까지 내려 두나, 언제 내리나
+    bar_until: Option<Instant>,
+    bar_from: Option<Instant>,
+    repaint_at: Option<Instant>,
+    latency: Latency,
+}
+
+/// 지연을 0.5초마다 한 번만 바꿔 보인다 (프레임마다 바꾸면 숫자가 떨린다)
+#[derive(Default)]
+struct Latency {
+    sum: Duration,
+    count: u32,
+    shown: Option<u32>,
+    since: Option<Instant>,
+}
+
+impl Latency {
+    fn add(&mut self, l: Duration) {
+        self.sum += l;
+        self.count += 1;
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if self.shown.is_none() || since.elapsed() > Duration::from_millis(500) {
+            *self = Self { shown: Some((self.sum / self.count).as_millis() as u32), since: Some(Instant::now()), ..Default::default() };
+        }
+    }
+}
+
+impl Pane {
+    fn new(gpu: &Gpu, surface: wgpu::Surface<'static>, window: Arc<Window>, fonts: &egui::FontDefinitions, monitor: Option<u32>) -> Result<Self, String> {
+        let canvas = Canvas::new(gpu, surface, window.clone())?;
+        let egui = egui::Context::default();
+        egui.set_fonts(fonts.clone());
+        bar::style(&egui);
+        let max_texture = gpu.device.limits().max_texture_dimension_2d as usize;
+        let input = egui_winit::State::new(egui.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max_texture));
+        let painter = egui_wgpu::Renderer::new(&gpu.device, canvas.format(), Default::default());
+        Ok(Self {
+            window,
+            canvas,
+            egui,
+            input,
+            painter,
+            monitor,
+            message: None,
+            pointer: None,
+            buttons: HashSet::new(),
+            focused: false,
+            grabbed: false,
+            bar: None,
+            bar_until: None,
+            bar_from: None,
+            repaint_at: None,
+            latency: Latency::default(),
+        })
+    }
+
+    fn fullscreen(&self) -> bool {
+        self.window.fullscreen().is_some()
+    }
+
+    fn bar_shown(&self) -> bool {
+        self.bar_until.is_some_and(|t| t > Instant::now()) || egui::Popup::is_any_open(&self.egui)
+    }
+
+    /// 그림이 놓이는 자리 (물리 픽셀)
+    fn area(&self) -> Area {
+        let (width, height) = self.canvas.size();
+        let top = if self.fullscreen() { 0.0 } else { (bar::HEIGHT * self.window.scale_factor() as f32).round() };
+        let room = Area { x: 0.0, y: top, width: width as f32, height: (height as f32 - top).max(0.0) };
+        self.canvas.picture_size().map_or(room, |size| room.fit(size))
+    }
+
+    /// 포인터가 막대나 열린 메뉴 위에 있다
+    fn over_ui(&self) -> bool {
+        let Some(p) = self.pointer else { return false };
+        let scale = self.window.scale_factor() as f32;
+        let p = egui::pos2(p.x as f32 / scale, p.y as f32 / scale);
+        self.bar.is_some_and(|b| b.contains(p)) || egui::Popup::is_any_open(&self.egui)
+    }
+
+    /// 포인터가 가리키는 상대 화면의 자리 (0~1)
+    fn target(&self) -> Option<(f32, f32)> {
+        let p = self.pointer?;
+        if self.over_ui() || self.canvas.picture_size().is_none() {
+            return None;
+        }
+        self.area().inside(p.x as f32, p.y as f32)
+    }
+
+    /// 전체 화면에서 포인터 자리에 따라 막대를 내리고 올린다
+    fn follow_bar(&mut self) {
+        if !self.fullscreen() {
+            return;
+        }
+        let now = Instant::now();
+        let shown = self.bar_shown();
+        if shown && self.over_ui() {
+            self.bar_until = Some(now + HIDE);
+            return;
+        }
+        // 가운데 3분의 1만 본다. 구석은 상대 화면의 닫기 단추 · 메뉴가 쓰는 자리다
+        let width = f64::from(self.canvas.size().0);
+        let edge = self.buttons.is_empty() && self.pointer.is_some_and(|p| p.y < 2.0 && p.x > width / 3.0 && p.x < width * 2.0 / 3.0);
+        self.bar_from = if edge && !shown { self.bar_from.or(Some(now + REVEAL)) } else { None };
+    }
+
+    fn show_cursor(&self, pointer: &Pointer) {
+        let shape = if self.target().is_some() { pointer } else { &Pointer::Unknown };
+        self.window.set_cursor_visible(!matches!(shape, Pointer::Hidden));
+        match shape {
+            Pointer::Shape(c) => self.window.set_cursor(c.clone()),
+            Pointer::Unknown => self.window.set_cursor(CursorIcon::Default),
+            Pointer::Hidden => {}
+        }
+    }
+}
+
+impl App {
+    fn pane(&mut self, id: WindowId) -> Option<usize> {
+        self.panes.iter().position(|p| p.window.id() == id)
+    }
+
+    fn title(&self, monitor: Option<u32>) -> String {
+        let index = self.monitors.iter().position(|m| Some(m.id) == monitor);
+        match index {
+            Some(i) if self.monitors.len() > 1 => format!("{} · 모니터 {}", self.name, i + 1),
+            _ => format!("{} 원격 제어", self.name),
+        }
+    }
+
+    /// 이 컴퓨터 화면의 85% 안에서 상대 모니터를 되도록 1:1 로 담는 창 크기
+    fn good_size(&self, events: &ActiveEventLoop, monitor: Option<u32>) -> PhysicalSize<u32> {
+        let Some(mine) = events.primary_monitor().or_else(|| events.available_monitors().next()) else { return PhysicalSize::new(1280, 720) };
+        let (screen, bar) = (mine.size(), (f64::from(bar::HEIGHT) * mine.scale_factor()).round() as u32);
+        let wanted = self.monitors.iter().find(|m| Some(m.id) == monitor).map_or((1920, 1080), |m| (m.width, m.height));
+        let room = Area { x: 0.0, y: 0.0, width: screen.width as f32 * 0.85, height: screen.height as f32 * 0.85 - bar as f32 };
+        let fit = if wanted.0 as f32 <= room.width && wanted.1 as f32 <= room.height { (wanted.0, wanted.1) } else { (room.fit(wanted).width as u32, room.fit(wanted).height as u32) };
+        PhysicalSize::new(fit.0, fit.1 + bar)
+    }
+
+    /// 창 하나를 연다. 모니터를 알면 그 모양에 맞춘다
+    fn open_window(&mut self, events: &ActiveEventLoop, monitor: Option<u32>) -> Result<(), String> {
+        let attributes = WindowAttributes::default()
+            .with_title(self.title(monitor))
+            .with_inner_size(self.good_size(events, monitor))
+            .with_min_inner_size(LogicalSize::new(480.0, 320.0))
+            .with_window_icon(icon());
+        let window = Arc::new(events.create_window(named(attributes)).map_err(|e| format!("창을 열지 못했어요: {e}"))?);
+        let surface = match &self.gpu {
+            Some(gpu) => gpu.surface(&window)?,
+            None => {
+                let (gpu, surface) = Gpu::new(&window)?;
+                self.gpu = Some(gpu);
+                surface
+            }
+        };
+        let Some(gpu) = &self.gpu else { return Ok(()) };
+        self.panes.push(Pane::new(gpu, surface, window, &self.fonts, monitor)?);
+        Ok(())
+    }
+
+    /// 창마다 볼 모니터를 정하고, 보내 달라고 할 것을 맞춘다. 모니터를 꽂고 빼도 여기로 온다
+    fn arrange(&mut self) {
+        if self.monitors.is_empty() {
+            return;
+        }
+        let known = |id: Option<u32>, monitors: &[Monitor]| monitors.iter().any(|m| Some(m.id) == id);
+        for i in 0..self.panes.len() {
+            if known(self.panes[i].monitor, &self.monitors) {
+                continue;
+            }
+            let taken: Vec<_> = self.panes.iter().filter_map(|p| p.monitor).collect();
+            let mut free: Vec<_> = self.monitors.iter().filter(|m| !taken.contains(&m.id)).collect();
+            free.sort_by_key(|m| !m.primary);
+            let next = free.first().map(|m| m.id);
+            self.panes[i].monitor = next;
+            self.panes[i].canvas.clear();
+            self.panes[i].message = None;
+        }
+        // 뺀 모니터의 창은 볼 것이 없으면 닫는다 (마지막 하나는 남긴다)
+        while self.panes.len() > 1
+            && let Some(i) = self.panes.iter().position(|p| p.monitor.is_none())
+        {
+            self.panes.remove(i);
+        }
+        let wanted: HashSet<u32> = self.panes.iter().filter_map(|p| p.monitor).collect();
+        if let Some(v) = &self.viewer {
+            for m in wanted.difference(&self.asked) {
+                v.open(*m);
+            }
+            for m in self.asked.difference(&wanted) {
+                v.close(*m);
+            }
+            self.asked = wanted;
+        }
+        for p in &self.panes {
+            p.window.set_title(&self.title(p.monitor));
+            p.window.request_redraw();
+        }
+    }
+
+    fn redraw_all(&self) {
+        for p in &self.panes {
+            p.window.request_redraw();
+        }
+    }
+
+    /// 눌러 둔 것을 모두 뗀다
+    fn release_all(&mut self) {
+        if let Some(v) = &self.viewer {
+            v.release_all();
+        }
+        self.down.clear();
+        for p in &mut self.panes {
+            p.buttons.clear();
+        }
+    }
+
+    fn set_status(&mut self, status: Status) {
+        if status != Status::Live {
+            self.viewer = None;
+            self.asked.clear();
+            self.down.clear();
+        }
+        self.status = status;
+        self.redraw_all();
+    }
+
+    fn key(&mut self, events: &ActiveEventLoop, i: usize, event: &KeyEvent) {
+        let Some(hid) = keys::hid(event.physical_key, &event.logical_key) else { return };
+        let pressed = event.state == ElementState::Pressed;
+        // 되풀이는 상대 컴퓨터가 한다
+        if event.repeat {
+            return;
+        }
+        if pressed {
+            self.held.insert(hid);
+        } else {
+            self.held.remove(&hid);
+        }
+        const F: u16 = 0x09;
+        if pressed && hid == F && keys::own_modifiers(|m| self.held.contains(&m)) {
+            self.release_all();
+            self.act(events, i, Action::Fullscreen);
+            return;
+        }
+        let hid = if self.prefs.swap { keys::swapped(hid) } else { hid };
+        let changed = if pressed { self.down.insert(hid) } else { self.down.remove(&hid) };
+        if let (true, Some(v)) = (changed, &self.viewer) {
+            v.key(hid, pressed);
+        }
+    }
+
+    fn act(&mut self, events: &ActiveEventLoop, i: usize, action: Action) {
+        match action {
+            Action::Show(id) => {
+                if let Some(other) = self.panes.iter().find(|p| p.monitor == Some(id)) {
+                    other.window.focus_window();
+                    return;
+                }
+                let p = &mut self.panes[i];
+                p.monitor = Some(id);
+                p.message = None;
+                p.latency = Latency::default();
+                p.canvas.clear();
+                self.arrange();
+            }
+            Action::OpenAll => {
+                let shown: Vec<_> = self.panes.iter().filter_map(|p| p.monitor).collect();
+                let more: Vec<_> = self.monitors.iter().map(|m| m.id).filter(|id| !shown.contains(id)).collect();
+                for id in more {
+                    if let Err(e) = self.open_window(events, Some(id)) {
+                        tracing::warn!(event = "window_failed", error = e);
+                    }
+                }
+                self.arrange();
+                if self.panes[i].fullscreen() {
+                    self.spread(events, i);
+                }
+            }
+            Action::Fullscreen if self.panes[i].fullscreen() => {
+                for p in &mut self.panes {
+                    p.window.set_fullscreen(None);
+                    p.bar_until = None;
+                }
+            }
+            Action::Fullscreen => self.spread(events, i),
+            Action::Prefs(prefs) => {
+                if prefs.quality != self.prefs.quality
+                    && let Some(v) = &self.viewer
+                {
+                    v.quality(prefs.quality.max_bitrate());
+                }
+                if prefs.swap != self.prefs.swap {
+                    self.release_all();
+                }
+                self.prefs = prefs;
+                self.follow_grab();
+            }
+            Action::Retry => {
+                self.set_status(Status::Connecting);
+                self.link.retry();
+            }
+            Action::Quit => events.exit(),
+        }
+        self.redraw_all();
+    }
+
+    /// 창마다 이 컴퓨터 모니터를 하나씩 차지해 전체 화면으로 만든다. 상대 모니터가 놓인 차례대로 왼쪽부터 채운다
+    fn spread(&mut self, events: &ActiveEventLoop, i: usize) {
+        let mut mine: Vec<MonitorHandle> = events.available_monitors().collect();
+        mine.sort_by_key(|m| (m.position().x, m.position().y));
+        let mut order: Vec<usize> = (0..self.panes.len()).collect();
+        let place = |p: &Pane| self.monitors.iter().position(|m| Some(m.id) == p.monitor);
+        order.sort_by_key(|&n| place(&self.panes[n]));
+        // 창이 하나거나 이 컴퓨터 모니터가 모자라면 단추를 누른 창은 지금 있는 모니터에 둔다
+        let assigned: HashMap<usize, Option<MonitorHandle>> = if self.panes.len() > 1 && mine.len() >= self.panes.len() {
+            order.into_iter().zip(mine.into_iter().map(Some)).collect()
+        } else {
+            let here = self.panes[i].window.current_monitor();
+            let others = mine.into_iter().filter(|m| Some(m) != here.as_ref()).map(Some);
+            std::iter::once((i, here.clone())).chain(order.into_iter().filter(|n| *n != i).zip(others)).collect()
+        };
+        for (n, monitor) in assigned {
+            let p = &mut self.panes[n];
+            p.window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+            p.bar_until = Some(Instant::now() + GREET);
+        }
+    }
+
+    /// 포커스가 있는 창이 키보드를 잡게 하고, 나머지는 놓는다
+    fn follow_grab(&mut self) {
+        for p in &mut self.panes {
+            let want = p.focused && self.prefs.system_keys && self.viewer.is_some();
+            if want && !p.grabbed {
+                p.grabbed = self.grabber.grab(&p.window);
+            } else if !want && p.grabbed {
+                self.grabber.release(&p.window);
+                p.grabbed = false;
+            }
+        }
+    }
+
+    fn screen(&mut self, events: &ActiveEventLoop, event: Event) {
+        match event {
+            Event::Welcome { os, monitors } => {
+                // 끊겼다 다시 붙은 것이면 창 크기와 고른 설정을 그대로 둔다
+                let first = self.monitors.is_empty();
+                self.mixed = keys::swap_by_default(&os);
+                if first {
+                    self.prefs.swap = self.mixed;
+                }
+                self.status = Status::Live;
+                self.monitors = monitors;
+                self.arrange();
+                if let (true, Some(p)) = (first, self.panes.first())
+                    && !p.fullscreen()
+                {
+                    let _ = p.window.request_inner_size(self.good_size(events, p.monitor));
+                }
+            }
+            Event::Monitors(monitors) => {
+                self.monitors = monitors;
+                self.arrange();
+            }
+            Event::Opened { monitor, .. } => {
+                for p in self.panes.iter_mut().filter(|p| p.monitor == Some(monitor)) {
+                    p.message = None;
+                }
+            }
+            Event::Cursor(c) => {
+                self.pointer = shape(events, c);
+                for p in &self.panes {
+                    p.show_cursor(&self.pointer);
+                }
+            }
+            Event::Closed { monitor, message } => {
+                for p in self.panes.iter_mut().filter(|p| p.monitor == Some(monitor)) {
+                    p.message = Some(message.clone());
+                    p.window.request_redraw();
+                }
+            }
+            Event::Notice(message) => tracing::warn!(event = "screen_notice", message),
+            Event::Frame(_) | Event::Disconnected(_) => {}
+        }
+    }
+
+    fn draw(&mut self, i: usize) -> Vec<Action> {
+        let Some(gpu) = &self.gpu else { return Vec::new() };
+        let elsewhere: Vec<u32> = self.panes.iter().enumerate().filter(|(n, _)| *n != i).filter_map(|(_, p)| p.monitor).collect();
+        let p = &mut self.panes[i];
+        if let Some(id) = p.monitor
+            && let Some(f) = self.link.frames.lock().unwrap().remove(&id)
+        {
+            p.canvas.upload(gpu, &f.picture);
+            if let Some(l) = f.latency {
+                p.latency.add(l);
+            }
+        }
+        let scene = Scene {
+            name: &self.name,
+            status: &self.status,
+            monitors: &self.monitors,
+            monitor: p.monitor,
+            elsewhere: &elsewhere,
+            prefs: self.prefs,
+            fullscreen: p.fullscreen(),
+            bar: p.bar_shown(),
+            mixed: self.mixed,
+            latency_ms: p.latency.shown,
+            quiet: self.quiet,
+            message: p.message.as_deref(),
+            has_picture: p.canvas.picture_size().is_some(),
+        };
+        let mut drawn = bar::Drawn { bar: None, actions: Vec::new() };
+        let input = p.input.take_egui_input(&p.window);
+        let out = p.egui.run_ui(input, |ui| {
+            let d = bar::draw(ui, &scene);
+            drawn.bar = d.bar;
+            // 크기를 다시 재느라 한 번에 두 번 그리기도 한다
+            drawn.actions.extend(d.actions);
+        });
+        p.bar = drawn.bar;
+        let shapes = p.egui.tessellate(out.shapes, out.pixels_per_point);
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+        let area = p.area();
+        let over = Overlay { renderer: &mut p.painter, shapes: &shapes, textures: out.textures_delta, scale: out.pixels_per_point };
+        p.window.pre_present_notify();
+        let done = p.canvas.draw(gpu, area, wgpu::Color { r: 0.05, g: 0.055, b: 0.06, a: 1.0 }, over);
+        p.repaint_at = if done { Instant::now().checked_add(delay) } else { Some(Instant::now()) };
+        drawn.actions
+    }
+}
+
+impl ApplicationHandler<Wake> for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.panes.is_empty()
+            && let Err(e) = self.open_window(events, None)
+        {
+            self.failed = Some(e);
+            events.exit();
+        }
+    }
+
+    fn user_event(&mut self, events: &ActiveEventLoop, wake: Wake) {
+        match wake {
+            Wake::Connecting => self.set_status(Status::Connecting),
+            Wake::Retrying(why) => self.set_status(Status::Retrying(why)),
+            Wake::Stopped(why) => self.set_status(Status::Stopped(why)),
+            Wake::Connected(viewer) => {
+                if self.prefs.quality != Quality::Auto {
+                    viewer.quality(self.prefs.quality.max_bitrate());
+                }
+                self.viewer = Some(viewer);
+                self.asked.clear();
+                self.arrange();
+            }
+            Wake::Frame(monitor) => {
+                for p in self.panes.iter().filter(|p| p.monitor == Some(monitor)) {
+                    p.window.request_redraw();
+                }
+            }
+            Wake::Screen(event) => self.screen(events, event),
+            Wake::Raise => {
+                if let Some(p) = self.panes.first() {
+                    p.window.set_minimized(false);
+                    p.window.focus_window();
+                }
+            }
+        }
+        self.follow_grab();
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(i) = self.pane(id) else { return };
+        // 키는 모두 상대 것이다. 막대에는 글을 쓰는 칸이 없다
+        if !matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::RedrawRequested) {
+            let p = &mut self.panes[i];
+            let was = p.over_ui();
+            let r = p.input.on_window_event(&p.window, &event);
+            if r.repaint && (was || p.over_ui() || self.status != Status::Live) {
+                p.window.request_redraw();
+            }
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                self.release_all();
+                self.panes.remove(i);
+                if self.panes.is_empty() {
+                    events.exit();
+                } else {
+                    self.arrange();
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(gpu) = &self.gpu {
+                    self.panes[i].canvas.resize(gpu, size.width, size.height);
+                }
+                self.panes[i].window.request_redraw();
+            }
+            WindowEvent::Focused(on) => {
+                self.panes[i].focused = on;
+                if !on {
+                    // 포커스를 잃으면 키를 떼는 소식이 오지 않는다. 잡은 것도 X 서버가 이미 풀었을 수 있다
+                    self.release_all();
+                    self.held.clear();
+                }
+                self.follow_grab();
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => self.key(events, i, &event),
+            WindowEvent::CursorMoved { position, .. } => {
+                let p = &mut self.panes[i];
+                p.pointer = Some(position);
+                p.follow_bar();
+                if let (Some(v), Some(m)) = (&self.viewer, p.monitor) {
+                    // 누른 채 끌면 그림 밖에서도 끝에 붙어 따라간다
+                    let at = if p.buttons.is_empty() { p.target() } else { Some(p.area().clamped(position.x as f32, position.y as f32)) };
+                    if let Some((x, y)) = at {
+                        v.move_to(m, x, y);
+                    }
+                }
+                p.show_cursor(&self.pointer);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                let p = &mut self.panes[i];
+                p.pointer = None;
+                p.follow_bar();
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let (Some(button), Some(v)) = (remote_button(button), &self.viewer) else { return };
+                let p = &mut self.panes[i];
+                let (Some(m), Some(at)) = (p.monitor, p.pointer) else { return };
+                let down = state == ElementState::Pressed;
+                let place = if down { p.target() } else { p.buttons.contains(&button).then(|| p.area().clamped(at.x as f32, at.y as f32)) };
+                let Some((x, y)) = place else { return };
+                if down {
+                    p.buttons.insert(button);
+                } else {
+                    p.buttons.remove(&button);
+                }
+                v.button(m, x, y, button, down);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let p = &self.panes[i];
+                if let (Some(v), Some(_)) = (&self.viewer, p.target()) {
+                    let (x, y) = match delta {
+                        MouseScrollDelta::LineDelta(x, y) => (x, y),
+                        // 터치패드는 픽셀로 온다. 보통 한 칸이 40픽셀이다
+                        MouseScrollDelta::PixelDelta(d) => {
+                            let line = 40.0 * p.window.scale_factor();
+                            ((d.x / line) as f32, (d.y / line) as f32)
+                        }
+                    };
+                    // 창은 내용이 움직일 쪽을, 와이어는 휠을 굴린 쪽(아래 · 오른쪽이 +)을 준다
+                    v.wheel(-x, -y);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                for a in self.draw(i) {
+                    self.act(events, i, a);
+                }
+                if let Some(p) = self.panes.get(i) {
+                    p.show_cursor(&self.pointer);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.follow_grab();
+        let now = Instant::now();
+        let quiet = self.viewer.as_ref().is_some_and(|v| v.quiet() > QUIET);
+        if quiet != self.quiet {
+            self.quiet = quiet;
+            self.redraw_all();
+        }
+        let mut next: Option<Instant> = self.viewer.as_ref().map(|_| now + QUIET / 4);
+        for p in &mut self.panes {
+            if p.bar_from.is_some_and(|t| t <= now) {
+                p.bar_from = None;
+                p.bar_until = Some(now + HIDE);
+                p.window.request_redraw();
+            }
+            if p.fullscreen() && p.bar_until.is_some_and(|t| t <= now) {
+                p.bar_until = (p.over_ui() && p.bar.is_some()).then(|| now + HIDE);
+                p.window.request_redraw();
+            }
+            if p.repaint_at.is_some_and(|t| t <= now) {
+                p.repaint_at = None;
+                p.window.request_redraw();
+            }
+            let regrab = (p.focused && self.prefs.system_keys && self.viewer.is_some() && !p.grabbed).then(|| now + REGRAB);
+            let bar = p.bar_until.filter(|_| p.fullscreen());
+            next = [next, p.bar_from, bar, p.repaint_at, regrab].into_iter().flatten().min();
+        }
+        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.release_all();
+        for p in self.panes.iter().filter(|p| p.grabbed) {
+            self.grabber.release(&p.window);
+        }
+        // 연결을 닫는 소식이 나갈 틈을 준다. 없으면 상대는 시간이 다 돼서야 끊긴 줄 안다
+        if self.viewer.take().is_some() {
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+}
+
+fn remote_button(b: winit::event::MouseButton) -> Option<MouseButton> {
+    use winit::event::MouseButton as B;
+    Some(match b {
+        B::Left => MouseButton::Left,
+        B::Middle => MouseButton::Middle,
+        B::Right => MouseButton::Right,
+        B::Back => MouseButton::Back,
+        B::Forward => MouseButton::Forward,
+        B::Other(_) => return None,
+    })
+}
+
+fn shape(events: &ActiveEventLoop, c: Cursor) -> Pointer {
+    if c.rgba.is_empty() {
+        return Pointer::Hidden;
+    }
+    match CustomCursor::from_rgba(c.rgba, c.width, c.height, c.hot_x, c.hot_y) {
+        Ok(source) => Pointer::Shape(events.create_custom_cursor(source)),
+        Err(e) => {
+            tracing::warn!(event = "bad_cursor", error = %e);
+            Pointer::Unknown
+        }
+    }
+}
+
+fn icon() -> Option<Icon> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!("../icon.png"))).read_info().ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    Icon::from_rgba(rgba, info.width, info.height).ok()
+}
+
+/// 작업 표시줄이 이 창들을 한 프로그램으로 묶게 이름을 단다
+#[cfg(target_os = "linux")]
+fn named(a: WindowAttributes) -> WindowAttributes {
+    // Wayland 의 앱 이름도 이 값을 쓴다
+    winit::platform::x11::WindowAttributesExtX11::with_name(a, "thuminal-screen", "thuminal-screen")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn named(a: WindowAttributes) -> WindowAttributes {
+    a
+}

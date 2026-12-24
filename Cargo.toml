@@ -23,7 +23,6 @@ thuminald = { path = "crates/thuminald" }
 thuminal-workspace = { path = "crates/thuminal-workspace" }
 thuminal-vcs-git = { path = "crates/thuminal-vcs-git" }
 thuminal-ipc = { path = "crates/thuminal-ipc" }
-thuminal-screen = { path = "crates/thuminal-screen" }
 thuminal-screen-core = { path = "crates/thuminal-screen-core" }
 thuminal-screen-x11 = { path = "crates/thuminal-screen-x11" }
 thuminal-codec-openh264 = { path = "crates/thuminal-codec-openh264" }
@@ -50,6 +49,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 # 외부 라이브러리는 디버그 정보 없이 (워크스페이스 크레이트는 위 설정을 따른다)
 debug = false
+
+# 원격 제어의 코덱과 색 변환은 최적화하지 않으면 개발 빌드에서 한 장에 0.1초가 넘게 걸려 써 볼 수 없다
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+[profile.dev.package.thuminal-screen-core]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

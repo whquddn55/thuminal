@@ -1,6 +1,7 @@
 //! 원격 제어 실행 파일.
 //!
 //! - `host`: 데몬이 띄우는 도우미. 이 컴퓨터 화면을 내고 입력을 넣는다. 데몬이 꺼지면 함께 끝난다.
+//! - `view`: 다른 컴퓨터의 화면을 보는 창. 앱의 [원격 제어] 와 `thuminal --host <이름> screen` 이 띄운다.
 //!
 //! 데몬 · 앱과 다른 프로세스라 여기가 죽어도 터미널은 산다.
 
@@ -12,6 +13,7 @@ use tracing_subscriber::EnvFilter;
 
 mod adapters;
 mod host;
+mod view;
 
 #[derive(Parser)]
 #[command(name = "thuminal-screen", version, about = "thuminal 원격 제어. 보통은 데몬과 앱이 알아서 띄운다.")]
@@ -28,6 +30,15 @@ enum Command {
         #[arg(long)]
         home: Option<PathBuf>,
     },
+    /// 다른 컴퓨터의 화면을 창으로 본다. 예전 접속 토큰이 있으면 환경 변수 THUMINAL_SCREEN_TOKEN 으로 준다
+    View {
+        /// 원격 접속 주소 (http://100.80.1.2:6780)
+        #[arg(long)]
+        base: String,
+        /// 창에 보일 이름
+        #[arg(long)]
+        name: String,
+    },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
 }
@@ -38,6 +49,7 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let done = match args.command {
         Command::Host { home } => host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
+        Command::View { base, name } => view::run(view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() }),
         Command::Monitors => monitors(),
     };
     if let Err(e) = done {

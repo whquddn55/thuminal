@@ -2,11 +2,11 @@
 //!
 //! 설치본 안 데몬을 그대로 띄우면 업데이트가 데몬을 내려야 한다: Windows 는 떠 있는 `thuminald.exe` 를 덮어쓰지 못하고,
 //! Linux AppImage 는 앱이 끝나면 데몬이 돌던 마운트가 사라진다. 그래서 앱 · CLI 는 데몬을 띄우기 전에
-//! 데몬 · CLI 실행 파일과 claude 플러그인을 데이터 폴더 `runtime/<데몬 빌드 id>/` 로 복사하고 그것을 띄운다.
+//! 데몬 · CLI · 원격 제어 실행 파일과 claude 플러그인을 데이터 폴더 `runtime/<데몬 빌드 id>/` 로 복사하고 그것을 띄운다.
 //! 그러면 설치본은 아무도 쓰지 않아 마음대로 바꿀 수 있고, 업데이트한 앱은 OS 와 상관없이 떠 있는 데몬의 빌드 id 가
 //! 자기 것과 다를 때만 데몬을 다시 시작한다.
 //!
-//! - 빌드 폴더 안 차림은 데몬이 리소스를 찾는 자리(실행 파일 옆 `claude-plugin`)와 맞춘다. 데몬은 세션에 옆의 CLI 를 넘긴다.
+//! - 빌드 폴더 안 차림은 데몬이 리소스를 찾는 자리(실행 파일 옆 `claude-plugin`)와 맞춘다. 데몬은 세션에 옆의 CLI 를 넘기고, 원격 제어 도우미도 옆의 것을 띄운다.
 //! - 웹 화면은 데몬 빌드 id 해시에 들지 않아 빌드 폴더에 두면 웹 화면만 바뀐 업데이트가 닿지 않는다.
 //!   그래서 고정 폴더 `runtime/web` 에 두고 앱 버전이 바뀌면 바꿔 끼운다 (데몬은 요청마다 이 폴더에서 읽는다).
 //! - 쓰지 않는 옛 빌드 폴더는 새 데몬이 시작할 때 지운다 (thuminald `prune_runtime`. 데몬 동작이라 데몬 빌드 id 에 드는 쪽에 둔다).
@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use thuminal_protocol::paths::{Paths, RUNTIME_READY as READY};
 
+/// 데몬 옆에 두지만 데몬 빌드 id 에는 들지 않는 것: CLI 와 원격 제어
+const TOOLS: [&str; 2] = ["thuminal", "thuminal-screen"];
 /// `runtime/web` 을 채운 앱 버전
 const WEB_VERSION: &str = ".version";
 
@@ -55,7 +57,7 @@ fn stage(paths: &Paths, src: &Path) -> std::io::Result<PathBuf> {
     let root = paths.runtime();
     let dir = root.join(thuminal_protocol::DAEMON_BUILD);
     if dir.join(READY).is_file() {
-        refresh_cli(&dir, src);
+        refresh_tools(&dir, src);
         return Ok(dir);
     }
     std::fs::create_dir_all(&root)?;
@@ -65,7 +67,7 @@ fn stage(paths: &Paths, src: &Path) -> std::io::Result<PathBuf> {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let result = (|| {
-        for name in [exe("thuminald"), exe("thuminal")] {
+        for name in ["thuminald"].into_iter().chain(TOOLS).map(exe) {
             let from = src.join(&name);
             if from.is_file() {
                 std::fs::copy(&from, tmp.join(&name))?;
@@ -92,27 +94,35 @@ fn stage(paths: &Paths, src: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// 빌드 폴더의 CLI 를 이 앱의 것으로 바꿔 끼운다. 세션 안 CLI(상태 줄 · 훅 · `THUMINAL_CLI`)는 데몬 옆 이 복사본이라,
-/// CLI 만 바뀐 업데이트는 데몬 빌드 id 가 그대로여서 여기서 바꾸지 않으면 데몬을 다시 시작할 때까지 닿지 않는다.
-/// 빌드 id 가 같으니 데몬과 맞는다. 도는 CLI 가 있어도 되게 새 파일을 옆에 다 쓴 뒤 이름을 바꿔 끼운다
-/// (Windows 는 도는 실행 파일을 덮어쓰지 못해 옛것을 먼저 다른 이름으로 비킨다)
-fn refresh_cli(dir: &Path, src: &Path) {
+/// 빌드 폴더의 CLI 와 원격 제어를 이 앱의 것으로 바꿔 끼운다. 세션 안 CLI(상태 줄 · 훅 · `THUMINAL_CLI`)와 화면 도우미는
+/// 데몬 옆 이 복사본이라, 이것만 바뀐 업데이트는 데몬 빌드 id 가 그대로여서 여기서 바꾸지 않으면 데몬을 다시 시작할 때까지 닿지 않는다.
+/// 빌드 id 가 같으니 데몬과 맞는다
+fn refresh_tools(dir: &Path, src: &Path) {
     let version = env!("CARGO_PKG_VERSION");
     if std::fs::read_to_string(dir.join(READY)).is_ok_and(|v| v == version) {
         return;
     }
-    let name = exe("thuminal");
-    let from = src.join(&name);
-    if !from.is_file() {
-        return;
+    // 하나라도 바꾸지 못했으면 버전을 적지 않아 다음에 다시 한다
+    if TOOLS.iter().map(|t| refresh_tool(dir, src, &exe(t))).fold(true, |all, ok| all && ok) {
+        let _ = std::fs::write(dir.join(READY), version);
+        tracing::info!(event = "tools_refreshed", dir = %dir.display(), version);
     }
-    let dest = dir.join(&name);
+}
+
+/// 도는 것이 있어도 되게 새 파일을 옆에 다 쓴 뒤 이름을 바꿔 끼운다
+/// (Windows 는 도는 실행 파일을 덮어쓰지 못해 옛것을 먼저 다른 이름으로 비킨다)
+fn refresh_tool(dir: &Path, src: &Path, name: &str) -> bool {
+    let from = src.join(name);
+    if !from.is_file() {
+        return true;
+    }
+    let dest = dir.join(name);
     let tmp = dir.join(format!(".{name}-new-{}", std::process::id()));
     let old = dir.join(format!(".{name}-old-{}", std::process::id()));
     if let Err(e) = std::fs::copy(&from, &tmp) {
         let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(event = "cli_refresh_failed", error = %e);
-        return;
+        tracing::warn!(event = "tool_refresh_failed", name, error = %e);
+        return false;
     }
     unquarantine(&tmp);
     let moved = cfg!(windows) && dest.exists() && std::fs::rename(&dest, &old).is_ok();
@@ -121,8 +131,8 @@ fn refresh_cli(dir: &Path, src: &Path) {
             let _ = std::fs::rename(&old, &dest);
         }
         let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(event = "cli_refresh_failed", error = %e);
-        return;
+        tracing::warn!(event = "tool_refresh_failed", name, error = %e);
+        return false;
     }
     // Windows 에서 아직 도는 옛것은 지우지 못한다. 다음에 지운다
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -132,8 +142,7 @@ fn refresh_cli(dir: &Path, src: &Path) {
             }
         }
     }
-    let _ = std::fs::write(dir.join(READY), version);
-    tracing::info!(event = "cli_refreshed", dir = %dir.display(), version);
+    true
 }
 
 /// 설치본 웹 화면을 `runtime/web` 으로 맞춘다. 앱 버전이 같으면 그대로 둔다.
@@ -198,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refreshes_cli_when_app_version_changed() {
+    fn refreshes_tools_when_app_version_changed() {
         let t = tempfile::tempdir().unwrap();
         let (dir, src) = (t.path().join("build"), t.path().join("app"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -206,12 +215,15 @@ mod tests {
         std::fs::write(dir.join(READY), "0.0.1").unwrap();
         std::fs::write(dir.join(exe("thuminal")), "old").unwrap();
         std::fs::write(src.join(exe("thuminal")), "new").unwrap();
-        refresh_cli(&dir, &src);
+        // 옛 폴더에 없던 것도 채운다
+        std::fs::write(src.join(exe("thuminal-screen")), "screen").unwrap();
+        refresh_tools(&dir, &src);
+        assert_eq!(std::fs::read_to_string(dir.join(exe("thuminal-screen"))).unwrap(), "screen");
         assert_eq!(std::fs::read_to_string(dir.join(exe("thuminal"))).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(dir.join(READY)).unwrap(), env!("CARGO_PKG_VERSION"));
         // 같은 버전이면 건드리지 않는다
         std::fs::write(src.join(exe("thuminal")), "newer").unwrap();
-        refresh_cli(&dir, &src);
+        refresh_tools(&dir, &src);
         assert_eq!(std::fs::read_to_string(dir.join(exe("thuminal"))).unwrap(), "new");
     }
 }

@@ -11,6 +11,7 @@
 
 pub mod link;
 pub mod runtime;
+pub mod screen;
 pub mod ws;
 
 use std::collections::HashMap;

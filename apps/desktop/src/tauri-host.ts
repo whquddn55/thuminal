@@ -54,6 +54,7 @@ import type {
   RemoteHost,
   RemoteHostsApi,
   RemoteStatus,
+  ScreenStatus,
   RepoGroup,
   RepoIcon,
   RepoInfo,
@@ -115,6 +116,10 @@ class TauriHosts implements RemoteHostsApi {
     return invoke("hosts_reconnect", { id });
   }
 
+  openScreen(id: string): Promise<void> {
+    return invoke("screen_open", { id });
+  }
+
   onChange(cb: (hosts: RemoteHost[]) => void): () => void {
     this.listeners.add(cb);
     if (this.last) cb(this.last);
@@ -169,6 +174,9 @@ export class TauriHostApi implements HostApi {
         pair: (name) => this.req({ type: "pair_remote", name }, (r) => ({ device: r.device as RemoteDevice, urls: r.urls as string[] })),
         rotate: () => this.req<RemoteStatus>({ type: "rotate_remote_token" }, (r) => r.remote),
         removeDevice: (id) => this.req<RemoteStatus>({ type: "remove_remote_device", id }, (r) => r.remote),
+        screen: () => this.req<ScreenStatus>({ type: "get_screen" }, (r) => r.screen),
+        allowScreen: (allowed) => this.req<ScreenStatus>({ type: "set_screen", allowed }, (r) => r.screen),
+        kickScreen: (id) => this.req<void>({ type: "kick_screen", id: id ?? null }, () => undefined),
       };
     }
   }

@@ -30,6 +30,7 @@ import type {
   RemoteDevice,
   TailnetHost,
   RemoteStatus,
+  ScreenStatus,
   RepoGroup,
   RepoIcon,
   RepoInfo,
@@ -184,6 +185,12 @@ export interface RemoteApi {
   rotate(): Promise<RemoteStatus>;
   /** 예전에 등록한 기기 토큰 하나를 지운다 */
   removeDevice(id: string): Promise<RemoteStatus>;
+  /** 이 컴퓨터 화면을 다른 컴퓨터가 보고 조작하는 것 (데몬 부 버전 `SCREEN_PROTOCOL_MINOR` 부터) */
+  screen(): Promise<ScreenStatus>;
+  /** 끄면 보고 있던 상대도 끊긴다 */
+  allowScreen(allowed: boolean): Promise<ScreenStatus>;
+  /** 보고 있는 상대를 끊는다. id 를 비우면 모두 */
+  kickScreen(id?: number): Promise<void>;
 }
 
 /** 원격 호스트 연결 상태 */
@@ -231,6 +238,8 @@ export interface RemoteHostsApi {
   rename?(id: string, name: string): Promise<void>;
   /** 기다리는 중이면 바로 다시 붙어 본다 */
   reconnect(id: string): Promise<void>;
+  /** 그 컴퓨터의 화면을 보고 조작하는 창을 연다. 이미 떠 있으면 앞으로 부른다 (그 데몬 부 버전 `SCREEN_PROTOCOL_MINOR` 부터) */
+  openScreen?(id: string): Promise<void>;
   /** 목록이나 연결 상태가 바뀔 때마다 목록 전체. 구독하자마자 지금 목록을 한 번 준다 */
   onChange(cb: (hosts: RemoteHost[]) => void): () => void;
   /**

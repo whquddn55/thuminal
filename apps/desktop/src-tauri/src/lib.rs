@@ -11,6 +11,7 @@ mod hosts;
 mod media;
 mod notify;
 mod open_files;
+mod screen;
 mod update;
 
 use std::collections::HashMap;
@@ -758,6 +759,7 @@ pub fn run() {
     builder
         // 화면이 가져갈 때까지 쌓아 두는 경로. macOS 는 setup 전에 `Opened` 가 올 수 있어 빌더에서 단다
         .manage(open_files::Pending::default())
+        .manage(screen::Views::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
@@ -846,6 +848,7 @@ pub fn run() {
             hosts_rename,
             hosts_reconnect,
             hosts_auto,
+            screen::screen_open,
             notify::notify,
             notify::set_badge,
             open_files::take_opened_files,

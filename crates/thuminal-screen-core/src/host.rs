@@ -114,6 +114,15 @@ impl Host {
         }
     }
 
+    /// 도우미가 꺼지기 전에 모두 닫는다. 말없이 꺼지면 보는 쪽은 시간이 다 돼서야 안다. 보는 쪽은 다시 붙으려 한다
+    pub async fn shut(&self) {
+        for (_, conn) in self.live.lock().unwrap().iter() {
+            conn.close(VarInt::from_u32(CLOSE_DONE), b"");
+        }
+        // 닫는다는 소식이 나갈 틈
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
     /// 이 문으로 들어오는 연결을 받는다. 문이 닫히면 끝난다
     pub async fn serve(self: Arc<Self>, endpoint: Endpoint) {
         while let Some(incoming) = endpoint.accept().await {

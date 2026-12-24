@@ -1,4 +1,4 @@
-import { ArrowCircleUpIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import { ArrowCircleUpIcon, DesktopIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo } from "react";
 
 import { BrowserBase, useBrowserLayer } from "./browser-layer";
@@ -275,6 +275,7 @@ function MainArea({ conn }: { conn?: RemoteConnection }) {
             )}
           </TabBar>
         </div>
+        <ScreenBand />
         {!model.isRoot && <HostBand />}
         {conn && <ConnectionBand conn={conn} />}
         <TerminalSurface surface="main" className="flex-1">
@@ -283,6 +284,23 @@ function MainArea({ conn }: { conn?: RemoteConnection }) {
       </main>
       {panel && inWorktree && !tickets && <RightPanel />}
     </>
+  );
+}
+
+/** 다른 컴퓨터가 이 컴퓨터 화면을 보고 있는 동안 떠 있는 띠. 언제든 여기서 끊는다 */
+function ScreenBand() {
+  const model = useModel();
+  const watchers = useApp((s) => s.screenWatchers);
+  if (!watchers.length) return null;
+  const names = [...new Set(watchers.map((w) => w.name))].join(", ");
+  return (
+    <div role="status" className="flex h-8 shrink-0 items-center gap-2 border-b bg-agent-attention/15 px-3 text-xs">
+      <DesktopIcon className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{names}에서 이 컴퓨터를 제어하고 있어요</span>
+      <Button variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => void model.root.services.host.remote?.kickScreen().catch(model.fail)}>
+        끊기
+      </Button>
+    </div>
   );
 }
 

@@ -53,6 +53,7 @@ pub type OnEvent = Arc<dyn Fn(Event) + Send + Sync>;
 /// 연결 하나. 버리면 끊긴다
 pub struct Viewer {
     conn: quinn::Connection,
+    clock: Arc<Clock>,
     say: mpsc::UnboundedSender<ToHost>,
     seq: AtomicU64,
     _endpoint: quinn::Endpoint,
@@ -115,7 +116,7 @@ impl Viewer {
         });
 
         let (arrived, arrivals) = mpsc::unbounded_channel::<(Header, Vec<u8>)>();
-        tokio::spawn(dispatch(arrivals, codecs, say.clone(), clock, on.clone()));
+        tokio::spawn(dispatch(arrivals, codecs, say.clone(), clock.clone(), on.clone()));
         tokio::spawn({
             let conn = conn.clone();
             async move {
@@ -138,7 +139,7 @@ impl Viewer {
                 on(Event::Disconnected(ended(why)));
             }
         });
-        Ok(Self { conn, say, seq: AtomicU64::new(1), _endpoint: endpoint })
+        Ok(Self { conn, say, clock, seq: AtomicU64::new(1), _endpoint: endpoint })
     }
 
     fn send(&self, m: ToHost) {
@@ -182,6 +183,11 @@ impl Viewer {
     pub fn rtt(&self) -> Duration {
         self.conn.rtt()
     }
+
+    /// 상대가 답한 지 얼마나 됐나. 0.5초마다 묻는다
+    pub fn quiet(&self) -> Duration {
+        self.clock.heard.lock().unwrap().elapsed()
+    }
 }
 
 fn ended(e: ConnectionError) -> Option<Ended> {
@@ -202,11 +208,13 @@ struct Clock {
     start: Instant,
     /// (왕복 µs, 상대 시계 − 내 시계 µs)
     best: Mutex<Option<(u64, i64)>>,
+    /// 마지막으로 답을 들은 때
+    heard: Mutex<Instant>,
 }
 
 impl Default for Clock {
     fn default() -> Self {
-        Self { start: Instant::now(), best: Mutex::new(None) }
+        Self { start: Instant::now(), best: Mutex::new(None), heard: Mutex::new(Instant::now()) }
     }
 }
 
@@ -216,6 +224,7 @@ impl Clock {
     }
 
     fn pong(&self, t: u64, theirs: u64) {
+        *self.heard.lock().unwrap() = Instant::now();
         let now = self.now_us();
         let rtt = now.saturating_sub(t);
         let mut best = self.best.lock().unwrap();

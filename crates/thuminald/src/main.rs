@@ -74,6 +74,10 @@ fn web_root(paths: &Paths) -> Option<PathBuf> {
 
 /// 화면 도우미. 1. `THUMINAL_SCREEN` 2. 이 데몬 옆의 `thuminal-screen`
 fn screen_helper() -> Option<PathBuf> {
+    // 화면 잡기는 아직 Linux(X11)만 있다. 다른 OS 의 도우미는 띄워도 보낼 화면이 없다
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
     if let Some(p) = std::env::var_os("THUMINAL_SCREEN").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(p);
     }

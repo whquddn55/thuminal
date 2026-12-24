@@ -321,6 +321,8 @@ export const WATCHING_PROTOCOL_MINOR = 25;
 
 /** 데몬 프로토콜 부 버전이 이 값 이상이어야 커밋한 변경 견주기(`git_compare`, `git_diff` 의 `committed`)와 시킬 말과 함께 실행하기(`Spawn.prompt`)가 된다 */
 export const COMPARE_PROTOCOL_MINOR = 26;
+/** 데몬 프로토콜 부 버전이 이 값 이상이어야 원격 제어(`open_screen` · `get_screen` · `set_screen` · `kick_screen`)가 된다 */
+export const SCREEN_PROTOCOL_MINOR = 28;
 /** 데몬이 글 · 키를 틈을 두고 끝까지 넣어 주는(`send_keys`) 부 버전 */
 export const KEYS_PROTOCOL_MINOR = 26;
 
@@ -636,6 +638,8 @@ export type DaemonEvent =
   | { type: "tickets_changed"; repo: string }
   /** 같은 Tailscale 계정 컴퓨터 목록이 바뀌었다 (부 버전 27). `tailnet_hosts` 로 다시 읽는다 */
   | { type: "tailnet_hosts_changed" }
+  /** 이 컴퓨터 화면을 보고 있는 상대가 바뀌었다 (부 버전 28) */
+  | { type: "screen_watchers_changed"; watchers: ScreenWatcher[] }
   /** 앱 껍데기가 데몬에 다시 붙었다 (데몬이 다시 떴다). 세션 목록을 다시 읽고 다시 붙는다 */
   | { type: "daemon_reconnected" };
 
@@ -771,6 +775,21 @@ export interface RemoteStatus {
   decided?: boolean;
   /** Tailscale 계정을 읽지 못한 까닭 (부 버전 27). 있으면 같은 계정 기기도 토큰 없이는 붙지 못한다 */
   tailnet_error?: string | null;
+}
+
+/** 이 컴퓨터 화면을 보고 있는 상대 */
+export interface ScreenWatcher {
+  id: number;
+  name: string;
+}
+
+/** 이 컴퓨터의 원격 제어 상태 (`get_screen`, 부 버전 28) */
+export interface ScreenStatus {
+  /** 이 컴퓨터가 화면을 내보낼 수 있다 */
+  available: boolean;
+  /** 같은 계정의 다른 컴퓨터가 이 화면을 보고 조작해도 된다 */
+  allowed: boolean;
+  watchers: ScreenWatcher[];
 }
 
 /**

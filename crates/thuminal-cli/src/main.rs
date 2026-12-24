@@ -60,6 +60,11 @@ enum Command {
     /// 원격 접속 (폰·다른 컴퓨터 브라우저가 Tailscale 로 붙는다)
     #[command(subcommand)]
     Remote(RemoteCmd),
+    /// 원격 제어. `--host <컴퓨터>` 와 쓰면 그 컴퓨터의 화면을 보고 조작하는 창을 연다. 없으면 이 컴퓨터를 누가 보고 있는지 찍는다
+    Screen {
+        /// on · off: 다른 컴퓨터가 이 컴퓨터를 제어해도 되는지, kick: 지금 보고 있는 상대를 끊는다
+        action: Option<ScreenAction>,
+    },
     /// 앱에 등록한 다른 컴퓨터 (`--host` 로 고른다)
     #[command(subcommand)]
     Host(HostCmd),
@@ -148,6 +153,13 @@ enum AgentCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ScreenAction {
+    On,
+    Off,
+    Kick,
 }
 
 #[derive(Subcommand)]
@@ -1040,6 +1052,7 @@ async fn run(cli: Cli) -> Res<ExitCode> {
             println!("세션을 남기고 데몬을 내렸다");
         }
         Command::Remote(cmd) => remote_cmd(&connect().await?, cmd).await?,
+        Command::Screen { action } => screen_cmd(action).await?,
         Command::Host(HostCmd::Ls { json }) => host_ls(json).await?,
         Command::Run { cwd, timeout, stdin, json, command } => return run_command(cwd, timeout, stdin, json, command).await,
         Command::Ps { all, json } => ps(&connect().await?, all, json).await?,
@@ -1151,6 +1164,42 @@ async fn run_command(cwd: Option<String>, timeout: u64, stdin: bool, json: bool,
         // 신호로 끝났다
         (false, None) => 255,
     }))
+}
+
+async fn screen_cmd(action: Option<ScreenAction>) -> Res<()> {
+    use thuminal_protocol::{Request, Response};
+    if let Some(name) = remote::host() {
+        if action.is_some() {
+            return Err("그 컴퓨터의 원격 제어 설정은 그 컴퓨터에서 바꾼다".into());
+        }
+        let h = remote::find(name)?;
+        let mut view = thuminal_client::screen::View::open(&Paths::default_home(), &h.name, &h.base, &h.token).map_err(|e| format!("원격 제어 창을 열지 못했다: {e}"))?;
+        view.started().await?;
+        println!("{} 의 화면을 새 창에 열었다", h.name);
+        return Ok(());
+    }
+    let c = connect().await?;
+    remote::need_minor(&c, thuminal_protocol::SCREEN_PROTOCOL_MINOR, "screen")?;
+    if let Some(ScreenAction::Kick) = action {
+        c.request(Request::KickScreen { id: None }).await?;
+        println!("보고 있던 상대를 모두 끊었다");
+        return Ok(());
+    }
+    let request = match action {
+        Some(a) => Request::SetScreen { allowed: matches!(a, ScreenAction::On) },
+        None => Request::GetScreen,
+    };
+    let Response::ScreenStatus { screen } = c.request(request).await? else { return Err("데몬이 다른 답을 했다".into()) };
+    let state = match (screen.available, screen.allowed) {
+        (false, _) => "이 컴퓨터는 아직 화면을 내보내지 못한다",
+        (_, true) => "허용 (같은 Tailscale 계정의 다른 컴퓨터가 이 컴퓨터를 제어할 수 있다)",
+        (_, false) => "막음",
+    };
+    println!("원격 제어 {state}");
+    for w in &screen.watchers {
+        println!("  보고 있음 {}", w.name);
+    }
+    Ok(())
 }
 
 async fn remote_cmd(c: &Client, cmd: RemoteCmd) -> Res<()> {

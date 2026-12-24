@@ -43,7 +43,8 @@
     ],
     "externalBin": [
       "binaries/thuminald",
-      "binaries/thuminal"
+      "binaries/thuminal",
+      "binaries/thuminal-screen"
     ],
     "resources": {
       "../../../plugins/claude-code/thuminal/": "claude-plugin/",

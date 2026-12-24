@@ -4,10 +4,16 @@ description = "원격 제어 실행 파일. 화면을 내는 도우미(host)와 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+# egui 0.38 이 요구한다
+rust-version = "1.95"
 
 [dependencies]
 clap.workspace = true
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.38", default-features = false }
+egui-winit = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
+fontdb = "0.24"
+png = "0.18"
 serde_json.workspace = true
 thuminal-client.workspace = true
 thuminal-codec-openh264.workspace = true
@@ -16,9 +22,13 @@ thuminal-screen-core.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# egui-wgpu 와 같은 판이어야 한다
+wgpu = "30"
+winit = "0.30"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 thuminal-screen-x11.workspace = true
+x11-dl = "2.21"
 
 [dev-dependencies]
 tempfile.workspace = true

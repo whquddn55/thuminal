@@ -48,7 +48,10 @@ impl Server {
     }
 
     fn screen_status(&self) -> thuminal_protocol::ScreenStatus {
-        thuminal_protocol::ScreenStatus { available: self.screens.available(), allowed: self.remote.screen_allowed(), watchers: self.screens.watchers() }
+        let allowed = self.remote.screen_allowed();
+        // 막은 직후에는 도우미가 아직 끊는 중일 수 있다
+        let watchers = if allowed { self.screens.watchers() } else { Vec::new() };
+        thuminal_protocol::ScreenStatus { available: self.screens.available(), allowed, watchers }
     }
 
     pub async fn serve(self: Arc<Self>, mut listener: thuminal_ipc::Listener) {

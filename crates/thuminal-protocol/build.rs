@@ -7,8 +7,23 @@
 
 use std::path::{Path, PathBuf};
 
-/// 해시에서 빼는 폴더 · 파일 이름
-const SKIP: &[&str] = &["target", "tests", "benches", "node_modules", "__pycache__", ".git", ".DS_Store", "thuminal-cli", "thuminal-client"];
+/// 해시에서 빼는 폴더 · 파일 이름. 원격 제어(`thuminal-screen` 과 그 부품)는 데몬과 다른 프로세스라 바뀌어도 데몬을 다시 시작하지 않는다
+const SKIP: &[&str] = &[
+    "target",
+    "tests",
+    "benches",
+    "examples",
+    "node_modules",
+    "__pycache__",
+    ".git",
+    ".DS_Store",
+    "thuminal-cli",
+    "thuminal-client",
+    "thuminal-screen",
+    "thuminal-screen-core",
+    "thuminal-screen-x11",
+    "thuminal-codec-openh264",
+];
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };

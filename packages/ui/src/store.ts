@@ -31,6 +31,8 @@ import {
   type RemoteHostState,
   type RepoGroup,
   type RepoInfo,
+  SCREEN_PROTOCOL_MINOR,
+  type ScreenWatcher,
   type SessionId,
   type SessionInfo,
   type OrcaSession,
@@ -206,6 +208,8 @@ export interface AppState {
   dialogHost: string;
   /** 등록한 원격 컴퓨터와 연결 상태 (껍데기가 알려 준 그대로). 창 전체 상태 */
   remoteHosts: RemoteHost[];
+  /** 이 컴퓨터 화면을 보고 있는 다른 컴퓨터들 */
+  screenWatchers: ScreenWatcher[];
   /** 데몬에 다시 붙을 때마다 는다 (세션 번호가 같아도 다시 붙게 한다) */
   generation: number;
   /** 오른쪽 아래에 쌓아 띄우는 오류 · 알릴 것 (뒤가 가장 최근). 창 전체 상태 */
@@ -287,6 +291,7 @@ export const WINDOW_KEYS = [
   "notify",
   "activeHost",
   "remoteHosts",
+  "screenWatchers",
   "toasts",
   "update",
   "updating",
@@ -328,6 +333,9 @@ export const HOST_STATE_LABEL: Record<RemoteHostState, string> = {
 };
 
 /** 그 컴퓨터나 이 컴퓨터에서 고쳐야 풀리는 상태 (계정이 다르거나 버전이 다르다) */
+/** 그 컴퓨터의 데몬이 원격 제어를 아는 버전이다. 옛 데몬에는 단추를 보이지 않는다 */
+export const canOpenScreen = (h: RemoteHost) => (h.protocol?.[1] ?? 0) >= SCREEN_PROTOCOL_MINOR;
+
 export const hostStateIsError = (s: RemoteHostState) => s === "unauthorized" || s === "version_mismatch";
 
 /** 원격 호스트 알림을 누르면 돌아올 번호를 이 수부터 센다 (로컬 세션 번호와 겹치지 않게) */
@@ -387,6 +395,7 @@ export class AppModel {
       activeHost: "",
       dialogHost: "",
       remoteHosts: [],
+      screenWatchers: [],
       generation: 0,
       toasts: [],
       update: null,
@@ -629,6 +638,7 @@ export class AppModel {
       };
     }
     if (this.isRoot) this.timers.push(window.setTimeout(() => void this.askRemoteAccess(), 4000));
+    if (this.isRoot) void this.readScreenWatchers();
     if (this.isRoot && host.updates) {
       // 새 앱 버전: 시작하고 조금 뒤 한 번, 그 뒤로 6시간마다
       this.timers.push(window.setTimeout(() => void this.checkUpdate(), 5000));
@@ -919,6 +929,18 @@ export class AppModel {
     }
   }
 
+  /** 앱을 켜거나 데몬이 다시 떴을 때 이 컴퓨터 화면을 보고 있는 상대를 읽는다. 그 뒤로는 이벤트로 온다 */
+  private async readScreenWatchers() {
+    const { host } = this.services;
+    if (!host.remote) return;
+    try {
+      const minor = (await host.daemon()).protocol?.[1] ?? 0;
+      this.set({ screenWatchers: minor >= SCREEN_PROTOCOL_MINOR ? (await host.remote.screen()).watchers : [] });
+    } catch {
+      // 데몬이 아직 준비되지 않았다. 바뀌면 이벤트로 온다
+    }
+  }
+
   private onEvent(e: DaemonEvent) {
     for (const missed of this.reading) missed.push(e);
     switch (e.type) {
@@ -957,6 +979,10 @@ export class AppModel {
       }
       case "tailnet_hosts_changed":
         void this.askRemoteAccess();
+        return;
+      case "screen_watchers_changed":
+        // 원격 컴퓨터 것은 그 컴퓨터가 알린다
+        if (this.isRoot) this.set({ screenWatchers: e.watchers });
         return;
       case "tickets_changed":
         ticketsChanged(this.hostKey, e.repo);
@@ -1009,6 +1035,7 @@ export class AppModel {
         this.watchingSupported = null;
         this.watchingSent = null;
         this.reportWatching();
+        if (this.isRoot) void this.readScreenWatchers();
         void this.reload();
         return;
     }

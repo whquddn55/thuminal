@@ -86,7 +86,7 @@ import { ResourceButton } from "./ResourceManager";
 import { useDaemonSupports } from "./file-features";
 import { TICKETS_PROTOCOL_MINOR } from "@thuminal/term-core";
 import { closeTickets, openTickets, useTicketBoard } from "./tickets/board";
-import { type AppModel, type AppState, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
+import { type AppModel, type AppState, canOpenScreen, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
 import { arrangeWorktrees, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
 
@@ -455,6 +455,14 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
         top={host.state === "connected" ? <FloatingRow /> : undefined}
         menu={
           <>
+            {canOpenScreen(host) && (
+              <>
+                <DropdownMenuItem disabled={host.state !== "connected"} onSelect={() => void model.root.services.host.hosts?.openScreen?.(host.id).catch(model.fail)}>
+                  원격 제어
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuItem disabled={host.state !== "connected"} onSelect={() => setRenaming(true)}>
               이름 바꾸기
             </DropdownMenuItem>
