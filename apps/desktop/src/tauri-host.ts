@@ -188,11 +188,13 @@ export class TauriHostApi implements HostApi {
             if (access?.[id] !== undefined) list.push({ id, state: access[id] ? "granted" : "unasked" });
           }
           if (access && IS_WINDOWS) list.push({ id: "inbound", state: access.inbound === undefined ? "unknown" : access.inbound ? "granted" : "denied" });
+          // macOS 가 묻는 창은 늘 허용할 수 없어 설정에서만 켠다
+          if (access?.clipboard !== undefined) list.push({ id: "clipboard", state: access.clipboard ? "granted" : "denied" });
           return list;
         },
         ask: async (id) => {
           if (id === "notify") await invoke<void>("notify_ask");
-          else if (id !== "inbound") await this.req({ type: "screen_access", ask: id });
+          else if (id === "screen" || id === "input") await this.req({ type: "screen_access", ask: id });
         },
         openSettings: (id) => invoke<void>("open_permission_settings", { id }),
       };

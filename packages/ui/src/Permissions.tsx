@@ -37,6 +37,11 @@ const TEXT: Record<PermissionId, { title: string; why: string; fix: string }> = 
     why: "다른 컴퓨터에서 이 컴퓨터를 원격 제어할 때, 들어오는 연결을 받아야 해요.",
     fix: "처음 연결할 때 Windows가 물으면 허용해 주세요. 이미 막았다면 허용되는 앱 목록에서 thuminal-screen.exe를 켜 주세요.",
   },
+  clipboard: {
+    title: "다른 앱에서 붙여넣기",
+    why: "이 맥에서 복사한 것을 다른 컴퓨터와 나눌 때 필요해요.",
+    fix: "시스템 설정 > 개인정보 보호 및 보안 > 다른 앱에서 붙여넣기에서 thuminal 원격 제어를 허용으로 바꿔 주세요.",
+  },
 };
 
 /** 권한 목록. 창에 돌아올 때, 그리고 허용할 것이 남은 동안 다시 읽는다 */

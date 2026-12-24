@@ -19,13 +19,14 @@ jobs:
         # Windows 는 10 계열(2022, 설치본을 빌드하는 이미지)과 11 24H2 계열(2025)을 둘 다 본다
         os: ${{ fromJSON(startsWith(github.ref_name, 'feat/screen-windows') && '["windows-2022", "windows-2025"]' || '["macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     defaults:
       run:
         shell: bash
     env:
       # 데몬까지 끌어오지 않고 이 크레이트만 시험한다
       OS_CRATE: ${{ startsWith(github.ref_name, 'feat/screen-windows') && 'thuminal-screen-windows' || 'thuminal-screen-macos' }}
+      CLIPBOARD_CRATE: ${{ startsWith(github.ref_name, 'feat/screen-windows') && 'thuminal-clipboard-windows' || 'thuminal-clipboard-macos' }}
     steps:
       - uses: actions/checkout@v4
       # 데몬까지 잇는 시험(thuminal-screen)에 libghostty-vt 가 든다
@@ -92,8 +93,34 @@ jobs:
           Start-Sleep 5
           Get-PnpDevice -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, FriendlyName
       - run: mkdir -p target/screen-probe
+      # 이 컴퓨터의 진짜 클립보드를 쓴다
+      - name: 클립보드
+        run: cargo clippy -p "$CLIPBOARD_CRATE" --all-targets && cargo test -p "$CLIPBOARD_CRATE" -- --nocapture
+        timeout-minutes: 10
+      # 다른 앱이 복사한 것을 읽을 때 묻는 미리 보기 기능(macOS 15.4 ~ 27.1)을 켜고, 창이 거듭 뜨지 않게 멈추는지 본다
+      - name: 붙여넣기 권한
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        env:
+          THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
+        run: |
+          sw_vers
+          defaults write -g EnablePasteboardPrivacyDeveloperPreview -bool yes
+          cargo test -p "$CLIPBOARD_CRATE" --test pasteboard -- --ignored --exact asks_at_most_once --nocapture || failed=1
+          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "SELECT service,client,client_type,auth_value,auth_reason FROM access WHERE service LIKE '%asteboard%'" || true
+          open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard"
+          sleep 6
+          screencapture -x target/screen-probe/mac-pasteboard-settings.png
+          killall "System Settings" || true
+          for f in /System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex/Contents/Resources/*.loctable; do
+            plutil -convert json -o - "$f" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(sys.argv[1], k, "|", (d.get("en") or {}).get(k), "|", v) for k,v in (d.get("ko") or {}).items() if "aste" in k.lower() or "PASTE" in k]' "$f" || true
+          done
+          defaults delete -g EnablePasteboardPrivacyDeveloperPreview
+          test -z "${failed-}"
       - run: cargo clippy -p "$OS_CRATE" --all-targets
+        if: ${{ !cancelled() }}
       - run: cargo test -p "$OS_CRATE" -p thuminal-screen-core -p thuminal-codec-openh264 --no-fail-fast -- --nocapture
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         env:
           RUST_BACKTRACE: 1

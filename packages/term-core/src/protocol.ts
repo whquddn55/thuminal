@@ -802,7 +802,7 @@ export interface ScreenStatus {
   watchers: ScreenWatcher[];
 }
 
-/** 화면을 내보내는 데 필요한 OS 권한이 있는지 (`screen_access`, 부 버전 32). 이 OS 에 없는 것과 알 수 없는 것은 빠진다 */
+/** 화면을 내보내고 클립보드를 나누는 데 필요한 OS 권한이 있는지 (`screen_access`, 부 버전 32). 이 OS 에 없는 것과 알 수 없는 것은 빠진다 */
 export interface ScreenAccess {
   /** macOS 화면 기록 */
   screen?: boolean;
@@ -810,6 +810,8 @@ export interface ScreenAccess {
   input?: boolean;
   /** Windows 방화벽이 Tailscale 로 들어오는 연결을 받는다. Tailscale 이 꺼져 있으면 빠진다 */
   inbound?: boolean;
+  /** 다른 앱에서 복사한 것을 묻지 않고 읽어도 된다 (클립보드 공유). macOS 가 이 앱에 대해 정해 둔 것이 없으면 빠진다 */
+  clipboard?: boolean;
 }
 
 /**

@@ -56,7 +56,7 @@ pub fn log_to(path: &Path) -> Result<(), String> {
     app::log_to(path).map_err(|e| format!("로그 파일을 열지 못했다: {e}"))
 }
 
-/// 화면 기록 · 입력 권한이 있는지. `ask` 를 주면 그 권한이 없을 때 묻는 창을 띄운다
+/// 화면 기록 · 입력 · 클립보드 읽기 권한이 있는지. `ask` 를 주면 그 권한이 없을 때 묻는 창을 띄운다
 pub fn permissions(ask: Option<ScreenGrant>) -> ScreenAccess {
     let now = access::now();
     let asked = match ask {
@@ -69,9 +69,9 @@ pub fn permissions(ask: Option<ScreenGrant>) -> ScreenAccess {
         std::thread::sleep(Duration::from_secs(1));
     }
     let now = access::now();
-    ScreenAccess { screen: Some(now.screen), input: Some(now.input), inbound: None }
+    ScreenAccess { screen: Some(now.screen), input: Some(now.input), inbound: None, clipboard: thuminal_clipboard_macos::allowed() }
 }
 
 pub fn clipboard() -> Arc<dyn ClipboardBackend> {
-    Arc::new(Clipboard)
+    Arc::new(Clipboard::default())
 }
