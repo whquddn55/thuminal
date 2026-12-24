@@ -2,6 +2,10 @@
 
 use egui::{Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, vec2};
 use thuminal_screen_core::Monitor;
+use thuminal_screen_core::wire::Can;
+use thuminal_tailnet::Path;
+
+use super::prefs::{Prefs, Quality};
 
 /// 창 모드에서 막대 높이 (논리 픽셀)
 pub const HEIGHT: f32 = 38.0;
@@ -16,34 +20,6 @@ const GREEN: Color32 = Color32::from_rgb(0x34, 0xc7, 0x7b);
 const AMBER: Color32 = Color32::from_rgb(0xe5, 0xa5, 0x3b);
 const RED: Color32 = Color32::from_rgb(0xf0, 0x6a, 0x6a);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Quality {
-    Auto,
-    Medium,
-    Low,
-}
-
-impl Quality {
-    /// 와이어의 최대 비트레이트. 0 이면 길에 맞춰 알아서 한다
-    pub fn max_bitrate(self) -> u32 {
-        match self {
-            Quality::Auto => 0,
-            Quality::Medium => 8_000_000,
-            Quality::Low => 3_000_000,
-        }
-    }
-}
-
-/// 창들이 함께 쓰는 설정
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Prefs {
-    pub quality: Quality,
-    /// 시스템 단축키(Alt+Tab · Super 등)도 상대에게 보낸다
-    pub system_keys: bool,
-    /// ⌘ 와 Ctrl 을 맞바꾼다
-    pub swap: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Connecting,
@@ -57,6 +33,10 @@ pub enum Action {
     Show(u32),
     OpenAll,
     Fullscreen,
+    /// 이 창이 보는 모니터의 해상도를 내 모니터에 맞추거나 되돌린다
+    Fit(bool),
+    SecureAttention,
+    CopyDiagnostics,
     Prefs(Prefs),
     Retry,
     Quit,
@@ -77,6 +57,16 @@ pub struct Scene<'a> {
     pub bar: bool,
     /// 한쪽만 맥이다
     pub mixed: bool,
+    pub can: Can,
+    /// 해상도를 맞춰 둔 크기. 아니면 `None`
+    pub fitted: Option<(u32, u32)>,
+    /// 맞춘다면 이 크기로
+    pub mine: (u32, u32),
+    pub path: &'a Path,
+    /// `2560×1440 · 60fps · 12.3Mbps · H.264`
+    pub stats: &'a str,
+    /// 잠깐 보이는 알림
+    pub toast: Option<&'a str>,
     pub latency_ms: Option<u32>,
     /// 상대가 한동안 답이 없다. 곧 돌아올 수도 있어 화면은 그대로 둔다
     pub quiet: bool,
@@ -126,6 +116,9 @@ pub fn draw(ui: &mut Ui, s: &Scene<'_>) -> Drawn {
     let mut actions = Vec::new();
     let screen = ui.max_rect();
     center(ui, screen, s, &mut actions);
+    if let Some(text) = s.toast {
+        toast(ui, text);
+    }
     let bar = if s.fullscreen {
         s.bar.then(|| {
             let area = egui::Area::new(egui::Id::unique("bar")).anchor(Align2::CENTER_TOP, vec2(0.0, 0.0)).order(egui::Order::Middle);
@@ -207,9 +200,12 @@ fn left(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
     }
 }
 
-/// 지연 · 설정 · 전체 화면 · 끊기. 오른쪽부터 놓는다 (전체 화면 막대에서는 왼쪽부터라 차례가 뒤집힌다)
+/// 막대 오른쪽에 놓는 것 하나
+type Part<'a> = &'a mut dyn FnMut(&mut Ui, &mut Vec<Action>);
+
+/// 중계 · 지연 · 소리 · 설정 · 전체 화면 · 끊기. 오른쪽부터 놓는다 (전체 화면 막대에서는 왼쪽부터라 차례가 뒤집힌다)
 fn right(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
-    let mut parts: [&mut dyn FnMut(&mut Ui, &mut Vec<Action>); 4] = [
+    let mut parts: [Part<'_>; 6] = [
         &mut |ui, actions| {
             if ui.button(RichText::new("연결 끊기").color(RED)).clicked() {
                 actions.push(Action::Quit);
@@ -225,12 +221,28 @@ fn right(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
         &mut |ui, actions| {
             ui.menu_button("설정", |ui| settings(ui, s, actions));
         },
+        &mut |ui, actions| {
+            if s.can.audio {
+                let on = s.prefs.sound;
+                let r = speaker(ui, on).on_hover_text(if on { "소리 끄기" } else { "소리 켜기" });
+                if r.clicked() {
+                    actions.push(Action::Prefs(Prefs { sound: !on, ..s.prefs }));
+                }
+            }
+        },
         &mut |ui, _| {
             if s.quiet {
                 ui.label(RichText::new("응답 없음").color(AMBER)).on_hover_text("돌아오면 이어서 보여요. 돌아오지 않으면 다시 연결해요");
             } else if let (Status::Live, Some(ms)) = (s.status, s.latency_ms) {
                 let color = if ms > 120 { AMBER } else { DIM };
                 ui.label(RichText::new(format!("{ms}ms")).color(color)).on_hover_text("그 컴퓨터 화면이 여기 보이기까지 걸린 시간");
+            }
+        },
+        &mut |ui, _| {
+            if let (Status::Live, Path::Relay(region)) = (s.status, s.path) {
+                let place = region_name(region).map_or(String::new(), |r| format!("({r})"));
+                let hint = format!("두 컴퓨터가 직접 닿지 못해 Tailscale 중계 서버{place}를 거치고 있어요. 느리거나 흐릴 수 있어요");
+                ui.label(RichText::new("중계").color(AMBER)).on_hover_text(hint);
             }
         },
     ];
@@ -243,27 +255,113 @@ fn right(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
 }
 
 fn settings(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
-    ui.set_min_width(210.0);
+    ui.set_min_width(230.0);
     let mut prefs = s.prefs;
     ui.label(RichText::new("화질").color(DIM));
     for (q, label) in [(Quality::Auto, "자동"), (Quality::Medium, "보통 (최대 8Mbps)"), (Quality::Low, "데이터 절약 (최대 3Mbps)")] {
         ui.radio_value(&mut prefs.quality, q, label);
     }
-    ui.separator();
-    ui.label(RichText::new("키보드").color(DIM));
+    if s.can.fit && s.monitor.is_some() {
+        ui.separator();
+        ui.label(RichText::new("해상도").color(DIM));
+        let mut on = s.fitted.is_some();
+        let (w, h) = s.fitted.unwrap_or(s.mine);
+        let r = ui.checkbox(&mut on, format!("내 모니터에 맞추기 ({w}×{h})"));
+        if r.on_hover_text("그 컴퓨터의 해상도를 잠시 바꿔요. 연결을 끊으면 되돌아가요").changed() {
+            actions.push(Action::Fit(on));
+        }
+    }
     // 맥 · Windows 는 아직 시스템 단축키를 잡지 못한다
-    if cfg!(target_os = "linux") {
+    let grabs = cfg!(target_os = "linux");
+    if grabs || s.mixed || s.can.secure_attention {
+        ui.separator();
+        ui.label(RichText::new("키보드").color(DIM));
+    }
+    if grabs {
         ui.checkbox(&mut prefs.system_keys, "Alt+Tab 같은 단축키도 보내기");
     }
     if s.mixed {
         ui.checkbox(&mut prefs.swap, "Ctrl과 ⌘ 바꾸기");
     }
-    if !s.mixed && !cfg!(target_os = "linux") {
-        ui.label("바꿀 것이 없어요");
+    if s.can.secure_attention && ui.button("Ctrl+Alt+Del 보내기").clicked() {
+        actions.push(Action::SecureAttention);
+    }
+    if *s.status == Status::Live {
+        ui.separator();
+        ui.label(RichText::new("연결").color(DIM));
+        ui.label(path_name(s.path));
+        if !s.stats.is_empty() {
+            ui.label(RichText::new(s.stats).color(DIM));
+        }
+        if ui.button("진단 정보 복사").on_hover_text("주소나 이름은 넣지 않아요").clicked() {
+            actions.push(Action::CopyDiagnostics);
+        }
     }
     if prefs != s.prefs {
         actions.push(Action::Prefs(prefs));
     }
+}
+
+pub fn path_name(path: &Path) -> String {
+    match path {
+        Path::Direct => "직접 연결".into(),
+        Path::Relay(region) => format!("Tailscale 중계{}", region_name(region).map_or(String::new(), |r| format!(" ({r})"))),
+        Path::Unknown => "확인하는 중".into(),
+    }
+}
+
+/// Tailscale 중계 서버의 지역 코드
+fn region_name(code: &str) -> Option<String> {
+    let known = [
+        ("tok", "도쿄"),
+        ("hkg", "홍콩"),
+        ("sin", "싱가포르"),
+        ("syd", "시드니"),
+        ("blr", "벵갈루루"),
+        ("sea", "시애틀"),
+        ("sfo", "샌프란시스코"),
+        ("lax", "로스앤젤레스"),
+        ("nyc", "뉴욕"),
+        ("fra", "프랑크푸르트"),
+        ("lhr", "런던"),
+    ];
+    known.iter().find(|(c, _)| *c == code).map(|(_, n)| n.to_string()).or_else(|| (!code.is_empty()).then(|| code.to_uppercase()))
+}
+
+/// 스피커 단추. 글꼴에 그림 글자가 없는 컴퓨터가 있어 직접 그린다
+fn speaker(ui: &mut Ui, on: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "소리"));
+    let p = ui.painter();
+    if r.hovered() {
+        p.rect_filled(rect, 6.0, RAISED);
+    }
+    let color = if on { TEXT } else { DIM };
+    let c = rect.center() - vec2(3.0, 0.0);
+    let at = |x: f32, y: f32| c + vec2(x, y);
+    p.rect_filled(Rect::from_min_max(at(-6.0, -2.5), at(-2.5, 2.5)), 0.5, color);
+    p.add(egui::Shape::convex_polygon(vec![at(-3.0, -2.5), at(1.5, -6.0), at(1.5, 6.0), at(-3.0, 2.5)], color, Stroke::NONE));
+    let line = Stroke::new(1.4, color);
+    if on {
+        for radius in [4.0f32, 7.5] {
+            let arc = (-4..=4).map(|i| (i as f32 * 0.2).sin_cos()).map(|(y, x)| at(1.5 + radius * x, radius * y)).collect();
+            p.add(egui::Shape::line(arc, line));
+        }
+    } else {
+        p.line_segment([at(4.5, -3.0), at(10.5, 3.0)], line);
+        p.line_segment([at(10.5, -3.0), at(4.5, 3.0)], line);
+    }
+    r
+}
+
+/// 아래 가운데에 잠깐 뜨는 알림
+fn toast(ui: &mut Ui, text: &str) {
+    egui::Area::new(egui::Id::unique("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).order(egui::Order::Foreground).interactable(false).show(ui.ctx(), |ui| {
+        Frame::new().fill(BACK).stroke(Stroke::new(1.0, LINE)).corner_radius(8).inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(text);
+        });
+    });
 }
 
 /// 그림이 없거나 멈췄을 때 가운데에 까닭을 보인다

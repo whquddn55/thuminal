@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use thuminal_audio_pulse::Pulse;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_screen_core::host::InputFactory;
 use thuminal_screen_core::{AudioSource, Codecs, ScreenSource};
@@ -26,5 +27,6 @@ pub fn input() -> InputFactory {
 }
 
 pub fn audio() -> Option<Arc<dyn AudioSource>> {
-    None
+    let pulse = Pulse::new();
+    pulse.found().then(|| Arc::new(pulse) as _)
 }

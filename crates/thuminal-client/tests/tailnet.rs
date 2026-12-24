@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use thuminal_client::{Client, ClientError};
-use thuminal_daemon::tailnet::{Node, ReadFuture, Snapshot, Tailnet};
+use thuminal_daemon::tailnet::{Node, Path, ReadFuture, Snapshot, Tailnet};
 use thuminal_daemon::{Daemon, DaemonConfig};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::Paths;
@@ -38,6 +38,7 @@ fn node(id: &str, port: u16) -> Node {
         user: ME,
         tagged: false,
         online: true,
+        path: Path::Unknown,
         port,
     }
 }

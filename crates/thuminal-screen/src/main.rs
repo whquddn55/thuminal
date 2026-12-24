@@ -38,6 +38,9 @@ enum Command {
         /// 창에 보일 이름
         #[arg(long)]
         name: String,
+        /// 데이터 폴더. 고른 설정이 여기 남는다
+        #[arg(long)]
+        home: Option<PathBuf>,
     },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
@@ -49,7 +52,10 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let done = match args.command {
         Command::Host { home } => host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
-        Command::View { base, name } => view::run(view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() }),
+        Command::View { base, name, home } => {
+            let target = view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() };
+            view::run(target, home.map(Paths::new).unwrap_or_else(Paths::default_home))
+        }
         Command::Monitors => monitors(),
     };
     if let Err(e) = done {

@@ -7,12 +7,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use thuminal_audio_opus::Opus;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_screen_core::convert::rgb_at;
 use thuminal_screen_core::host::{Host, Parts};
 use thuminal_screen_core::net::Identity;
+use thuminal_screen_core::sound::{AudioCodec, Jitter};
 use thuminal_screen_core::viewer::{Ended, Event, Viewer};
-use thuminal_screen_core::{Decoded, InputSink, MouseButton, ScreenSource, keys};
+use thuminal_screen_core::{AudioCapture, AudioSource, Decoded, InputSink, MouseButton, ScreenSource, keys};
 use thuminal_screen_x11::{X11, X11Input};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
@@ -137,12 +139,33 @@ impl Seen {
     }
 }
 
+/// 끝없이 나는 440Hz
+struct Hum;
+
+struct Humming(Vec<f32>, Instant);
+
+impl AudioSource for Hum {
+    fn open(&self) -> thuminal_screen_core::Result<Box<dyn AudioCapture>> {
+        let tone = (0..4800).flat_map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5; 2]).collect();
+        Ok(Box::new(Humming(tone, Instant::now())))
+    }
+}
+
+impl AudioCapture for Humming {
+    fn next(&mut self, _: Duration) -> thuminal_screen_core::Result<Option<&[f32]>> {
+        self.1 += Duration::from_millis(100);
+        std::thread::sleep(self.1.saturating_duration_since(Instant::now()));
+        Ok(Some(&self.0))
+    }
+}
+
 async fn start(number: u32) -> (Arc<Host>, std::net::SocketAddr, String) {
     let host = Host::new(Parts {
         screen: Arc::new(X11::only(vec![number])),
         input: Arc::new(move || Ok(Box::new(X11Input::new(X11::only(vec![number]))?) as Box<dyn InputSink>)),
         codecs: Arc::new(OpenH264),
-        audio: None,
+        audio: Some((Arc::new(Hum), Arc::new(Opus))),
+        secure_attention: true,
     });
     let id = Identity::generate().unwrap();
     let endpoint = id.listen("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -175,7 +198,8 @@ async fn watches_and_controls_two_monitors() {
     host.admit("표".into(), addr.ip(), "내 맥".into());
     let (viewer, seen) = view(addr, &fingerprint, "표").await;
 
-    let monitors = seen.wait("환영", |e| if let Event::Welcome { monitors, .. } = e { Some(monitors) } else { None });
+    let (monitors, can) = seen.wait("환영", |e| if let Event::Welcome { monitors, can, .. } = e { Some((monitors, can)) } else { None });
+    assert!(can.fit && can.audio && can.secure_attention);
     assert_eq!(monitors.iter().map(|m| (m.x, m.width, m.primary)).collect::<Vec<_>>(), [(0, 600, false), (600, 400, true)]);
     let (left, right) = (monitors[0].id, monitors[1].id);
     watchers.wait_for(|w| w.len() == 1 && w[0].name == "내 맥").await.unwrap();
@@ -241,6 +265,72 @@ async fn tickets_work_once_and_kicked_viewers_are_told() {
     // 지문이 다르면 붙지 않는다
     let other = Identity::generate().unwrap().fingerprint;
     assert!(Viewer::connect(addr, &other, "표".into(), Arc::new(OpenH264), Arc::new(|_| {})).await.is_err());
+}
+
+/// 소리는 켜 달라고 한 때만 오고, Ctrl+Alt+Del 은 눌렀다 뗀 채로 끝난다
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_sound_and_ctrl_alt_del_on_request() {
+    let Some(x) = xvfb() else { return };
+    let desk = Desk::new(x.number);
+    let (host, addr, fingerprint) = start(x.number).await;
+    host.admit("표".into(), addr.ip(), "내 맥".into());
+    let (viewer, seen) = view(addr, &fingerprint, "표").await;
+    seen.wait("환영", |e| matches!(e, Event::Welcome { .. }).then_some(()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!seen.log.lock().unwrap().iter().any(|l| l.starts_with("Sound")));
+
+    viewer.audio(true);
+    let mut jitter = Jitter::new(Opus.decoder().unwrap());
+    let mut got = 0;
+    seen.wait("소리 1초", |e| {
+        if let Event::Sound(p) = e {
+            jitter.push(&p).unwrap();
+            got += 1;
+        }
+        (got == 50).then_some(())
+    });
+    let mut pcm = vec![0f32; 9600];
+    jitter.pull(&mut pcm);
+    let rises = pcm.iter().step_by(2).collect::<Vec<_>>().windows(2).filter(|w| *w[0] < 0.0 && *w[1] >= 0.0).count();
+    // 쌓아 두는 만큼만 남는다 (40~160ms 의 440Hz)
+    assert!((17..=71).contains(&rises), "{rises}");
+    viewer.audio(false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let n = seen.log.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!seen.log.lock().unwrap()[n..].iter().any(|l| l.starts_with("Sound")));
+
+    viewer.secure_attention();
+    assert_eq!(desk.events(6), [("key+", 37), ("key+", 64), ("key+", 119), ("key-", 119), ("key-", 64), ("key-", 37)]);
+}
+
+/// 해상도를 맞추면 그 크기로 오고, 끊으면 원래대로 돌아간다
+#[tokio::test(flavor = "multi_thread")]
+async fn fits_the_resolution_and_puts_it_back() {
+    let Some(x) = xvfb() else { return };
+    let source = X11::only(vec![x.number]);
+    let size = || source.monitors().unwrap().first().map(|m| (m.width, m.height));
+    assert_eq!(size(), Some((1000, 600)));
+    let (host, addr, fingerprint) = start(x.number).await;
+    host.admit("표".into(), addr.ip(), "내 맥".into());
+    let (viewer, seen) = view(addr, &fingerprint, "표").await;
+    let id = seen.wait("환영", |e| if let Event::Welcome { monitors, .. } = e { Some(monitors[0].id) } else { None });
+    viewer.open(id);
+    let frame = |w: u32, h: u32| seen.wait(&format!("{w}x{h} 화면"), |e| matches!(e, Event::Frame(f) if (f.picture.width, f.picture.height) == (w, h)).then_some(()));
+    frame(1000, 600);
+    viewer.fit(id, 800, 500);
+    frame(800, 500);
+    assert_eq!(size(), Some((800, 500)));
+    // 화면보다 큰 것을 달라면 모양만 맞춘다
+    viewer.fit(id, 4000, 4000);
+    frame(600, 600);
+    viewer.unfit(id);
+    frame(1000, 600);
+    viewer.fit(id, 640, 480);
+    frame(640, 480);
+    // 도우미가 꺼질 때도 되돌린 뒤에 꺼진다
+    host.shut().await;
+    assert_eq!(size(), Some((1000, 600)));
 }
 
 #[test]

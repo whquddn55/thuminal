@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use quinn::{Connection, Endpoint, VarInt};
@@ -16,7 +17,8 @@ use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
 use crate::rate::Rate;
-use crate::wire::{Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
+use crate::sound::{self, AudioCodec, Cutter};
+use crate::wire::{Can, Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
 use crate::{AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenSource};
 
 /// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다
@@ -49,7 +51,9 @@ pub struct Parts {
     pub input: InputFactory,
     pub codecs: Arc<dyn Codecs>,
     /// 소리를 잡을 수 없는 컴퓨터면 `None`
-    pub audio: Option<Arc<dyn AudioSource>>,
+    pub audio: Option<(Arc<dyn AudioSource>, Arc<dyn AudioCodec>)>,
+    /// Ctrl+Alt+Del 을 보낼 수 있다
+    pub secure_attention: bool,
 }
 
 /// 지금 보고 있는 상대
@@ -121,8 +125,13 @@ impl Host {
         for conn in self.live.lock().unwrap().values() {
             conn.close(VarInt::from_u32(CLOSE_DONE), b"");
         }
-        // 닫는다는 소식이 나갈 틈
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // 닫는다는 소식이 나갈 틈. 맞춘 해상도를 되돌리고 눌린 키를 떼는 것도 기다린다
+        for n in 0..150 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if n >= 5 && self.live.lock().unwrap().is_empty() {
+                break;
+            }
+        }
     }
 
     /// 이 문으로 들어오는 연결을 받는다. 문이 닫히면 끝난다
@@ -162,13 +171,14 @@ impl Host {
         info!(event = "screen_connected", id, from = %conn.remote_address(), viewer = %name, version);
         // 꺼진 화면은 검게 잡힌다. 모니터를 읽기 전에 켜고, 이 상대가 나갈 때까지 붙든다
         let screen = self.parts.screen.clone();
-        let _awake = tokio::task::spawn_blocking(move || screen.keep_awake()).await;
+        let (_awake, can_fit) = tokio::task::spawn_blocking(move || (screen.keep_awake(), screen.can_fit())).await.map_err(std::io::Error::other)?;
         let monitors = self.monitors().await;
         let notice = monitors.as_ref().err().cloned();
         let monitors = monitors.unwrap_or_default();
+        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention };
         write_message(
             &mut tx,
-            &ToViewer::Welcome { version: VERSION, os: std::env::consts::OS.into(), monitors: monitors.clone() },
+            &ToViewer::Welcome { version: VERSION, os: std::env::consts::OS.into(), monitors: monitors.clone(), can },
         )
         .await?;
 
@@ -188,7 +198,7 @@ impl Host {
             }
         });
 
-        let input = spawn_input(self.parts.input.clone(), say.clone());
+        let (input, typist) = spawn_input(self.parts.input.clone(), say.clone());
         let moves = tokio::spawn({
             let (conn, input) = (conn.clone(), input.clone());
             async move {
@@ -233,6 +243,8 @@ impl Host {
         // 닫았다 다시 열어도 번호를 이어 세어, 보는 쪽이 옛 프레임을 새것으로 보지 않게 한다
         let mut counters: HashMap<u32, Arc<AtomicU64>> = HashMap::new();
         let mut limit = 0;
+        let (fits, fitter) = spawn_fit(self.parts.screen.clone(), say.clone());
+        let mut speaking: Option<Arc<AtomicBool>> = None;
         let result = loop {
             let message = match read_message::<_, ToHost>(&mut rx).await {
                 Ok(Some(m)) => m,
@@ -286,9 +298,31 @@ impl Host {
                 ToHost::Ping { t } => {
                     let _ = say.send(ToViewer::Pong { t, now_us: self.started.elapsed().as_micros() as u64 });
                 }
+                ToHost::Fit { monitor, width, height } => {
+                    let _ = fits.send((monitor, Some((width, height))));
+                }
+                ToHost::Unfit { monitor } => {
+                    let _ = fits.send((monitor, None));
+                }
+                ToHost::Audio { on } => {
+                    if let Some(stop) = speaking.take() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    if on && let Some((source, codec)) = self.parts.audio.clone() {
+                        let stop = Arc::new(AtomicBool::new(false));
+                        speaking = Some(stop.clone());
+                        spawn_speak(source, codec, conn.clone(), stop, say.clone());
+                    }
+                }
+                ToHost::SecureAttention => {
+                    let _ = input.send(Input::SecureAttention);
+                }
                 ToHost::Hello { .. } | ToHost::Unknown => {}
             }
         };
+        if let Some(stop) = speaking {
+            stop.store(true, Ordering::Relaxed);
+        }
         for s in streams.values() {
             s.halt();
         }
@@ -296,6 +330,8 @@ impl Host {
         guard.abort();
         watch_monitors.abort();
         writer.abort();
+        drop((fits, input));
+        let _ = tokio::task::spawn_blocking(move || (fitter.join(), typist.join())).await;
         result
     }
 
@@ -522,13 +558,72 @@ enum Input {
     Button(Move, MouseButton, bool),
     Wheel(f32, f32),
     Key(u16, bool),
+    SecureAttention,
     ReleaseAll,
 }
 
+/// 해상도를 맞추는 스레드. 바꾸는 데 1초쯤 걸려 입력과 따로 돈다. 연결이 끝나면 모두 되돌린다
+fn spawn_fit(screen: Arc<dyn ScreenSource>, say: mpsc::UnboundedSender<ToViewer>) -> (std::sync::mpsc::Sender<(u32, Option<(u32, u32)>)>, JoinHandle<()>) {
+    let (tx, rx) = std::sync::mpsc::channel::<(u32, Option<(u32, u32)>)>();
+    let thread = std::thread::Builder::new()
+        .name("screen-fit".into())
+        .spawn(move || {
+            let mut held: HashMap<u32, Box<dyn Send>> = HashMap::new();
+            while let Ok((monitor, size)) = rx.recv() {
+                // 앞서 맞춘 것을 되돌린 뒤에 맞춰야 원래 해상도를 잃지 않는다
+                held.remove(&monitor);
+                let Some((width, height)) = size else { continue };
+                match screen.fit(monitor, width.clamp(320, 16_384), height.clamp(200, 16_384)) {
+                    Ok(guard) => drop(held.insert(monitor, guard)),
+                    Err(e) => drop(say.send(ToViewer::FitFailed { monitor, message: e.to_string() })),
+                }
+            }
+        })
+        .expect("스레드를 만들지 못했다");
+    (tx, thread)
+}
+
+/// 소리를 잡아 보내는 스레드
+fn spawn_speak(source: Arc<dyn AudioSource>, codec: Arc<dyn AudioCodec>, conn: Connection, stop: Arc<AtomicBool>, say: mpsc::UnboundedSender<ToViewer>) {
+    let work = move || -> Result<()> {
+        let mut capture = source.open()?;
+        let mut encoder = codec.encoder()?;
+        let mut cutter = Cutter::default();
+        let mut seq = 0u32;
+        info!(event = "screen_audio_on");
+        while !stop.load(Ordering::Relaxed) && conn.close_reason().is_none() {
+            let Some(pcm) = capture.next(Duration::from_millis(200))? else { continue };
+            let mut failed = None;
+            cutter.push(pcm, |piece| match encoder.encode(piece) {
+                Ok(data) => {
+                    // 길이 막혀 버려지면 보는 쪽이 메운다
+                    let _ = conn.send_datagram(sound::Packet { seq, data }.encode().into());
+                    seq = seq.wrapping_add(1);
+                }
+                Err(e) => failed = Some(e),
+            });
+            if let Some(e) = failed {
+                return Err(e);
+            }
+        }
+        info!(event = "screen_audio_off", sent = seq);
+        Ok(())
+    };
+    let run = move || {
+        if let Err(e) = work() {
+            warn!(event = "screen_audio_failed", error = %e);
+            let _ = say.send(ToViewer::Notice { message: format!("소리를 보내지 못해요: {e}") });
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("screen-audio".into()).spawn(run) {
+        warn!(event = "screen_audio_failed", error = %e);
+    }
+}
+
 /// 입력을 차례대로 넣는 스레드. 보내는 쪽이 모두 사라지면(연결이 끊기면) 눌린 것을 떼고 끝난다
-fn spawn_input(make: InputFactory, say: mpsc::UnboundedSender<ToViewer>) -> std::sync::mpsc::Sender<Input> {
+fn spawn_input(make: InputFactory, say: mpsc::UnboundedSender<ToViewer>) -> (std::sync::mpsc::Sender<Input>, JoinHandle<()>) {
     let (tx, rx) = std::sync::mpsc::channel::<Input>();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("screen-input".into())
         .spawn(move || {
             let mut sink = match make() {
@@ -565,7 +660,7 @@ fn spawn_input(make: InputFactory, say: mpsc::UnboundedSender<ToViewer>) -> std:
             let _ = held.apply(sink.as_mut(), Input::ReleaseAll);
         })
         .expect("스레드를 만들지 못했다");
-    tx
+    (tx, thread)
 }
 
 /// 눌려 있는 것. 연결이 끊겨도 눌린 채 남지 않게 모두 뗀다
@@ -590,6 +685,7 @@ impl Held {
                 if down { self.keys.insert(hid) } else { self.keys.remove(&hid) };
                 sink.key(hid, down)
             }
+            Input::SecureAttention => sink.secure_attention(),
             Input::ReleaseAll => {
                 for hid in std::mem::take(&mut self.keys) {
                     sink.key(hid, false)?;

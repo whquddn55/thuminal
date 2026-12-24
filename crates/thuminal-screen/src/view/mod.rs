@@ -6,8 +6,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use thuminal_protocol::paths::Paths;
 use thuminal_screen_core::viewer::{Event, Viewer};
-use thuminal_screen_core::{Cursor, Monitor, MouseButton};
+use thuminal_screen_core::wire::Can;
+use thuminal_screen_core::{Codec, Cursor, Monitor, MouseButton};
+use thuminal_tailnet::Path;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
@@ -21,12 +24,18 @@ mod gpu;
 mod grab;
 mod keys;
 mod link;
+mod prefs;
+mod sound;
 
-use bar::{Action, Prefs, Quality, Scene, Status};
+use bar::{Action, Scene, Status};
 use gpu::{Area, Canvas, Gpu, Overlay};
 use grab::Grabber;
 pub use link::Target;
 use link::{Link, Wake};
+use prefs::{Prefs, Quality, Store};
+use sound::Speaker;
+
+use crate::adapters;
 
 /// 전체 화면에서 맨 위에 이만큼 머물면 막대가 내려온다. 바로 내리면 위쪽 탭을 누를 때마다 가린다
 const REVEAL: Duration = Duration::from_millis(300);
@@ -38,14 +47,18 @@ const GREET: Duration = Duration::from_secs(3);
 const REGRAB: Duration = Duration::from_millis(200);
 /// 상대가 이만큼 답이 없으면 막대에 알린다
 const QUIET: Duration = Duration::from_secs(2);
+/// 알림이 떠 있는 시간
+const TOAST: Duration = Duration::from_secs(4);
 
-pub fn run(target: Target) -> Result<(), String> {
+pub fn run(target: Target, paths: Paths) -> Result<(), String> {
     let text = |e: &dyn std::fmt::Display| format!("창을 열지 못했어요: {e}");
     if cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty())) {
         return Err("화면이 있는 곳에서 실행해 주세요. 이 셸에는 연결된 화면이 없어요 (DISPLAY가 비어 있어요)".into());
     }
     let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| text(&e))?;
-    let link = Link::start(target.clone(), event_loop.create_proxy()).map_err(|e| text(&e))?;
+    let speaker = Arc::new(Speaker::new(adapters::speakers()));
+    let link = Link::start(target.clone(), event_loop.create_proxy(), speaker.clone()).map_err(|e| text(&e))?;
+    let store = Store::new(paths.home.join("screen-view.json"));
     // 앱이 이미 뜬 창을 앞으로 부를 때 표준 입력에 `raise` 한 줄을 쓴다
     let wake = event_loop.create_proxy();
     std::thread::spawn(move || {
@@ -68,7 +81,14 @@ pub fn run(target: Target) -> Result<(), String> {
         mixed: false,
         asked: HashSet::new(),
         pointer: Pointer::Unknown,
-        prefs: Prefs { quality: Quality::Auto, system_keys: true, swap: false },
+        prefs: store.load(),
+        store,
+        speaker,
+        can: Can::default(),
+        fitted: HashMap::new(),
+        path: Path::Unknown,
+        host_os: String::new(),
+        toast: None,
         down: HashSet::new(),
         held: HashSet::new(),
         quiet: false,
@@ -100,6 +120,15 @@ struct App {
     asked: HashSet<u32>,
     pointer: Pointer,
     prefs: Prefs,
+    store: Store,
+    speaker: Arc<Speaker>,
+    can: Can,
+    /// 해상도를 맞춰 둔 모니터와 그 크기. 끊겼다 다시 붙으면 다시 맞춘다
+    fitted: HashMap<u32, (u32, u32)>,
+    path: Path,
+    host_os: String,
+    /// 잠깐 보이는 알림과 걷을 때
+    toast: Option<(String, Instant)>,
     /// 상대에게 눌렀다고 보낸 키와, 이 컴퓨터에서 눌린 키 (맞바꾸기 전 번호 → 보낸 번호)
     down: HashSet<u16>,
     held: HashSet<u16>,
@@ -129,6 +158,31 @@ struct Pane {
     bar_from: Option<Instant>,
     repaint_at: Option<Instant>,
     latency: Latency,
+    codec: Option<Codec>,
+    flow: Flow,
+}
+
+/// 1초마다 세는 프레임 수와 전송량
+#[derive(Default)]
+struct Flow {
+    count: u32,
+    bytes: usize,
+    since: Option<Instant>,
+    /// (프레임 수, Mbps)
+    shown: Option<(u32, f32)>,
+}
+
+impl Flow {
+    fn add(&mut self, count: u32, bytes: usize) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let took = since.elapsed().as_secs_f32();
+        self.count += count;
+        self.bytes += bytes;
+        if took >= 1.0 {
+            // 오래 멈춘 화면이 다시 움직이면 쉰 시간까지 나눠져 작게 나온다. 다음 1초가 바로잡는다
+            *self = Self { shown: Some(((self.count as f32 / took).round() as u32, self.bytes as f32 * 8.0 / took / 1e6)), since: Some(Instant::now()), ..Default::default() };
+        }
+    }
 }
 
 /// 지연을 0.5초마다 한 번만 바꿔 보인다 (프레임마다 바꾸면 숫자가 떨린다)
@@ -177,11 +231,41 @@ impl Pane {
             bar_from: None,
             repaint_at: None,
             latency: Latency::default(),
+            codec: None,
+            flow: Flow::default(),
         })
     }
 
     fn fullscreen(&self) -> bool {
         self.window.fullscreen().is_some()
+    }
+
+    /// 이 창이 있는 모니터의 크기 (화소). 전체 화면이면 노치를 뺀 창 크기다
+    fn mine(&self) -> (u32, u32) {
+        let window = self.canvas.size();
+        if self.fullscreen() {
+            return window;
+        }
+        self.window.current_monitor().map_or(window, |m| (m.size().width, m.size().height))
+    }
+
+    /// 지금 받는 화면을 한 줄로
+    fn stats(&self) -> String {
+        let mut out = Vec::new();
+        if let Some((w, h)) = self.canvas.picture_size() {
+            out.push(format!("{w}×{h}"));
+        }
+        if let Some((fps, mbps)) = self.flow.shown {
+            out.push(format!("{fps}fps"));
+            out.push(format!("{mbps:.1}Mbps"));
+        }
+        if let Some(c) = self.codec {
+            out.push(match c {
+                Codec::H264 => "H.264".into(),
+                Codec::Hevc => "HEVC".into(),
+            });
+        }
+        out.join(" · ")
     }
 
     fn bar_shown(&self) -> bool {
@@ -344,6 +428,8 @@ impl App {
 
     fn set_status(&mut self, status: Status) {
         if status != Status::Live {
+            self.speaker.stop();
+            self.path = Path::Unknown;
             self.viewer = None;
             self.asked.clear();
             self.down.clear();
@@ -411,6 +497,28 @@ impl App {
                 }
             }
             Action::Fullscreen => self.spread(events, i),
+            Action::Fit(on) => {
+                let p = &self.panes[i];
+                let (Some(v), Some(id)) = (&self.viewer, p.monitor) else { return };
+                if on {
+                    let (w, h) = p.mine();
+                    v.fit(id, w, h);
+                    self.fitted.insert(id, (w, h));
+                } else {
+                    v.unfit(id);
+                    self.fitted.remove(&id);
+                }
+            }
+            Action::SecureAttention => {
+                if let Some(v) = &self.viewer {
+                    v.secure_attention();
+                }
+            }
+            Action::CopyDiagnostics => {
+                let text = self.diagnostics();
+                self.panes[i].input.set_clipboard_text(text);
+                self.say("진단 정보를 복사했어요");
+            }
             Action::Prefs(prefs) => {
                 if prefs.quality != self.prefs.quality
                     && let Some(v) = &self.viewer
@@ -420,7 +528,11 @@ impl App {
                 if prefs.swap != self.prefs.swap {
                     self.release_all();
                 }
+                if prefs.sound != self.prefs.sound {
+                    self.listen(prefs.sound);
+                }
                 self.prefs = prefs;
+                self.store.save(&prefs);
                 self.follow_grab();
             }
             Action::Retry => {
@@ -430,6 +542,48 @@ impl App {
             Action::Quit => events.exit(),
         }
         self.redraw_all();
+    }
+
+    /// 상대의 소리를 받아 틀거나 멈춘다
+    fn listen(&self, on: bool) {
+        let Some(v) = self.viewer.as_ref().filter(|_| self.can.audio) else { return };
+        if on {
+            self.speaker.start();
+        } else {
+            self.speaker.stop();
+        }
+        v.audio(on);
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now() + TOAST));
+        self.redraw_all();
+    }
+
+    /// 문제를 알릴 때 붙여 넣을 글. 컴퓨터 이름과 주소는 넣지 않는다
+    fn diagnostics(&self) -> String {
+        let mut out = vec![
+            format!("thuminal {} 원격 제어", env!("CARGO_PKG_VERSION")),
+            format!("보는 쪽: {} {}", std::env::consts::OS, std::env::consts::ARCH),
+            format!("받는 쪽: {}", self.host_os),
+            format!("상태: {}", if self.quiet { "응답 없음" } else { "연결됨" }),
+            format!("연결: {}", bar::path_name(&self.path)),
+        ];
+        if let Some(v) = &self.viewer {
+            let (received, lost) = v.traffic();
+            out.push(format!("왕복 {}ms · 받은 양 {:.1}MB · 잃어버린 조각 {lost}개", v.rtt().as_millis(), received as f64 / 1e6));
+        }
+        for (i, m) in self.monitors.iter().enumerate() {
+            let fitted = self.fitted.get(&m.id).map_or(String::new(), |(w, h)| format!(" · {w}×{h}에 맞춤"));
+            out.push(format!("모니터 {}: {}×{} {:.0}Hz 배율 {}{fitted}", i + 1, m.width, m.height, m.refresh, m.scale));
+            for p in self.panes.iter().filter(|p| p.monitor == Some(m.id)) {
+                let late = p.latency.shown.map_or(String::new(), |ms| format!(" · 지연 {ms}ms"));
+                out.push(format!("  받는 화면: {}{late}", p.stats()));
+                out.extend(p.message.as_ref().map(|m| format!("  오류: {m}")));
+            }
+        }
+        out.push(format!("화질: {:?} · 소리: {}", self.prefs.quality, if !self.can.audio { "없음" } else if self.prefs.sound { "켬" } else { "끔" }));
+        out.join("\n")
     }
 
     /// 창마다 이 컴퓨터 모니터를 하나씩 차지해 전체 화면으로 만든다. 상대 모니터가 놓인 차례대로 왼쪽부터 채운다
@@ -469,16 +623,26 @@ impl App {
 
     fn screen(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
-            Event::Welcome { os, monitors } => {
+            Event::Welcome { os, monitors, can } => {
                 // 끊겼다 다시 붙은 것이면 창 크기와 고른 설정을 그대로 둔다
                 let first = self.monitors.is_empty();
                 self.mixed = keys::swap_by_default(&os);
                 if first {
                     self.prefs.swap = self.mixed;
                 }
+                self.host_os = os;
+                self.can = can;
                 self.status = Status::Live;
                 self.monitors = monitors;
                 self.arrange();
+                if self.prefs.sound {
+                    self.listen(true);
+                }
+                if let Some(v) = &self.viewer {
+                    for (id, (w, h)) in &self.fitted {
+                        v.fit(*id, *w, *h);
+                    }
+                }
                 if let (true, Some(p)) = (first, self.panes.first())
                     && !p.fullscreen()
                 {
@@ -489,8 +653,9 @@ impl App {
                 self.monitors = monitors;
                 self.arrange();
             }
-            Event::Opened { monitor, .. } => {
+            Event::Opened { monitor, codec, .. } => {
                 for p in self.panes.iter_mut().filter(|p| p.monitor == Some(monitor)) {
+                    p.codec = Some(codec);
                     p.message = None;
                 }
             }
@@ -506,8 +671,15 @@ impl App {
                     p.window.request_redraw();
                 }
             }
-            Event::Notice(message) => tracing::warn!(event = "screen_notice", message),
-            Event::Frame(_) | Event::Disconnected(_) => {}
+            Event::Notice(message) => {
+                tracing::warn!(event = "screen_notice", message);
+                self.say(message);
+            }
+            Event::FitFailed { monitor, message } => {
+                self.fitted.remove(&monitor);
+                self.say(message);
+            }
+            Event::Sound(_) | Event::Frame(_) | Event::Disconnected(_) => {}
         }
     }
 
@@ -516,13 +688,15 @@ impl App {
         let elsewhere: Vec<u32> = self.panes.iter().enumerate().filter(|(n, _)| *n != i).filter_map(|(_, p)| p.monitor).collect();
         let p = &mut self.panes[i];
         if let Some(id) = p.monitor
-            && let Some(f) = self.link.frames.lock().unwrap().remove(&id)
+            && let Some(slot) = self.link.frames.lock().unwrap().remove(&id)
         {
-            p.canvas.upload(gpu, &f.picture);
-            if let Some(l) = f.latency {
+            p.canvas.upload(gpu, &slot.frame.picture);
+            p.flow.add(slot.count, slot.bytes);
+            if let Some(l) = slot.frame.latency {
                 p.latency.add(l);
             }
         }
+        let stats = p.stats();
         let scene = Scene {
             name: &self.name,
             status: &self.status,
@@ -533,6 +707,12 @@ impl App {
             fullscreen: p.fullscreen(),
             bar: p.bar_shown(),
             mixed: self.mixed,
+            can: self.can,
+            fitted: p.monitor.and_then(|m| self.fitted.get(&m)).copied(),
+            mine: p.mine(),
+            path: &self.path,
+            stats: &stats,
+            toast: self.toast.as_ref().map(|(t, _)| t.as_str()),
             latency_ms: p.latency.shown,
             quiet: self.quiet,
             message: p.message.as_deref(),
@@ -589,6 +769,10 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             Wake::Screen(event) => self.screen(events, event),
+            Wake::Path(path) => {
+                self.path = path;
+                self.redraw_all();
+            }
             Wake::Raise => {
                 if let Some(p) = self.panes.first() {
                     p.window.set_minimized(false);
@@ -703,7 +887,12 @@ impl ApplicationHandler<Wake> for App {
             self.quiet = quiet;
             self.redraw_all();
         }
-        let mut next: Option<Instant> = self.viewer.as_ref().map(|_| now + QUIET / 4);
+        if self.toast.as_ref().is_some_and(|(_, until)| *until <= now) {
+            self.toast = None;
+            self.redraw_all();
+        }
+        let toast = self.toast.as_ref().map(|(_, until)| *until);
+        let mut next: Option<Instant> = [self.viewer.as_ref().map(|_| now + QUIET / 4), toast].into_iter().flatten().min();
         for p in &mut self.panes {
             if p.bar_from.is_some_and(|t| t <= now) {
                 p.bar_from = None;
@@ -730,6 +919,7 @@ impl ApplicationHandler<Wake> for App {
         for p in self.panes.iter().filter(|p| p.grabbed) {
             self.grabber.release(&p.window);
         }
+        self.speaker.stop();
         // 연결을 닫는 소식이 나갈 틈을 준다. 없으면 상대는 시간이 다 돼서야 끊긴 줄 안다
         if self.viewer.take().is_some() {
             std::thread::sleep(Duration::from_millis(80));
