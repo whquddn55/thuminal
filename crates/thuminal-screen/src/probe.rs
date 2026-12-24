@@ -146,7 +146,8 @@ fn config(w: u32, h: u32) -> EncoderConfig {
 fn live(codecs: &dyn Codecs, capture: &mut dyn Capture, m: &Monitor, save: Option<&Path>, each: Duration) -> Result<(), String> {
     let text = |e: thuminal_screen_core::ScreenError| e.to_string();
     let started = Instant::now();
-    let mut coder: Option<(Codec, Box<dyn VideoEncoder>, Box<dyn VideoDecoder>)> = None;
+    type Coder = (Codec, Box<dyn VideoEncoder>, Box<dyn VideoDecoder>);
+    let mut coder: Option<Coder> = None;
     let (mut waits, mut encodes, mut decodes, mut bytes, mut first) = (Times::default(), Times::default(), Times::default(), 0, None);
     let mut seen = Decoded::default();
     let mut pixels = Vec::new();

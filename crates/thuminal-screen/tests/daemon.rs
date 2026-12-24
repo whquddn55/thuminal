@@ -137,5 +137,29 @@ async fn run() {
         r => panic!("{r:?}"),
     }
     assert!(screen(&c, Request::SetScreen { allowed: true }).await.allowed);
-    drop(connect().await);
+
+    // 도우미가 갑자기 죽어도(그래픽 드라이버가 끌고 가기도 한다) 보던 창이 알고, 다시 열면 새 도우미가 화면을 준다
+    let (_v, rx) = connect().await;
+    watching(1).await;
+    kill_helper();
+    while !matches!(next(&rx), Event::Disconnected(Some(Ended::Lost(_)))) {}
+    watching(0).await;
+    let (v, rx) = connect().await;
+    v.open(monitors[0].id);
+    while !matches!(next(&rx), Event::Frame(_)) {}
+}
+
+/// 이 시험이 띄운 도우미만 죽인다. 이 컴퓨터에 도는 다른 도우미는 건드리지 않는다
+fn kill_helper() {
+    let me = std::process::id();
+    let mut kill = if cfg!(windows) {
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command", &format!("Get-CimInstance Win32_Process -Filter \"ParentProcessId={me} AND Name='thuminal-screen.exe'\" | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")]);
+        c
+    } else {
+        let mut c = std::process::Command::new("pkill");
+        c.args(["-KILL", "-P", &me.to_string(), "thuminal-screen"]);
+        c
+    };
+    assert!(kill.status().unwrap().success());
 }

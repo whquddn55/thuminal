@@ -159,7 +159,10 @@ impl Drop for Wgc {
 /// GPU 를 잃으면(드라이버 업데이트 · 다시 시작 · VM 의 해상도 변경) 바로 버퍼를 닫는다.
 ///
 /// 닫지 않으면 다음 장이 올 때 GraphicsCapture.dll 이 자기 스레드에서 잡지 않은 예외를 던져 프로세스가 통째로 죽는다
-/// (Windows Server 2022 · 2025 에서 확인했다). 잡는 스레드는 인코딩하느라 한 장만큼 늦을 수 있어 따로 지켜본다
+/// (Windows Server 2022 · 2025 에서 확인했다). 잡는 스레드는 인코딩하느라 한 장만큼 늦을 수 있어 따로 지켜본다.
+///
+/// 드물게 만들 뿐 없애지는 못한다. 알림을 받고 닫는 1ms 사이에 그 스레드가 먼저 다음 장을 만지면 죽는다
+/// (CI 에서 74번 가운데 3번). 그때는 데몬이 도우미를 새로 띄우고 보는 창이 다시 연결한다
 struct Guard {
     /// 장치가 알림을 거둘 때까지 살아 있어야 한다
     _removed: Arc<Signal>,
@@ -177,33 +180,10 @@ impl Guard {
         // SAFETY: 알림 개체는 이 값이 들고 있고, 버릴 때 알림부터 거둔다
         let cookie = unsafe { device.RegisterDeviceRemovedEvent(removed.raw()) }.ok()?;
         let (gone, ended, pool, arrived) = (removed.clone(), stop.clone(), pool.clone(), arrived.clone());
-        let lab = std::env::var("THUMINAL_LAB").unwrap_or_default();
-        let probe = gpu.device.clone();
-        let from = Instant::now();
         let thread = std::thread::Builder::new().name("screen-gpu".into()).spawn(move || {
-            if lab.contains("poll") {
-                loop {
-                    // SAFETY: 이 스레드가 든 손잡이들이다
-                    let r = unsafe { WaitForMultipleObjects(&[gone.raw(), ended.raw()], false, 1) };
-                    // SAFETY: 읽기만 한다
-                    let lost = unsafe { probe.GetDeviceRemovedReason() }.is_err();
-                    if r == WAIT_OBJECT_0 || lost {
-                        eprintln!("[lab] 지킴이 {}ms 알림 {} 물어봄 {lost}", from.elapsed().as_millis(), r == WAIT_OBJECT_0);
-                        let c = pool.Close();
-                        eprintln!("[lab] 닫음 {}ms {c:?}", from.elapsed().as_millis());
-                        arrived.set();
-                        return;
-                    }
-                    if r.0 == WAIT_OBJECT_0.0 + 1 {
-                        return;
-                    }
-                }
-            }
             // SAFETY: 이 스레드가 든 손잡이들이다. 0 번은 GPU 를 잃은 것, 나머지는 그만두라는 것이다
             if unsafe { WaitForMultipleObjects(&[gone.raw(), ended.raw()], false, INFINITE) } == WAIT_OBJECT_0 {
-                eprintln!("[lab] 지킴이 {}ms 알림", from.elapsed().as_millis());
-                let c = pool.Close();
-                eprintln!("[lab] 닫음 {}ms {c:?}", from.elapsed().as_millis());
+                let _ = pool.Close();
                 arrived.set();
             }
         });
