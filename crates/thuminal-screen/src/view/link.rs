@@ -138,6 +138,11 @@ async fn keep(target: Target, wake: EventLoopProxy<Wake>, frames: Frames, speake
 
 /// 상대까지 직접 닿는지, 중계를 거치는지 지켜본다
 async fn watch_path(ip: IpAddr, wake: &EventLoopProxy<Wake>) {
+    // 같은 공유기 안의 주소면 거칠 것이 없다
+    if !thuminal_tailnet::is_tailnet(&ip) {
+        let _ = wake.send_event(Wake::Path(Path::Direct));
+        return std::future::pending().await;
+    }
     let mut last = Path::Unknown;
     loop {
         let now = match TailscaleCli.read().await {

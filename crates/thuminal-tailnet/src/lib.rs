@@ -15,6 +15,20 @@ use serde::Deserialize;
 pub const DEFAULT_PORT: u16 = 6780;
 const CLI_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Tailscale 이 나눠 준 주소인가
+pub fn is_tailnet(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 100 && (o[1] & 0xc0) == 64
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+    }
+}
+
 /// 그 기기까지 가는 길
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Path {

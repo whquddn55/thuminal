@@ -13,6 +13,7 @@ pub const HEIGHT: f32 = 38.0;
 const BACK: Color32 = Color32::from_rgb(0x1b, 0x1d, 0x21);
 const RAISED: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x33);
 const LINE: Color32 = Color32::from_rgb(0x33, 0x36, 0x3d);
+const EDGE: Color32 = Color32::from_rgb(0x55, 0x5a, 0x64);
 const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
 const DIM: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xaa);
 const BLUE: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
@@ -53,6 +54,8 @@ pub struct Scene<'a> {
     pub elsewhere: &'a [u32],
     pub prefs: Prefs,
     pub fullscreen: bool,
+    /// 창 높이 (논리 픽셀)
+    pub height: f32,
     /// 전체 화면에서 막대를 내려 둔다
     pub bar: bool,
     /// 한쪽만 맥이다
@@ -67,7 +70,8 @@ pub struct Scene<'a> {
     pub stats: &'a str,
     /// 잠깐 보이는 알림
     pub toast: Option<&'a str>,
-    pub latency_ms: Option<u32>,
+    /// 지연과, 그것이 화면을 잰 것인지(아니면 멈춘 화면이라 오가는 시간만 잰 것인지)
+    pub latency: Option<(u32, bool)>,
     /// 상대가 한동안 답이 없다. 곧 돌아올 수도 있어 화면은 그대로 둔다
     pub quiet: bool,
     /// 이 모니터만 안 나오는 까닭
@@ -87,6 +91,7 @@ pub fn style(ctx: &egui::Context) {
         s.spacing.item_spacing = vec2(6.0, 6.0);
         s.spacing.button_padding = vec2(9.0, 4.0);
         s.spacing.interact_size.y = 26.0;
+        s.spacing.scroll = egui::style::ScrollStyle::thin();
         s.interaction.selectable_labels = false;
         for font in s.text_styles.values_mut() {
             font.size = 13.0;
@@ -219,7 +224,12 @@ fn right(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
             }
         },
         &mut |ui, actions| {
-            ui.menu_button("설정", |ui| settings(ui, s, actions));
+            let room = (s.height - HEIGHT - 24.0).max(120.0);
+            ui.menu_button("설정", |ui| {
+                // 창이 낮으면 넘치는 것은 굴려서 본다. 메뉴는 처음에 400 까지만 커진다
+                ui.set_max_height(room);
+                egui::ScrollArea::vertical().max_height(room).show(ui, |ui| settings(ui, s, actions));
+            });
         },
         &mut |ui, actions| {
             if s.can.audio {
@@ -233,9 +243,9 @@ fn right(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
         &mut |ui, _| {
             if s.quiet {
                 ui.label(RichText::new("응답 없음").color(AMBER)).on_hover_text("돌아오면 이어서 보여요. 돌아오지 않으면 다시 연결해요");
-            } else if let (Status::Live, Some(ms)) = (s.status, s.latency_ms) {
+            } else if let (Status::Live, Some((ms, picture))) = (s.status, s.latency) {
                 let color = if ms > 120 { AMBER } else { DIM };
-                ui.label(RichText::new(format!("{ms}ms")).color(color)).on_hover_text("그 컴퓨터 화면이 여기 보이기까지 걸린 시간");
+                ui.label(RichText::new(format!("{ms}ms")).color(color)).on_hover_text(if picture { "그 컴퓨터 화면이 여기 보이기까지 걸린 시간" } else { "그 컴퓨터까지 갔다 오는 시간" });
             }
         },
         &mut |ui, _| {
@@ -256,10 +266,13 @@ fn right(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
 
 fn settings(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
     ui.set_min_width(230.0);
+    // 고르지 않은 칸과 단추가 바탕에 묻히지 않게 테두리를 둔다
+    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, EDGE);
+    ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, DIM);
     let mut prefs = s.prefs;
     ui.label(RichText::new("화질").color(DIM));
-    for (q, label) in [(Quality::Auto, "자동"), (Quality::Medium, "보통 (최대 8Mbps)"), (Quality::Low, "데이터 절약 (최대 3Mbps)")] {
-        ui.radio_value(&mut prefs.quality, q, label);
+    for q in [Quality::Auto, Quality::Medium, Quality::Low] {
+        ui.radio_value(&mut prefs.quality, q, q.label());
     }
     if s.can.fit && s.monitor.is_some() {
         ui.separator();
