@@ -30,6 +30,7 @@ png = "0.18"
 thuminal-audio-opus.workspace = true
 thuminal-codec-openh264.workspace = true
 tokio.workspace = true
+tracing-subscriber.workspace = true
 
 # 주 스레드에 앱 루프가 있어야 해서 시험 틀을 쓰지 않는다
 [[test]]

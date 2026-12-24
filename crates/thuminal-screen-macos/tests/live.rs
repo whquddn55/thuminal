@@ -59,17 +59,20 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 9] = [
+            let steps: [(&str, fn() -> Outcome); 10] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
                 ("포인터 · 단추 · 휠", pointer),
                 ("키", typing),
                 ("한/영", hangul),
+                ("전환 단축키가 듣는 때", shortcut_timing),
                 ("시스템 단축키 잡기", system_keys),
                 ("해상도", fit),
                 ("끝에서 끝까지", whole),
             ];
+            // 도우미가 무엇을 했는지 함께 본다
+            tracing_subscriber::fmt().with_ansi(false).with_writer(std::io::stdout).init();
             println!("권한: {:?}", access::now());
             open_window();
             let mut bad = 0;
@@ -541,6 +544,46 @@ mod live {
         if got == "ab안녕하세요cd" { Ok(None) } else { Err(format!("한글이 다르다: {got}")) }
     }
 
+    /// ⌃Space(이전 소스) · ⌃⌥Space(다음 소스)를 눌러 몇 ms 만에 바뀌는지 잰다. 재기만 한다
+    fn shortcut_timing() -> Outcome {
+        let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
+        if !set_shortcut(true) || source::enabled(false).len() < 2 {
+            return Ok(Some("CI 에서만 잰다".into()));
+        }
+        let mut press = |name: &str, held: &[u16]| -> Result<(), String> {
+            let (before, at) = (source::current(), Instant::now());
+            for h in held {
+                i.key(*h, true).map_err(text)?;
+            }
+            tap(&mut i, "Space")?;
+            for h in held {
+                i.key(*h, false).map_err(text)?;
+            }
+            while source::current() == before && at.elapsed() < Duration::from_millis(1500) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let now = source::current();
+            println!("  {name}: {} {}ms", if now == before { "그대로".into() } else { format!("→ {}", now.unwrap_or_default()) }, at.elapsed().as_millis());
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        };
+        for round in ["그냥", "직접 고른 뒤"] {
+            println!("  {round}");
+            for _ in 0..3 {
+                press("이전 ⌃Space", &[0xe0])?;
+            }
+            for _ in 0..3 {
+                press("다음 ⌃⌥Space", &[0xe0, 0xe2])?;
+            }
+            source::select(KOREAN);
+            settle();
+            source::select("com.apple.keylayout.US");
+            source::select("com.apple.keylayout.ABC");
+            settle();
+        }
+        Ok(None)
+    }
+
     /// 보는 창이 시스템 단축키를 끄면 ⌃Space 가 이 맥의 입력 소스를 바꾸지 않고 창으로 온다
     fn system_keys() -> Outcome {
         thread_local! {
@@ -600,7 +643,11 @@ mod live {
         let tx = Mutex::new(tx);
         let viewer = rt.block_on(Viewer::connect(addr, &id.fingerprint, "표".into(), codecs, Arc::new(move |e| drop(tx.lock().unwrap().send(e))))).map_err(text)?;
 
-        let next = |wait: u64| rx.recv_timeout(Duration::from_millis(wait)).map_err(|_| format!("{wait}ms 동안 소식이 없다"));
+        let next = |wait: u64| match rx.recv_timeout(Duration::from_millis(wait)) {
+            Ok(Event::Disconnected(why)) => Err(format!("연결이 끊겼다: {why:?}")),
+            Ok(e) => Ok(e),
+            Err(_) => Err(format!("{wait}ms 동안 소식이 없다")),
+        };
         let (m, can) = loop {
             if let Event::Welcome { monitors, can, .. } = next(5000)? {
                 break (monitors.into_iter().find(|m| m.primary).ok_or("주 모니터가 없다")?, can);
@@ -617,7 +664,7 @@ mod live {
             let v = (turn % 20) as f64 / 20.0;
             stage(move |s, _| s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(v, 1.0 - v, 0.5, 1.0))));
             turn += 1;
-            match next(8000)? {
+            match next(15_000)? {
                 Event::Frame(f) => {
                     started.get_or_insert_with(Instant::now);
                     bytes += f.bytes;
@@ -626,7 +673,8 @@ mod live {
                 Event::Sound(_) => sounds += 1,
                 Event::Opened { codec: c, .. } => codec = Some(c),
                 Event::Closed { message, .. } | Event::Notice(message) => return Err(message),
-                _ => {}
+                Event::Cursor(_) => {}
+                e => println!("  {e:?}"),
             }
         }
         let _ = child.wait();

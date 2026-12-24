@@ -7102,6 +7102,7 @@ dependencies = [
  "thuminal-screen-core",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
