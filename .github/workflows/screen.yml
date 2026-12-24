@@ -98,16 +98,6 @@ jobs:
         env:
           RUST_BACKTRACE: 1
           THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
-      # (임시) 어쩌다 실패하는 시험을 되풀이한다
-      - name: 되풀이
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        timeout-minutes: 5
-        env:
-          THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
-        run: |
-          exe=$(ls -t $(find target/debug -name 'desktop-*.exe') | head -1)
-          for n in $(seq 12); do "$exe" --exact watches_and_controls_over_the_network --nocapture 2>&1 | grep -v "^$\|^running\|0 failed" | cut -c1-300 | head -60 || true; done
-          for n in $(seq 6); do "$exe" --exact every_way_sees_the_desktop --nocapture 2>&1 | grep "바뀐 색\|panicked" || true; done
       # 어댑터 시험이 하나 실패해도 실행 파일까지 본다
       - run: cargo clippy -p thuminal-screen ${{ matrix.os == 'windows-2025' && '--bins' || '--all-targets' }}
         if: ${{ !cancelled() }}

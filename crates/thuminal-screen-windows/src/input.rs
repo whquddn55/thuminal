@@ -302,6 +302,7 @@ mod tests {
 
     #[test]
     fn knows_its_own_level() {
+        // SAFETY: 닫지 않아도 되는 이 프로세스의 가짜 핸들이다
         let me = level(unsafe { GetCurrentProcess() }).unwrap();
         assert!((0x1000..=0x4000).contains(&me), "{me:#x}");
     }
