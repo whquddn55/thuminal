@@ -25,6 +25,7 @@ mod live {
     use objc2_core_graphics::{CGEvent, CGMainDisplayID, CGDisplayBounds};
     use objc2_foundation::NSString;
     use thuminal_screen_core::{AudioSource, Capture, InputSink, Monitor, MouseButton, ScreenSource, keys};
+    use thuminal_screen_macos::hotkeys::Grab;
     use thuminal_screen_macos::{MacInput, Screens, Sounds, access, app, source};
 
     /// 창의 색 (sRGB). 넓은 색 화면에서도 이 값으로 잡혀야 한다
@@ -51,7 +52,15 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 6] = [("화면", screen), ("소리", sound), ("포인터 · 단추 · 휠", pointer), ("키", typing), ("한/영", hangul), ("해상도", fit)];
+            let steps: [(&str, fn() -> Outcome); 7] = [
+                ("화면", screen),
+                ("소리", sound),
+                ("포인터 · 단추 · 휠", pointer),
+                ("키", typing),
+                ("한/영", hangul),
+                ("시스템 단축키 잡기", system_keys),
+                ("해상도", fit),
+            ];
             println!("권한: {:?}", access::now());
             open_window();
             let mut bad = 0;
@@ -430,6 +439,29 @@ mod live {
         let got = written();
         println!("  친 글: {got:?}");
         if got == "ab안녕하세요cd" { Ok(None) } else { Err("한글이 다르다".into()) }
+    }
+
+    /// 보는 창이 시스템 단축키를 끄면 ⌃Space 가 이 맥의 입력 소스를 바꾸지 않고 창으로 온다
+    fn system_keys() -> Outcome {
+        thread_local! {
+            static GRAB: RefCell<Option<Grab>> = const { RefCell::new(None) };
+        }
+        let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
+        let whole = stage(|_, _| {
+            let g = Grab::new();
+            let whole = g.as_ref().is_some_and(Grab::whole);
+            GRAB.set(g);
+            whole
+        });
+        let before = source::current();
+        i.key(0xe0, true).map_err(text)?;
+        tap(&mut i, "Space")?;
+        i.key(0xe0, false).map_err(text)?;
+        settle();
+        let (seen, after) = (take_seen(), source::current());
+        stage(|_, _| GRAB.set(None));
+        println!("  잡음 {whole}, 온 것 {seen:?}, 입력 소스 {before:?} → {after:?}");
+        if whole && before == after && seen.iter().any(|l| l.starts_with("키 49 종류 10")) { Ok(None) } else { Err("⌃Space 가 창으로 오지 않았다".into()) }
     }
 
     fn fit() -> Outcome {
