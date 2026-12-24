@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use thuminal_codec_openh264::OpenH264;
 use thuminal_screen_core::host::InputFactory;
-use thuminal_screen_core::{AudioSource, Codecs, ScreenError, ScreenSource};
-use thuminal_screen_windows::{Screens, Way};
+use thuminal_screen_core::{AudioSource, Codecs, ScreenSource};
+use thuminal_screen_windows::{Screens, Way, WindowsInput};
 
 pub fn codecs() -> Arc<dyn Codecs> {
     Arc::new(OpenH264)
@@ -15,7 +15,7 @@ pub fn screen() -> Arc<dyn ScreenSource> {
 }
 
 pub fn input() -> InputFactory {
-    Arc::new(|| Err(ScreenError::Unavailable("이 OS 에는 아직 입력을 넣지 못해요".into())))
+    Arc::new(|| Ok(Box::new(WindowsInput::new()?)))
 }
 
 pub fn audio() -> Option<Arc<dyn AudioSource>> {

@@ -9,7 +9,9 @@ mod capture;
 mod cursor;
 mod display;
 mod gpu;
+mod input;
 mod system;
 
 pub use capture::Way;
 pub use display::Screens;
+pub use input::WindowsInput;
