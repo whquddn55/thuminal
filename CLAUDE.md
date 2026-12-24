@@ -72,7 +72,7 @@ plugins/claude-code/thuminal  ← claude 훅 → `thuminal agent report` → 데
 
 - **프로토콜 타입은 두 벌이다.** 원본은 `crates/thuminal-protocol/src/{message,layout}.rs`, TS 쪽은 `packages/term-core/src/protocol.ts`. 와이어 모양을 바꾸면 둘을 같이 바꾼다. enum 은 serde `tag = "type"`(op 는 `tag = "op"`), snake_case 다. 새 필드는 `#[serde(default)]` 로 옛 데몬·앱과 맞춘다.
 - **새 요청을 만들면 `PROTOCOL_MINOR` 를 올리고, 화면은 데몬 부 버전을 보고 옛 데몬에는 보내지 않는다.** 부 버전 12 까지의 데몬은 모르는 요청을 받으면 연결을 끊는다 (화면이 다시 붙어 같은 요청을 또 보내며 맴돈다). 원격 컴퓨터의 데몬은 앱보다 옛 버전일 수 있다.
-- 껍데기의 `input`(Input 프레임)은 그 연결에서 터미널로 붙은(attach) 세션에만 들어간다. 터미널에 붙지 않고 키를 넣는 화면(대화 보기)은 `sendText`(`send_text` 요청)를 쓴다.
+- 껍데기의 `input`(Input 프레임)은 그 연결에서 터미널로 붙은(attach) 세션에만 들어간다. 터미널에 붙지 않고 키를 넣는 화면(대화 보기)은 `sendText`(`send_text` 요청)를 쓴다. 키를 틈을 두고 여러 번 넣을 때는 화면에서 기다리지 말고 `sendKeys`(`send_keys`)로 한 번에 맡긴다 (보내고 바로 화면을 닫으면 반만 들어간다).
 - 앱의 데몬 요청은 대부분 generic `daemon_request` Tauri 명령으로 그대로 넘어간다 (`tauri-host.ts` 의 `req()`). 새 요청에 Tauri 명령을 늘릴 필요는 보통 없다.
 - 데몬은 바깥 환경의 `THUMINAL_*`, `ORCA_*`, `CLAUDE_CODE_*` 를 세션에 물려주지 않는다 (`SCRUBBED_ENV_PREFIXES`). 세션 안 CLI 가 써야 하는 값은 데몬이 다시 넣는다.
 - 단축키는 Orca 와 같게 둔다 (⌘1~9 워크트리, ⌃1~9 탭, ⌘⌥←→ 방문 기록, ⌘⌥A 플로팅, ⌘D/⌘⇧D 나누기, ⌘⇧J 에이전트 대화 ↔ 원본). thuminal 에만 있는 칸 방향 이동은 ⌃⌘방향키, 크기는 ⌃⌘⇧방향키다. ⌘+ ⌘- ⌘0 은 터미널에 포커스가 있으면 모든 터미널 글자 크기, 아니면 앱 화면 배율(Tauri 웹뷰 확대)이다 (`ui/src/App.tsx` `useShortcuts`). Windows · Linux 는 누른 키를 macOS 자리로 바꿔 읽는다 (`ui/src/platform.ts` `appMods`): ⌘ 는 Ctrl(터미널과 겹치는 Ctrl+D · W · L 등도 앱이 가져간다), ⌃1~9 탭은 Alt+1~9, ⌃⌘방향키는 Ctrl+Alt+방향키, ⌘⌥←→ 는 Alt+←→, 터미널 단어 이동은 Ctrl+←→. 화면에 쓰는 단축키 글자는 `keyLabel("⌘D")` 로 바꿔 보인다.

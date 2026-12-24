@@ -155,9 +155,12 @@ final class Hosts {
     }
 
     /** 세션을 바로 여는 주소 (웹 화면이 `open=` 을 읽는다) */
-    static String openUrl(String url, long session) {
-        if (session <= 0) return url;
-        return url + (url.contains("#") ? "&" : "#") + "open=" + session;
+    static String openUrl(String url, long session, boolean many) {
+        StringBuilder u = new StringBuilder(url);
+        if (session > 0) u.append(u.indexOf("#") < 0 ? "#" : "&").append("open=").append(session);
+        // 컴퓨터가 여럿이면 웹 화면의 맨 처음에서 뒤로 가기가 첫 화면으로 나온다
+        if (many) u.append(u.indexOf("#") < 0 ? "#" : "&").append("list=1");
+        return u.toString();
     }
 
     // ---- 데몬 HTTP (UI 스레드에서 부르지 않는다) ----
@@ -208,6 +211,11 @@ final class Hosts {
     /** 모든 세션 요약 (`/api/summary`) */
     static Reply summary(String url) {
         return request("GET", originOf(url) + "/api/summary?token=" + tokenOf(url), null);
+    }
+
+    /** 세션들을 읽은 것으로 한다 (`/api/seen`). ids 는 세션 번호 JSON 배열 */
+    static void seen(String url, String ids) {
+        request("POST", originOf(url) + "/api/seen?token=" + tokenOf(url), "{\"sessions\":" + ids + "}");
     }
 
     /** 요약에 든 컴퓨터 이름 (그 컴퓨터의 기본 워크스페이스 이름). 옛 데몬이거나 못 읽으면 null */

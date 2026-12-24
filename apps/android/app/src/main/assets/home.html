@@ -1,6 +1,7 @@
 <!doctype html>
 <!--
-  안드로이드 앱 첫 화면: 컴퓨터마다 카드 하나, 그 아래 모든 컴퓨터의 세션을 상태별로 모은다.
+  안드로이드 앱 첫 화면: 모든 컴퓨터에서 지금 봐야 할 것(응답 대기 · 새 결과 · 작업 중)과 최근에 일한 프로젝트를 모은다.
+  맨 위 컴퓨터 단추를 누르면 그 컴퓨터의 모든 프로젝트로 간다 (웹 폰 화면 MobileApp). 컴퓨터 추가 · 이름 · 지우기는 설정에 있다.
   컴퓨터 목록 · 요약 받기 · 열기는 앱(window.ThuminalHome, MainActivity.Home)이 한다. 요약은 데몬 /api/summary 다.
 -->
 <html lang="ko">
@@ -35,6 +36,8 @@
   header h1 { flex: 1; margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.2px; }
   .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 8px; color: var(--muted); }
   .icon-btn svg { width: 22px; height: 22px; }
+  .text-btn { display: inline-flex; align-items: center; gap: 4px; height: 40px; padding: 0 10px; border-radius: 8px; font-weight: 500; }
+  .text-btn svg { width: 18px; height: 18px; }
 
   .banner { margin: 0 16px 12px; padding: 10px 12px; border-radius: 8px; font-size: 13px; display: flex; gap: 10px; align-items: center; }
   .banner.err { background: rgba(239, 68, 68, 0.12); }
@@ -45,17 +48,20 @@
   /* 묶음 머리: 데스크톱 사이드바의 워크스페이스 머리처럼 진한 띠 */
   h2 { margin: 18px 8px 8px; padding: 0 12px; min-height: 40px; border-radius: 8px; background: var(--band); font-size: 14px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 6px; }
   h2 .n { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
+  h2 .seen { margin-left: auto; min-height: 40px; padding: 0 8px; font-size: 12px; font-weight: 400; color: var(--accent); }
+  h2 .seen + .n { margin-left: 0; }
 
-  /* 컴퓨터 카드 */
-  .hosts { display: grid; gap: 8px; padding: 0 16px; }
-  .host { position: relative; display: block; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 6px 10px 14px; }
-  .host .top { display: flex; align-items: center; gap: 8px; min-height: 24px; }
-  .host .name { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .host .more { width: 32px; height: 32px; margin: -4px 0; }
-  .conn { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-  .conn i { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
-  .conn.ok i { background: var(--done); }
-  .conn.bad i { background: var(--failed); }
+  /* 컴퓨터 단추. 이름이 잘리지 않게 다 들어갈 때만 나란히 두고, 말할 것(연결 안 됨 등)이 있으면 한 줄을 다 쓴다 */
+  .hosts { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px; }
+  .host { display: block; flex: 1 0 auto; max-width: 100%; min-height: 44px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 10px 10px 12px; }
+  .host.wide { flex: 1 0 100%; }
+  .host .top { display: flex; align-items: center; gap: 8px; }
+  .host .name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .host svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+  .host .top i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  .host.ok .top i { background: var(--done); }
+  .host.bad .top i { background: var(--failed); }
+  .conn { font-size: 12px; color: var(--muted); white-space: nowrap; }
   .host .note { margin-top: 4px; font-size: 12px; color: var(--muted); padding-right: 8px; }
 
   /* 세션 줄 */
@@ -72,8 +78,11 @@
   @keyframes pulse { 50% { opacity: 0.35; } }
   .row .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .time { font-size: 12px; color: var(--dim); padding-left: 8px; }
-  .row .where { grid-column: 2 / 4; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row .where .pc { color: var(--accent); }
+  .row .where { grid-column: 2 / 4; display: flex; min-width: 0; font-size: 12px; color: var(--muted); white-space: pre; }
+  .row .where .at { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .row .where .pc { flex: none; color: var(--accent); }
+  .row.project .title { font-weight: 600; }
+  .row.project .msg { -webkit-line-clamp: 1; }
   .row .msg.ask { color: var(--attention); font-weight: 500; }
   .row .msg.err { color: var(--failed); }
   .row .msg { grid-column: 2 / 4; margin-top: 3px; font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
@@ -101,6 +110,16 @@
   .item:first-of-type { border-top: 0; }
   .item.danger { color: var(--failed); }
   .item .sub { margin-top: 4px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .picks { max-height: 62vh; overflow-y: auto; margin: 6px 0 0; }
+  .pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; text-align: left; border-top: 1px solid var(--line); }
+  .pick:first-child { border-top: 0; }
+  .pick span:first-child { flex: 1; min-width: 0; font-size: 15px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick.more span:first-child { font-size: 14px; font-weight: 400; color: var(--muted); }
+  .pick .sub { flex: none; font-size: 12px; color: var(--muted); }
+  .pc-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; text-align: left; }
+  .pc-row span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pc-row .sub { margin: 0; }
+  .pc-row svg { width: 16px; height: 16px; color: var(--muted); }
   .item .btns { display: flex; gap: 8px; margin-top: 10px; }
   .item .btns .btn { flex: 1; height: 40px; margin-top: 0; font-size: 13px; }
   .btn:disabled { opacity: 0.5; }
@@ -109,11 +128,11 @@
 <body>
 <header>
   <h1>thuminal</h1>
+  <button class="text-btn press" id="new" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>새 작업
+  </button>
   <button class="icon-btn press" id="settings" aria-label="설정">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-  </button>
-  <button class="icon-btn press" id="add" aria-label="컴퓨터 추가">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
   </button>
 </header>
 <div id="banners"></div>
@@ -152,19 +171,47 @@ const STATUS = {
   active: "터미널",
   exited: "끝난 터미널",
 };
-// 위에 보일 차례. 묶음 하나에 여러 상태가 들어간다
+// 위에 보일 차례. 이미 읽은 답과 쉬는 터미널은 "최근 프로젝트"와 컴퓨터 화면이 보인다.
+// 읽었는지 · 최근 프로젝트를 모르는 옛 데몬의 세션만 "끝남" · "그 밖"에 둔다
 const GROUPS = [
-  { key: "attention", title: "응답 대기", has: ["attention", "error"], limit: Infinity },
-  { key: "working", title: "작업 중", has: ["working", "background"], limit: Infinity },
-  { key: "done", title: "끝남", has: ["done"], limit: 4 },
-  { key: "rest", title: "그 밖", has: ["interrupted", "ready", "active", "exited"], limit: 0 },
+  { key: "attention", title: "응답 대기", has: (x) => x.status === "attention" || x.status === "error", limit: Infinity },
+  { key: "new", title: "새 결과", has: (x) => x.status === "done" && x.unread === true, limit: 3 },
+  { key: "working", title: "작업 중", has: (x) => x.status === "working" || x.status === "background", limit: Infinity },
+  { key: "done", title: "끝남", has: (x) => x.status === "done" && x.unread === undefined, limit: 4 },
+  { key: "rest", title: "그 밖", has: (x) => x.unread === undefined && ["interrupted", "ready", "active", "exited"].includes(x.status), limit: 0 },
 ];
+/** 처음에 보일 최근 프로젝트 수 */
+const RECENT = 6;
 
 let hosts = [];
 /** origin → { state: "loading" | "ok" | "unauthorized" | "old" | "down", data } */
 const sums = {};
 /** 다 펼친 묶음 */
 const opened = new Set();
+
+/**
+ * 일을 하나 보고 돌아오면 이 화면을 새로 띄운다. 떠날 때 보던 자리 · 펼친 묶음 · 받은 요약을 남겨 그대로 잇는다.
+ * 오래됐으면(30분) 처음부터 받는다
+ */
+const KEEP = "home";
+let keptTop = 0;
+try {
+  const kept = JSON.parse(localStorage.getItem(KEEP) || "null");
+  localStorage.removeItem(KEEP);
+  if (kept && Date.now() - kept.at < 1_800_000) {
+    Object.assign(sums, kept.sums);
+    for (const k of kept.opened) opened.add(k);
+    keptTop = kept.top;
+  }
+} catch {}
+function leave(session, origin) {
+  // 지금 열어 보는 답은 돌아왔을 때 읽은 것이다
+  const x = sums[origin]?.data?.sessions?.find((x) => x.id === session);
+  if (x?.unread) x.unread = false;
+  try {
+    localStorage.setItem(KEEP, JSON.stringify({ at: Date.now(), top: window.scrollY, opened: [...opened], sums }));
+  } catch {}
+}
 let error = null;
 /** 앱 업데이트: { current, latest } (latest 는 새 버전이 있을 때만). 옛 앱이면 null */
 let upd = null;
@@ -234,13 +281,20 @@ window.onSummary = (origin, code, body) => {
 
 window.thuminalRefresh = load;
 
+const daysAgo = (ms) => Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000));
+
+/** 지난 때. 하루가 넘으면 달력 날짜로 센다 (웹 화면 agoText 와 같다) */
 function ago(ms) {
   if (!ms) return "";
   const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 60) return "방금";
   if (s < 3600) return `${Math.floor(s / 60)}분 전`;
-  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
-  return `${Math.floor(s / 86400)}일 전`;
+  const days = daysAgo(ms);
+  if (days === 0) return `${Math.floor(s / 3600)}시간 전`;
+  if (days === 1) return "어제";
+  if (days < 7) return `${days}일 전`;
+  const d = new Date(ms);
+  return `${d.getFullYear() === new Date().getFullYear() ? "" : `${d.getFullYear()}년 `}${d.getMonth() + 1}월 ${d.getDate()}일`;
 }
 
 function render() {
@@ -252,61 +306,68 @@ function render() {
   $("banners").innerHTML = b.join("");
 
   if (!hosts.length) {
-    $("main").innerHTML = `<h2>컴퓨터</h2><div class="empty">아직 연결한 컴퓨터가 없어요.<br>오른쪽 위 + 를 눌러 추가해 주세요.</div>`;
+    $("new").hidden = true;
+    $("main").innerHTML = `<div class="empty">아직 연결한 컴퓨터가 없어요.<button class="btn primary" data-act="add">컴퓨터 추가</button></div>`;
     return;
   }
   const out = [`<div class="hosts">`];
   for (const h of hosts) out.push(hostCard(h));
   out.push(`</div>`);
 
-  // 모든 컴퓨터의 세션
+  $("new").hidden = !hosts.some((h) => sums[h.origin]?.state === "ok");
+
+  // 모든 컴퓨터의 세션 · 최근에 일한 워크트리
   const all = [];
+  const recent = [];
   for (const h of hosts) {
     const s = sums[h.origin];
     if (s?.state !== "ok") continue;
     for (const x of s.data.sessions ?? []) all.push({ ...x, host: h });
+    for (const p of s.data.recent ?? []) recent.push({ ...p, host: h });
   }
   all.sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
-  if (all.length) {
-    for (const g of GROUPS) {
-      const rows = all.filter((x) => g.has.includes(x.status));
-      if (!rows.length) continue;
-      out.push(`<h2>${g.title} <span class="n">${rows.length}</span></h2><div class="list">`);
-      // 한 줄만 남기고 접지는 않는다
-      const shown = opened.has(g.key) || rows.length <= g.limit + 1 ? rows : rows.slice(0, g.limit);
-      for (const x of shown) out.push(sessionRow(x));
-      if (shown.length < rows.length) out.push(`<button class="more-row press" data-act="more" data-key="${g.key}">${rows.length - shown.length}개 ${shown.length ? "더 " : ""}보기</button>`);
-      out.push(`</div>`);
-    }
-  } else if (hosts.some((h) => sums[h.origin]?.state === "ok")) {
-    out.push(`<h2>세션</h2><div class="empty">열린 터미널이 없어요</div>`);
+  const section = (key, title, limit, rows, row, action = "") => {
+    if (!rows.length) return;
+    out.push(`<h2>${title} ${action}<span class="n">${rows.length}</span></h2><div class="list">`);
+    // 한 줄만 남기고 접지는 않는다
+    const shown = opened.has(key) || rows.length <= limit + 1 ? rows : rows.slice(0, limit);
+    for (const x of shown) out.push(row(x));
+    if (shown.length < rows.length) out.push(`<button class="more-row press" data-act="more" data-key="${key}">${rows.length - shown.length}개 ${shown.length ? "더 " : ""}보기</button>`);
+    out.push(`</div>`);
+  };
+  const above = new Set();
+  for (const g of GROUPS) {
+    const rows = all.filter(g.has);
+    for (const x of rows) above.add(`${x.host.origin}|${x.workspace}`);
+    section(g.key, g.title, g.limit, rows, sessionRow, g.key === "new" ? `<button class="seen" data-act="seen">모두 읽음</button>` : "");
   }
+  // 위에 이미 나온 곳은 되풀이하지 않는다
+  const rest = recent.filter((p) => !above.has(`${p.host.origin}|${p.workspace}`)).sort((a, b) => b.at - a.at);
+  section("recent", above.size ? "그 밖의 최근 프로젝트" : "최근 프로젝트", RECENT, rest, (p) =>
+    projectRow(p, all.find((x) => x.agent && x.host === p.host && x.workspace === p.workspace)),
+  );
+  if (!above.size && !rest.length && hosts.some((h) => sums[h.origin]?.state === "ok")) out.push(`<h2>최근 프로젝트</h2><div class="empty">아직 일한 프로젝트가 없어요</div>`);
   $("main").innerHTML = out.join("");
+  if (keptTop) {
+    window.scrollTo(0, keptTop);
+    keptTop = 0;
+  }
 }
 
 function hostCard(h) {
   const s = sums[h.origin] ?? { state: "loading" };
-  let conn = `<span class="conn"><i></i>확인 중</span>`;
-  let body = "";
-  if (s.state === "ok") {
-    // 상태별 수는 바로 밑 목록이 보인다. 주소와 버전은 메뉴(⋮)에 있다
-    conn = `<span class="conn ok"><i></i>연결됨</span>`;
-    if (!s.data.push && app.notifyState() !== "none") body = `<div class="note">이 컴퓨터는 폰으로 알림을 보내지 못해요</div>`;
-  } else if (s.state === "unauthorized") {
-    conn = `<span class="conn bad"><i></i>토큰 바뀜</span>`;
-    body = `<div class="note">접속 주소가 바뀌었어요. 그 컴퓨터 설정 → 원격 접속의 QR로 다시 추가해 주세요.</div>`;
-  } else if (s.state === "old") {
-    conn = `<span class="conn ok"><i></i>연결됨</span>`;
-    body = `<div class="note">이 컴퓨터의 thuminal을 업데이트하면 세션과 알림을 여기서 볼 수 있어요.</div>`;
-  } else if (s.state === "down") {
-    conn = `<span class="conn bad"><i></i>연결 안 됨</span>`;
-    body = `<div class="note">Tailscale이 켜져 있는지, 그 컴퓨터에서 원격 접속이 켜져 있는지 확인해 주세요.</div>`;
-  }
-  return `<div class="host press" data-act="open" data-url="${esc(h.url)}">
-    <div class="top"><span class="name">${esc(h.name)}</span>${conn}
-      <button class="icon-btn more" data-act="menu" data-url="${esc(h.url)}" aria-label="메뉴">
-        <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
-      </button></div>${body}</div>`;
+  // 잘 연결된 컴퓨터는 점 하나로 알린다. 주소 · 버전 · 알림은 설정에 있다
+  const [cls, conn, note] = {
+    ok: ["ok", "", ""],
+    loading: ["", "확인 중", ""],
+    unauthorized: ["bad wide", "토큰 바뀜", "접속 주소가 바뀌었어요. 그 컴퓨터 설정 → 원격 접속의 QR로 다시 추가해 주세요."],
+    old: ["ok wide", "", "이 컴퓨터의 thuminal을 업데이트하면 세션과 알림을 여기서 볼 수 있어요."],
+    down: ["bad wide", "연결 안 됨", "Tailscale이 켜져 있는지, 그 컴퓨터에서 원격 접속이 켜져 있는지 확인해 주세요."],
+  }[s.state];
+  return `<button class="host press ${cls}" data-act="open" data-url="${esc(h.url)}">
+    <div class="top"><i></i><span class="name">${esc(h.name)}</span>${conn ? `<span class="conn">${conn}</span>` : ""}
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></div>
+    ${note ? `<div class="note">${note}</div>` : ""}</button>`;
 }
 
 /** 답 · 프롬프트를 한 줄로: 마크다운 기호를 떼고 줄바꿈을 잇는다 (웹 화면 plainLine 과 같다) */
@@ -340,8 +401,9 @@ function sessionRow(x) {
   const place = [x.project, x.worktree].filter(Boolean).join(" · ") || x.workspace_title || "";
   const task = taskOf(x);
   const title = task || (x.agent ? place : [place, x.title].filter(Boolean).join(" · ")) || STATUS[x.status];
-  const where = esc(task ? place : x.agent ? STATUS[x.status] : "");
-  const pc = hosts.length > 1 ? `${where ? " · " : ""}<span class="pc">${esc(x.host.name)}</span>` : "";
+  const at = esc(task ? place : x.agent ? STATUS[x.status] : "");
+  const where = at && `<span class="at">${at}</span>`;
+  const pc = hosts.length > 1 ? `${where ? "<span> · </span>" : ""}<span class="pc">${esc(x.host.name)}</span>` : "";
   const said = plain(x.message);
   const text =
     x.status === "attention" ? askOf(x.tool_name)
@@ -353,6 +415,52 @@ function sessionRow(x) {
     <i class="dot ${esc(x.status)}"></i><span class="title">${esc(title)}</span><span class="time">${ago(x.updated_at)}</span>
     ${where || pc ? `<span></span><span class="where">${where}${pc}</span>` : ""}
     ${msg ? `<span></span>${msg}` : ""}</button>`;
+}
+
+/**
+ * 최근에 일한 프로젝트 한 줄. `x` 는 거기서 마지막으로 일한 에이전트다. 있으면 "새 결과" 줄처럼 그 대화를 바로 열고
+ * (변경 · 다른 터미널은 대화 메뉴에 있다), 없으면 그 워크트리의 변경과 터미널로 간다
+ */
+function projectRow(p, x) {
+  const pc = hosts.length > 1 ? `<span> · </span><span class="pc">${esc(p.host.name)}</span>` : "";
+  const task = x ? taskOf(x) : "";
+  return `<button class="row press project" data-act="open" data-url="${esc(p.host.url)}" ${x ? `data-session="${Number(x.id) || 0}"` : `data-ws="${esc(p.workspace)}"`}>
+    <i class="dot ${esc(x?.status ?? "")}"></i><span class="title">${esc(p.project ?? p.worktree)}</span><span class="time">${ago(p.at)}</span>
+    <span></span><span class="where"><span class="at">${esc(p.worktree)}</span>${pc}</span>
+    ${task ? `<span></span><div class="msg">${esc(task)}</div>` : ""}</button>`;
+}
+
+/** 웹 화면 주소에 처음 열 곳을 붙인다 (`&ws=<워크트리>` · `&new=1`, apps/web main.tsx 가 읽는다) */
+const withStart = (url, extra) => url + (url.includes("#") ? "&" : "#") + extra;
+
+/**
+ * 새 작업: 컴퓨터가 여럿이면 어느 프로젝트에서 시킬지 먼저 고른다 (프로젝트가 어느 컴퓨터에 있는지 외우지 않아도 되게).
+ * 시킬 말은 그 컴퓨터의 새 작업 화면에서 적는다
+ */
+const NEW_PROJECTS = 8;
+function newSheet() {
+  const on = hosts.filter((h) => sums[h.origin]?.state === "ok");
+  if (on.length === 1) return openHost(withStart(on[0].url, "new=1"));
+  const seen = new Set();
+  const list = on
+    .flatMap((h) => (sums[h.origin].data.recent ?? []).map((p) => ({ ...p, host: h })))
+    .sort((a, b) => b.at - a.at)
+    .filter((p) => {
+      const key = `${p.host.origin}|${p.project}`;
+      return p.project && !seen.has(key) && seen.add(key);
+    })
+    .slice(0, NEW_PROJECTS);
+  sheet(`<h3>어느 프로젝트에서 시킬까요?</h3><div class="picks">${list
+    .map((p) => `<button class="pick press" data-act="open" data-url="${esc(withStart(p.host.url, `new=1&ws=${encodeURIComponent(p.workspace)}`))}"><span>${esc(p.project)}</span><span class="sub">${esc(p.host.name)}</span></button>`)
+    .join("")}${on
+    .map((h) => `<button class="pick press more" data-act="open" data-url="${esc(withStart(h.url, "new=1"))}"><span>${esc(h.name)}의 다른 프로젝트</span></button>`)
+    .join("")}</div>`);
+}
+
+function openHost(url, session = 0) {
+  leave(session, originOf(url));
+  closeSheet();
+  app.open(url, String(session));
 }
 
 // ---- 창 ----
@@ -432,7 +540,11 @@ function settingsSheet() {
   const notifyText =
     notify === "on" ? "에이전트가 묻거나 일을 마치면 알려요." : notify === "off" ? "알림이 꺼져 있어요." : "이 빌드에는 알림이 없어요.";
   sheet(`<h3>설정</h3>
-    <p>테마와 터미널 글꼴은 컴퓨터를 연 화면의 설정에서 바꿔요.</p>
+    <div class="item"><div>컴퓨터</div>
+      ${hosts.map((h) => `<button class="pc-row press" data-act="menu" data-url="${esc(h.url)}"><span>${esc(h.name)}</span><span class="sub">${sums[h.origin]?.state === "ok" && !sums[h.origin].data.push && notify !== "none" ? "알림 못 보냄" : ""}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>`).join("")}
+      <div class="btns"><button class="btn" data-act="add">컴퓨터 추가</button></div>
+    </div>
+    <div class="item"><div>테마 · 글꼴</div><div class="sub">컴퓨터를 연 화면의 설정에서 바꿔요.</div></div>
     <div class="item"><div>앱 버전</div><div class="sub">thuminal ${esc(upd?.current ?? "확인 중")}</div></div>
     <div class="item"><div>업데이트</div><div class="sub">${esc(status)}</div>
       <div class="btns">
@@ -452,8 +564,10 @@ function settingsSheet() {
 function menuSheet(url) {
   const h = hosts.find((x) => x.url === url);
   if (!h) return;
-  const v = sums[h.origin]?.data?.version;
+  const d = sums[h.origin]?.data;
+  const v = d?.version;
   sheet(`<h3>${esc(h.name)}</h3><p style="font-family:var(--mono)">${esc(h.origin.replace(/^https?:\/\//, ""))}${v ? ` · v${esc(v)}` : ""}</p>
+    ${d && !d.push && app.notifyState() !== "none" ? `<p>이 컴퓨터는 폰으로 알림을 보내지 못해요.</p>` : ""}
     <button class="item press" data-act="open" data-url="${esc(url)}">열기</button>
     <button class="item press" data-act="rename" data-url="${esc(url)}">이름 바꾸기</button>
     <button class="item danger press" data-act="ask-remove" data-url="${esc(url)}">목록에서 지우기</button>`);
@@ -500,8 +614,19 @@ document.addEventListener("click", (e) => {
   const url = el.dataset.url;
   switch (el.dataset.act) {
     case "open":
-      closeSheet();
-      app.open(url, el.dataset.session ?? "0");
+      openHost(el.dataset.ws ? withStart(url, `ws=${encodeURIComponent(el.dataset.ws)}`) : url, Number(el.dataset.session) || 0);
+      break;
+    case "add":
+      addSheet();
+      break;
+    case "seen":
+      for (const h of hosts) {
+        const list = (sums[h.origin]?.data?.sessions ?? []).filter((x) => x.unread);
+        if (!list.length) continue;
+        app.seen(h.url, JSON.stringify(list.map((x) => x.id)));
+        for (const x of list) x.unread = false;
+      }
+      render();
       break;
     case "menu":
       menuSheet(url);
@@ -564,7 +689,7 @@ document.addEventListener("click", (e) => {
       break;
   }
 });
-$("add").onclick = () => addSheet();
+$("new").onclick = newSheet;
 $("settings").onclick = () => settingsSheet();
 
 // 앱이 넘긴 것: #add=<주소> (thuminal://open?url=…), #error=<글>
@@ -573,6 +698,8 @@ error = params.get("error");
 load();
 if (params.get("add")) askAddSheet(params.get("add"));
 history.replaceState(null, "", location.pathname);
+// 방금 답하고 돌아왔으면 그 답이 들어가는 데 1, 2초 걸린다. 첫 요약에 남은 "기다려요"를 곧 지운다
+setTimeout(() => hosts.forEach((h) => app.summary(h.url)), 2000);
 // 보고 있는 동안 5초마다 새로 받는다
 setInterval(() => {
   if (document.visibilityState === "visible" && !$("overlay").classList.contains("open")) for (const h of hosts) app.summary(h.url);

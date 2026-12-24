@@ -38,8 +38,8 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 /**
  * thuminal 안드로이드 앱. 데스크톱 데몬이 내는 웹 화면(원격 접속)을 WebView 로 띄우는 얇은 껍데기다.
  *
- * 컴퓨터 여러 대를 목록으로 기억한다 ({@link Hosts}). 첫 화면(assets/home.html)은 컴퓨터마다 카드와, 모든 컴퓨터의 세션을
- * 상태별로 모아 보인다. 컴퓨터가 하나면 바로 그 웹 화면으로 들어간다. 화면·터미널·키 줄은 모두 웹 화면이 그리고,
+ * 컴퓨터 여러 대를 목록으로 기억한다 ({@link Hosts}). 첫 화면(assets/home.html)은 모든 컴퓨터에서 봐야 할 세션과
+ * 최근 프로젝트를 모아 보인다. 컴퓨터가 하나면 바로 그 웹 화면으로 들어간다. 화면·터미널·키 줄은 모두 웹 화면이 그리고,
  * 앱은 뒤로 가기·클립보드·목록·알림만 이어 준다 (window.ThuminalApp, 첫 화면은 window.ThuminalHome).
  * 알림은 데몬이 FCM 으로 보내고 {@link PushService} 가 그린다.
  */
@@ -253,7 +253,7 @@ public class MainActivity extends Activity {
             }
         });
         setContentView(fitInsets(w));
-        w.loadUrl(Hosts.openUrl(url, session));
+        w.loadUrl(Hosts.openUrl(url, session, Hosts.list(this).size() > 1));
     }
 
     /**
@@ -388,6 +388,12 @@ public class MainActivity extends Activity {
                 if (r.code == 200 && fcm != null) Hosts.registerPush(MainActivity.this, url, fcm, false);
                 runOnUiThread(() -> homeCall("onSummary", Hosts.originOf(url), String.valueOf(r.code), r.body));
             }).start();
+        }
+
+        /** 이 컴퓨터의 새 결과들을 읽은 것으로 한다 (세션 번호 JSON 배열) */
+        @JavascriptInterface
+        public void seen(String url, String ids) {
+            new Thread(() -> Hosts.seen(url, ids)).start();
         }
 
         @JavascriptInterface
