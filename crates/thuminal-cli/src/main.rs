@@ -1226,7 +1226,7 @@ async fn screen_cmd(action: Option<ScreenAction>) -> Res<()> {
     if screen.available && c.hello().is_some_and(|(_, _, minor)| minor >= thuminal_protocol::ACCESS_PROTOCOL_MINOR) {
         match c.request(Request::ScreenAccess { ask: None }).await {
             Ok(Response::ScreenAccess { access }) => {
-                for (name, given) in [("화면 기록", access.screen), ("손쉬운 사용", access.input), ("방화벽 (Tailscale 연결 받기)", access.inbound)] {
+                for (name, given) in [("화면 기록", access.screen), ("손쉬운 사용", access.input), ("방화벽 (Tailscale 연결 받기)", access.inbound), ("다른 앱에서 붙여넣기 (클립보드 공유)", access.clipboard)] {
                     if let Some(given) = given {
                         println!("  권한 {name}: {}", if given { "있음" } else { "없음" });
                     }

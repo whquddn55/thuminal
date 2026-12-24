@@ -127,7 +127,7 @@ fn main() {
             adapters::set_home(paths.home.clone());
             adapters::run(|| host::run(paths))
         }
-        Command::Clipboard { home } => clipboard::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
+        Command::Clipboard { home } => adapters::run(|| clipboard::run(home.map(Paths::new).unwrap_or_else(Paths::default_home))),
         Command::Monitors => adapters::run(monitors),
         Command::Probe { save, seconds } => adapters::run(move || probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0)))),
         #[cfg(target_os = "linux")]

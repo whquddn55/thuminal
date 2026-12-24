@@ -1,6 +1,6 @@
 //! OS 권한: 앱에 붙는 알림 권한을 읽고 묻고, 시스템 설정에서 그 권한이 있는 곳을 연다.
 //!
-//! 원격 제어에 필요한 권한은 도우미(`thuminal-screen`)에 붙으므로 데몬이 답한다 (`screen_access` 요청).
+//! 원격 제어와 클립보드 공유에 필요한 권한은 도우미(`thuminal-screen`)에 붙으므로 데몬이 답한다 (`screen_access` 요청).
 
 use tauri::AppHandle;
 
@@ -43,6 +43,7 @@ pub async fn open_permission_settings(app: AppHandle, id: String) -> CmdResult<(
             "notify" => format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={}", app.config().identifier),
             "screen" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".into(),
             "input" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into(),
+            "clipboard" => "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard".into(),
             _ => return Err("열 설정이 없어요".into()),
         }
     } else if cfg!(windows) {

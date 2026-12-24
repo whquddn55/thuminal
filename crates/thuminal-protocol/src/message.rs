@@ -1564,7 +1564,7 @@ pub enum ScreenGrant {
     Input,
 }
 
-/// 화면을 내보내는 데 필요한 OS 권한이 있는지. 이 OS 에 없는 것과 알 수 없는 것은 비운다. `thuminal-screen permissions` 가 찍는 것도 이것이다
+/// 화면을 내보내고 클립보드를 나누는 데 필요한 OS 권한이 있는지. 이 OS 에 없는 것과 알 수 없는 것은 비운다. `thuminal-screen permissions` 가 찍는 것도 이것이다
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenAccess {
     /// macOS 화면 기록 (화면 · 소리 잡기)
@@ -1576,6 +1576,9 @@ pub struct ScreenAccess {
     /// Windows 방화벽이 Tailscale 로 들어오는 연결을 받는다. Tailscale 이 꺼져 있으면 비운다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound: Option<bool>,
+    /// 다른 앱에서 복사한 것을 묻지 않고 읽어도 된다 (클립보드 공유). macOS 가 이 앱에 대해 정해 둔 것이 없으면 비운다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<bool>,
 }
 
 /// 잠금 화면 · 관리자 승인 창까지 보고 조작하게 하는 권한 높은 도우미의 상태 (`GetScreenLock`). 처음에는 꺼져 있다

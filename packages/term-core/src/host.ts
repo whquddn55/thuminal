@@ -200,8 +200,8 @@ export interface RemoteApi {
   kickScreen(id?: number): Promise<void>;
 }
 
-/** notify: 알림 · screen: macOS 화면 기록 · input: macOS 손쉬운 사용 · inbound: Windows 방화벽 */
-export type PermissionId = "notify" | "screen" | "input" | "inbound";
+/** notify: 알림 · screen: macOS 화면 기록 · input: macOS 손쉬운 사용 · inbound: Windows 방화벽 · clipboard: macOS 다른 앱에서 붙여넣기 */
+export type PermissionId = "notify" | "screen" | "input" | "inbound" | "clipboard";
 
 /** granted: 허용됨 · denied: 꺼져 있어 시스템 설정에서 켜야 한다 · unasked: 물어볼 수 있다 · unknown: 확인하지 못했다 */
 export type PermissionState = "granted" | "denied" | "unasked" | "unknown";

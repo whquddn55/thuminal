@@ -2,6 +2,7 @@
 //!
 //! 화면 기록 · 손쉬운 사용 권한이 없는 컴퓨터에서는 그 시험을 건너뛰고 그렇게 적는다.
 //! 창을 띄우고 포인터를 움직이고 입력 소스를 바꾸므로 쓰고 있는 맥에서는 돌리지 않는다 (`THUMINAL_LIVE=1` 이나 CI 에서만 돈다).
+//! 이름을 주면 그것만 한다: `cargo test -p thuminal-screen-macos --test live -- "다른 앱"`
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -14,7 +15,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod live {
     use std::cell::RefCell;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
@@ -22,7 +23,8 @@ mod live {
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::{AnyClass, NSObject};
     use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
-    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSTextView, NSWindow, NSWindowStyleMask};
+    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSPasteboard, NSTextView, NSWindow, NSWindowStyleMask};
+    use objc2_application_services::{AXError, AXUIElement};
     use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{
         CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayMode, CGDisplaySetDisplayMode, CGEvent, CGMainDisplayID, kCGDisplayShowDuplicateLowResolutionModes,
@@ -84,7 +86,8 @@ mod live {
             println!("권한: {:?}", access::now());
             open_window();
             let mut bad = 0;
-            for (name, step) in steps {
+            let only: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
+            for (name, step) in steps.into_iter().filter(|(name, _)| only.is_empty() || only.iter().any(|o| name.contains(o.as_str()))) {
                 let done = std::panic::catch_unwind(step).unwrap_or_else(|_| Err("터졌다".into()));
                 match done {
                     Ok(Some(why)) => println!("== {name}: 건너뜀 ({why})"),
@@ -497,15 +500,20 @@ mod live {
         [wrote, told].into_iter().all(|s| s.is_ok_and(|s| s.success()))
     }
 
-    fn hangul() -> Outcome {
-        println!("  켜 둔 입력 소스: {:?}, 지금: {:?}", source::enabled(false), source::current());
-        println!("  이 맥에 있는 한글: {:?}", source::enabled(true).into_iter().filter(|s| source::is_korean(s)).collect::<Vec<_>>());
-        if !source::enabled(false).iter().any(|s| s == KOREAN) {
+    fn has_korean() -> bool {
+        let has = || source::enabled(false).iter().any(|s| s == KOREAN);
+        if !has() {
             println!("  한글을 켬: {} {}", source::enable("com.apple.inputmethod.Korean"), source::enable(KOREAN));
             std::thread::sleep(Duration::from_secs(1));
             println!("  켜 둔 입력 소스: {:?}", source::enabled(false));
         }
-        if !source::enabled(false).iter().any(|s| s == KOREAN) {
+        has()
+    }
+
+    fn hangul() -> Outcome {
+        println!("  켜 둔 입력 소스: {:?}, 지금: {:?}", source::enabled(false), source::current());
+        println!("  이 맥에 있는 한글: {:?}", source::enabled(true).into_iter().filter(|s| source::is_korean(s)).collect::<Vec<_>>());
+        if !has_korean() {
             return Ok(Some("이 컴퓨터에서 한글 입력 소스를 켜지 못했다".into()));
         }
         if std::env::var_os("CI").is_none() {
@@ -659,42 +667,103 @@ mod live {
         if wrong.is_empty() { Ok(None) } else { Err(format!("{}번 틀렸다", wrong.len())) }
     }
 
-    /// 다른 앱(TextEdit)이 앞에 있을 때. 실제 도우미는 늘 이렇다. 친 글은 ⌘A ⌘C 로 되읽는다
+    /// 지금 키를 받는 곳. 손쉬운 사용으로 보므로 키도 클립보드도 거치지 않는다
+    struct Focus {
+        pid: i32,
+        role: String,
+        text: String,
+    }
+
+    fn focus() -> Option<Focus> {
+        let get = |of: &AXUIElement, name: &'static str| -> Option<CFRetained<CFType>> {
+            let mut value = std::ptr::null();
+            // SAFETY: 받은 값은 우리가 놓을 책임이 있는 것이고, 성공했을 때만 쓴다
+            unsafe {
+                let done = of.copy_attribute_value(&CFString::from_static_str(name), std::ptr::NonNull::from(&mut value));
+                (done == AXError::Success).then(|| std::ptr::NonNull::new(value.cast_mut()).map(|v| CFRetained::from_raw(v)))?
+            }
+        };
+        let string = |of: &AXUIElement, name| Some(get(of, name)?.downcast::<CFString>().ok()?.to_string());
+        // SAFETY: 인자가 없고, 받은 것을 이 함수 안에서만 쓴다
+        let whole = unsafe { AXUIElement::new_system_wide() };
+        let at = get(&whole, "AXFocusedUIElement")?.downcast::<AXUIElement>().ok()?;
+        let mut pid = 0;
+        // SAFETY: 부르는 동안 살아 있는 변수다
+        unsafe { at.pid(std::ptr::NonNull::from(&mut pid)) };
+        Some(Focus { pid, role: string(&at, "AXRole")?, text: string(&at, "AXValue").unwrap_or_default() })
+    }
+
+    /// `until` 이 될 때까지 기다린 시간. 되지 않으면 `None`
+    fn wait(limit: Duration, until: impl Fn() -> bool) -> Option<Duration> {
+        let start = Instant::now();
+        while !until() {
+            if start.elapsed() > limit {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(start.elapsed())
+    }
+
+    /// 다른 앱(TextEdit)이 앞에 있을 때. 실제 도우미는 늘 이렇다
     fn other_app() -> Outcome {
-        if std::env::var_os("CI").is_none() || !source::enabled(false).iter().any(|s| s == KOREAN) {
+        if std::env::var_os("CI").is_none() || !has_korean() {
             return Ok(Some("CI 에서 한글을 켰을 때만 한다".into()));
         }
         let Some((mut i, m)) = input()? else { return Ok(Some(DENIED.into())) };
         let file = std::env::temp_dir().join("thuminal-live.txt");
         std::fs::write(&file, "").map_err(text)?;
         stage(|s, _| s.window.orderOut(None));
-        let opened = Command::new("open").args(["-a", "TextEdit"]).arg(&file).status().map_err(text)?;
-        std::thread::sleep(Duration::from_secs(4));
-        let done = opened.success().then(|| write_elsewhere(&mut i));
+        let done = open_elsewhere(&file).and_then(|()| write_elsewhere(&mut i));
         if let Ok(mut c) = Screens.open(m) {
             let _ = shot(c.as_mut(), "mac-textedit.png");
         }
         let _ = Command::new("killall").arg("TextEdit").status();
         stage(|s, _| s.window.makeKeyAndOrderFront(None));
-        done.unwrap_or(Err("TextEdit 를 열지 못했다".into()))
+        done
     }
 
+    /// TextEdit 를 띄우고 그 글 칸이 키를 받을 때까지 기다린다.
+    /// 자동 고침 · 예측은 끈다. 켜 두면 늦게 온 자동 대문자가 ⌘A 로 고른 것을 풀어 되읽기의 ⌘C 가 빈손이 되곤 한다
+    /// (40번에 7번. System Events 로 넣은 ⌘A ⌘C 도 20번에 17번 그랬다. 끄면 60번에 0번)
+    fn open_elsewhere(file: &Path) -> Result<(), String> {
+        let mut open = Command::new("open");
+        open.args(["-a", "TextEdit"]).arg(file).arg("--args");
+        for auto in ["NSAutomaticCapitalizationEnabled", "NSAutomaticSpellingCorrectionEnabled", "NSAutomaticTextCompletionEnabled", "NSAutomaticInlinePredictionEnabled", "CheckSpellingWhileTyping"] {
+            open.args([format!("-{auto}"), "NO".into()]);
+        }
+        if !open.status().map_err(text)?.success() {
+            return Err("TextEdit 를 열지 못했다".into());
+        }
+        let ready = wait(Duration::from_secs(60), || {
+            let app = Command::new("pgrep").args(["-x", "TextEdit"]).output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok());
+            focus().is_some_and(|f| Some(f.pid) == app && f.role == "AXTextArea")
+        });
+        println!("  TextEdit 가 키를 받기까지 {ready:?}");
+        ready.map(|_| settle()).ok_or_else(|| "TextEdit 가 앞에 오지 않는다".into())
+    }
+
+    /// 친 글을 두 길로 본다: 손쉬운 사용으로 그대로, 그리고 ⌘A ⌘C 로 되읽어
     fn write_elsewhere(i: &mut MacInput) -> Outcome {
         const COMMAND: u16 = 0xe3;
+        const WANT: &str = "ab안녕cd";
         let with_command = |i: &mut MacInput, code: &str| -> Result<(), String> {
             i.key(COMMAND, true).map_err(text)?;
             tap(i, code)?;
             i.key(COMMAND, false).map_err(text)
         };
+        let now = || focus().map(|f| f.text).unwrap_or_else(|| "(글 칸이 없다)".into());
+        let board = NSPasteboard::generalPasteboard();
         let mut bad = Vec::new();
         for on in [true, false] {
             set_shortcut(on);
-            let (mut wrong, mut slow) = (Vec::new(), Vec::new());
-            for _ in 0..15 {
+            let (mut wrong, mut slow) = (0, Vec::new());
+            for round in 1..=15 {
                 source::select("com.apple.keylayout.US");
                 settle();
                 with_command(i, "KeyA")?;
                 tap(i, "Backspace")?;
+                let cleared = wait(Duration::from_secs(1), || now().is_empty()).is_some();
                 letters(i, "ab")?;
                 for word in ["dkssud", "cd"] {
                     let at = Instant::now();
@@ -704,19 +773,26 @@ mod live {
                     letters(i, word)?;
                     std::thread::sleep(Duration::from_millis(150));
                 }
+                wait(Duration::from_secs(1), || now() == WANT);
+                let typed = now();
+                // 앞 회에 복사한 것이 남아 있으면 ⌘C 가 듣지 않은 것을 알 수 없다
+                let before = board.clearContents();
                 with_command(i, "KeyA")?;
                 with_command(i, "KeyC")?;
+                let copied = wait(Duration::from_secs(2), || board.changeCount() != before);
+                // 비운 뒤 넣기 전에 읽지 않는다
                 settle();
-                let got = Command::new("pbpaste").env("LC_ALL", "en_US.UTF-8").output().map_err(text)?;
-                let got = String::from_utf8_lossy(&got.stdout).trim().to_string();
-                if got != "ab안녕cd" {
-                    wrong.push(got);
+                // SAFETY: AppKit 이 내는 바뀌지 않는 이름이다
+                let got = board.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString }).map(|s| s.to_string());
+                if !cleared || typed != WANT || got.as_deref() != Some(WANT) {
+                    wrong += 1;
+                    println!("  단축키 {on} {round}번째: 지워짐 {cleared}, 친 글 {typed:?}, ⌘C 까지 {copied:?}, 복사된 것 {got:?}, 지금 소스 {:?}", source::current());
                 }
             }
             slow.sort();
-            println!("  단축키 {on}: 15번 가운데 틀린 것 {} {wrong:?}, 전환 가운데값 {}ms · 가장 길게 {}ms", wrong.len(), slow[slow.len() / 2], slow[slow.len() - 1]);
-            if !wrong.is_empty() {
-                bad.push(format!("단축키 {on}: {}번 틀렸다", wrong.len()));
+            println!("  단축키 {on}: 15번 가운데 틀린 것 {wrong}, 전환 가운데값 {}ms · 가장 길게 {}ms", slow[slow.len() / 2], slow[slow.len() - 1]);
+            if wrong > 0 {
+                bad.push(format!("단축키 {on}: {wrong}번 틀렸다"));
             }
             if !on {
                 // 사용자가 꺼 둔 것은 다시 꺼져 있어야 한다
