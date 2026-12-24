@@ -103,7 +103,8 @@ fn refresh_tools(dir: &Path, src: &Path) {
         return;
     }
     // 하나라도 바꾸지 못했으면 버전을 적지 않아 다음에 다시 한다
-    if TOOLS.iter().map(|t| refresh_tool(dir, src, &exe(t))).fold(true, |all, ok| all && ok) {
+    // 하나가 안 돼도 나머지는 바꾼다
+    if TOOLS.iter().filter(|t| !refresh_tool(dir, src, &exe(t))).count() == 0 {
         let _ = std::fs::write(dir.join(READY), version);
         tracing::info!(event = "tools_refreshed", dir = %dir.display(), version);
     }

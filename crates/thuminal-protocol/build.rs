@@ -19,18 +19,16 @@ const SKIP: &[&str] = &[
     ".DS_Store",
     "thuminal-cli",
     "thuminal-client",
-    "thuminal-screen",
-    "thuminal-screen-core",
-    "thuminal-screen-x11",
-    "thuminal-codec-openh264",
 ];
+/// 원격 제어 크레이트. 데몬에 들지 않아 바뀌어도 데몬을 다시 시작하지 않는다
+const SKIP_PREFIX: &[&str] = &["thuminal-screen", "thuminal-codec", "thuminal-audio"];
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name();
-        if SKIP.iter().any(|s| name == *s) {
+        if SKIP.iter().any(|s| name == *s) || SKIP_PREFIX.iter().any(|s| name.to_string_lossy().starts_with(s)) {
             continue;
         }
         if p.is_dir() {

@@ -108,7 +108,7 @@ impl X11Capture {
 
     fn picture(&self) -> Picture<'_> {
         let (width, height) = (self.monitor.width, self.monitor.height);
-        Picture { width, height, stride: width as usize * 4, data: self.shm.bytes() }
+        Picture::new(width, height, width as usize * 4, self.shm.bytes())
     }
 }
 

@@ -142,6 +142,7 @@ async fn start(number: u32) -> (Arc<Host>, std::net::SocketAddr, String) {
         screen: Arc::new(X11::only(vec![number])),
         input: Arc::new(move || Ok(Box::new(X11Input::new(X11::only(vec![number]))?) as Box<dyn InputSink>)),
         codecs: Arc::new(OpenH264),
+        audio: None,
     });
     let id = Identity::generate().unwrap();
     let endpoint = id.listen("127.0.0.1:0".parse().unwrap()).unwrap();

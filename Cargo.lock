@@ -6539,6 +6539,8 @@ dependencies = [
  "thuminal-protocol",
  "thuminal-pty-portable",
  "thuminal-screen-core",
+ "thuminal-screen-macos",
+ "thuminal-screen-windows",
  "thuminal-screen-x11",
  "thuminal-vcs-git",
  "tokio",
@@ -6563,6 +6565,20 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "thuminal-screen-macos"
+version = "0.3.4"
+dependencies = [
+ "thuminal-screen-core",
+]
+
+[[package]]
+name = "thuminal-screen-windows"
+version = "0.3.4"
+dependencies = [
+ "thuminal-screen-core",
 ]
 
 [[package]]

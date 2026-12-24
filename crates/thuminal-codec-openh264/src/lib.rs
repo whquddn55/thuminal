@@ -33,6 +33,8 @@ impl Codecs for OpenH264 {
 struct SoftEncoder {
     inner: Encoder,
     yuv: Yuv,
+    /// GPU 에 있는 그림을 내려받는 곳
+    pixels: Vec<u8>,
 }
 
 impl SoftEncoder {
@@ -54,7 +56,7 @@ impl SoftEncoder {
             .num_threads(threads)
             .vui(VuiConfig::bt709());
         let inner = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(ScreenError::other)?;
-        let mut me = Self { inner, yuv: Yuv(Decoded::default()) };
+        let mut me = Self { inner, yuv: Yuv(Decoded::default()), pixels: Vec::new() };
         if threads > 1 {
             me.slice(c, threads)?;
         }
@@ -88,7 +90,7 @@ impl SoftEncoder {
 
 impl VideoEncoder for SoftEncoder {
     fn encode(&mut self, picture: &Picture<'_>, key: bool) -> Result<Option<Packet>> {
-        bgra_to_i420(picture, &mut self.yuv.0);
+        bgra_to_i420(&picture.pixels(&mut self.pixels)?, &mut self.yuv.0);
         if key {
             self.inner.force_intra_frame();
         }
@@ -165,7 +167,7 @@ mod tests {
 
     /// 색 띠가 옆으로 움직이는 화면
     fn picture(w: usize, h: usize, shift: usize) -> Vec<u8> {
-        (0..w * h).flat_map(|i| if ((i % w) + shift) / 32 % 2 == 0 { [200, 60, 30, 0] } else { [20, 220, 240, 0] }).collect()
+        (0..w * h).flat_map(|i| if (((i % w) + shift) / 32).is_multiple_of(2) { [200, 60, 30, 0] } else { [20, 220, 240, 0] }).collect()
     }
 
     #[test]
@@ -179,7 +181,7 @@ mod tests {
                 enc.set_bitrate(3_000_000).unwrap();
             }
             let data = picture(w, h, n * 4);
-            let p = Picture { width: w as u32, height: h as u32, stride: w * 4, data: &data };
+            let p = Picture::new(w as u32, h as u32, w * 4, &data);
             let packet = enc.encode(&p, n == 9).unwrap().expect("건너뛰지 않는다");
             assert_eq!(packet.key, n == 0 || n == 9, "프레임 {n}");
             let d = dec.decode(&packet.data).unwrap().expect("바로 풀린다");

@@ -17,7 +17,7 @@ use tracing::{info, warn};
 
 use crate::rate::Rate;
 use crate::wire::{Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
-use crate::{Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenSource};
+use crate::{AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenSource};
 
 /// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다
 const IN_FLIGHT: usize = 3;
@@ -48,6 +48,8 @@ pub struct Parts {
     pub screen: Arc<dyn ScreenSource>,
     pub input: InputFactory,
     pub codecs: Arc<dyn Codecs>,
+    /// 소리를 잡을 수 없는 컴퓨터면 `None`
+    pub audio: Option<Arc<dyn AudioSource>>,
 }
 
 /// 지금 보고 있는 상대
@@ -116,7 +118,7 @@ impl Host {
 
     /// 도우미가 꺼지기 전에 모두 닫는다. 말없이 꺼지면 보는 쪽은 시간이 다 돼서야 안다. 보는 쪽은 다시 붙으려 한다
     pub async fn shut(&self) {
-        for (_, conn) in self.live.lock().unwrap().iter() {
+        for conn in self.live.lock().unwrap().values() {
             conn.close(VarInt::from_u32(CLOSE_DONE), b"");
         }
         // 닫는다는 소식이 나갈 틈

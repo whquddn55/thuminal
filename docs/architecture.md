@@ -38,7 +38,7 @@ crates/thuminal-daemon (thuminald)
 
 crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
       ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
-      ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터)
+      ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
       └─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
 
 plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent report` → 데몬, thuminal 용 스킬 new-work · agenda-picker.

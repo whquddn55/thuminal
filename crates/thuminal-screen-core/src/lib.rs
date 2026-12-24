@@ -67,7 +67,40 @@ pub struct Picture<'a> {
     pub height: u32,
     /// 한 줄의 바이트 수
     pub stride: usize,
+    /// 그림이 GPU 에만 있으면 비어 있다. 그때는 [`Picture::pixels`] 로 내려받는다
     pub data: &'a [u8],
+    pub surface: Option<&'a dyn Surface>,
+}
+
+/// GPU 에 있는 그림. 같은 OS 크레이트의 하드웨어 인코더는 [`Surface::any`] 로 알아보고 내려받지 않고 쓴다
+pub trait Surface: std::fmt::Debug {
+    fn any(&self) -> &dyn std::any::Any;
+    /// BGRA 로 내려받는다. 한 줄의 바이트 수를 돌려준다
+    fn read(&self, out: &mut Vec<u8>) -> Result<usize>;
+}
+
+impl<'a> Picture<'a> {
+    pub fn new(width: u32, height: u32, stride: usize, data: &'a [u8]) -> Self {
+        Self { width, height, stride, data, surface: None }
+    }
+
+    pub fn on_gpu(width: u32, height: u32, surface: &'a dyn Surface) -> Self {
+        Self { width, height, stride: 0, data: &[], surface: Some(surface) }
+    }
+
+    /// CPU 에서 읽을 수 있는 그림. GPU 에 있으면 `buffer` 에 내려받는다
+    pub fn pixels<'b>(&self, buffer: &'b mut Vec<u8>) -> Result<Picture<'b>>
+    where
+        'a: 'b,
+    {
+        match self.surface {
+            Some(surface) if self.data.is_empty() => {
+                let stride = surface.read(buffer)?;
+                Ok(Picture::new(self.width, self.height, stride, buffer))
+            }
+            _ => Ok(*self),
+        }
+    }
 }
 
 /// 마우스 포인터 그림 (RGBA, 알파를 곱하지 않은 값). 화면 그림에는 포인터를 그리지 않고 따로 보내, 보는 쪽이 제 포인터로 그린다
@@ -91,6 +124,15 @@ pub trait ScreenSource: Send + Sync {
     fn keep_awake(&self) -> Box<dyn Send> {
         Box::new(())
     }
+    /// 모니터 해상도를 보는 창 크기(화소)에 가장 가깝게 바꾼다. 돌려준 것을 버리면 되돌린다.
+    /// 되돌리기 전에 도우미가 죽어도 다음에 되돌릴 수 있으면 더 좋다
+    fn fit(&self, _monitor: u32, _width: u32, _height: u32) -> Result<Box<dyn Send>> {
+        Err(ScreenError::Unavailable("이 컴퓨터에서는 해상도를 바꿀 수 없어요".into()))
+    }
+    /// [`ScreenSource::fit`] 이 된다. 안 되면 보는 쪽에 단추를 보이지 않는다
+    fn can_fit(&self) -> bool {
+        false
+    }
 }
 
 /// 모니터 하나를 잡고 있는 것. 한 스레드에서만 쓴다
@@ -112,6 +154,24 @@ pub trait InputSink: Send {
     fn wheel(&mut self, dx: f32, dy: f32) -> Result<()>;
     /// 물리 키 (USB HID 키보드 사용 번호, [`keys`])
     fn key(&mut self, hid: u16, down: bool) -> Result<()>;
+    /// Ctrl+Alt+Del (Windows 는 키를 넣는 것으로는 안 되고 서비스가 따로 부른다)
+    fn secure_attention(&mut self) -> Result<()> {
+        Err(ScreenError::Unavailable("이 컴퓨터에는 Ctrl+Alt+Del을 보낼 수 없어요".into()))
+    }
+}
+
+/// 소리의 표본율. 두 채널을 번갈아 담은 `f32` 로 주고받는다
+pub const AUDIO_RATE: u32 = 48_000;
+
+/// 이 컴퓨터에서 나는 소리를 잡는 어댑터
+pub trait AudioSource: Send + Sync {
+    /// 지금 쓰는 출력 장치의 소리를 잡기 시작한다. 잡는 스레드에서 부른다
+    fn open(&self) -> Result<Box<dyn AudioCapture>>;
+}
+
+pub trait AudioCapture {
+    /// 소리가 날 때까지 `timeout` 만큼 기다렸다가 준다 (48kHz, 왼쪽 · 오른쪽 번갈아). 출력 장치가 바뀌면 알아서 따라간다
+    fn next(&mut self, timeout: Duration) -> Result<Option<&[f32]>>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

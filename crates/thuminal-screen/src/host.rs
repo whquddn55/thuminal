@@ -17,7 +17,7 @@ use crate::adapters;
 pub async fn run(paths: Paths) -> Result<(), String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let client = Client::connect(&paths, "screen").await.map_err(|e| text(&e))?;
-    let host = Host::new(Parts { screen: adapters::screen(), input: adapters::input(), codecs: adapters::codecs() });
+    let host = Host::new(Parts { screen: adapters::screen(), input: adapters::input(), codecs: adapters::codecs(), audio: adapters::audio() });
     let identity = Identity::generate().map_err(|e| text(&e))?;
     // 자기를 알리기 전에 듣기 시작해야 첫 표를 놓치지 않는다
     let mut events = client.events();

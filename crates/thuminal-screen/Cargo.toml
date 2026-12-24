@@ -30,6 +30,12 @@ winit = "0.30"
 thuminal-screen-x11.workspace = true
 x11-dl = "2.21"
 
+[target.'cfg(windows)'.dependencies]
+thuminal-screen-windows.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+thuminal-screen-macos.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 thuminal-daemon.workspace = true

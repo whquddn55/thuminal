@@ -1,0 +1,51 @@
+# 원격 제어 크레이트만 빠르게 시험한다. 브랜치 이름의 OS(feat/screen-windows… · feat/screen-macos…)에서만 돈다.
+# 시험이 target/screen-probe 에 남긴 것(잰 값, 화면 사진)은 결과물로 올린다. 전체 시험은 ci.yml 이다
+name: 원격 제어
+
+on:
+  push:
+    branches: ["feat/screen-windows*", "feat/screen-macos*"]
+
+concurrency:
+  group: screen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 화면 · 입력 · 코덱
+    # Windows 는 Visual Studio 2022 이미지로 고정한다 (release.yml 과 같은 까닭)
+    runs-on: ${{ startsWith(github.ref_name, 'feat/screen-windows') && 'windows-2022' || 'macos-latest' }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      # 데몬까지 끌어오지 않고 이 크레이트만 시험한다
+      OS_CRATE: ${{ startsWith(github.ref_name, 'feat/screen-windows') && 'thuminal-screen-windows' || 'thuminal-screen-macos' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: screen
+      - name: nasm
+        if: runner.os == 'Windows'
+        run: |
+          choco install nasm -y --no-progress
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+      - run: mkdir -p target/screen-probe
+      - run: cargo clippy -p "$OS_CRATE" --all-targets
+      - run: cargo test -p "$OS_CRATE" -p thuminal-screen-core -p thuminal-codec-openh264 --no-fail-fast -- --nocapture
+        env:
+          RUST_BACKTRACE: 1
+          THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
+      - run: cargo build -p thuminal-screen
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-probe
+          path: target/screen-probe
+          if-no-files-found: ignore
+          retention-days: 7

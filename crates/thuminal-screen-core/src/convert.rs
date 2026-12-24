@@ -18,13 +18,14 @@ pub fn bgra_to_i420(p: &Picture<'_>, out: &mut Decoded) {
     // 큰 화면은 가로로 나눠 함께 한다. 나눈 띠마다 줄 수는 짝수다
     let parts = if w * h > 1_000_000 { std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) } else { 1 };
     let rows = (h / 2).div_ceil(parts);
-    let bands = p.data.chunks(rows * 2 * p.stride).zip(out.y.chunks_mut(rows * 2 * w)).zip(out.u.chunks_mut(rows * w / 2).zip(out.v.chunks_mut(rows * w / 2)));
+    let stride = p.stride;
+    let bands = p.data.chunks(rows * 2 * stride).zip(out.y.chunks_mut(rows * 2 * w)).zip(out.u.chunks_mut(rows * w / 2).zip(out.v.chunks_mut(rows * w / 2)));
     if parts == 1 {
-        bands.for_each(|((src, y), (u, v))| band(src, p.stride, w, y, u, v));
+        bands.for_each(|((src, y), (u, v))| band(src, stride, w, y, u, v));
     } else {
         std::thread::scope(|s| {
             for ((src, y), (u, v)) in bands {
-                s.spawn(move || band(src, p.stride, w, y, u, v));
+                s.spawn(move || band(src, stride, w, y, u, v));
             }
         });
     }
@@ -86,7 +87,7 @@ mod tests {
                 }
             }
             let mut out = Decoded::default();
-            bgra_to_i420(&Picture { width: 4, height: 4, stride: 20, data: &data }, &mut out);
+            bgra_to_i420(&Picture::new(4, 4, 20, &data), &mut out);
             let got = rgb_at(&out, 3, 2);
             for (a, e) in got.iter().zip([r, g, b]) {
                 assert!(a.abs_diff(e) <= 3, "{got:?} != {:?}", [r, g, b]);
@@ -100,10 +101,10 @@ mod tests {
         let (w, h) = (1366usize, 770usize);
         let data: Vec<u8> = (0..w * h * 4).map(|i| (i * 31 % 251) as u8).collect();
         let mut whole = Decoded::default();
-        bgra_to_i420(&Picture { width: w as u32, height: h as u32, stride: w * 4, data: &data }, &mut whole);
+        bgra_to_i420(&Picture::new(w as u32, h as u32, w * 4, &data), &mut whole);
         for row in (0..h / 2).step_by(37).chain([h / 2 - 1]) {
             let mut two = Decoded::default();
-            bgra_to_i420(&Picture { width: w as u32, height: 2, stride: w * 4, data: &data[row * 2 * w * 4..] }, &mut two);
+            bgra_to_i420(&Picture::new(w as u32, 2, w * 4, &data[row * 2 * w * 4..]), &mut two);
             assert_eq!(two.y, whole.y[row * 2 * w..][..w * 2], "{row}");
             assert_eq!((&two.u[..], &two.v[..]), (&whole.u[row * w / 2..][..w / 2], &whole.v[row * w / 2..][..w / 2]), "{row}");
         }
@@ -113,7 +114,7 @@ mod tests {
     fn odd_sizes_drop_the_last_line() {
         let data = vec![255u8; 5 * 3 * 4];
         let mut out = Decoded::default();
-        bgra_to_i420(&Picture { width: 5, height: 3, stride: 20, data: &data }, &mut out);
+        bgra_to_i420(&Picture::new(5, 3, 20, &data), &mut out);
         assert_eq!((out.width, out.height, out.y.len(), out.u.len()), (4, 2, 8, 2));
         assert!(out.y.iter().all(|y| *y == 235));
     }
