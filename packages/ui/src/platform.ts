@@ -18,6 +18,11 @@ export const IS_MAC = /Mac|iPhone|iPad|iPod/.test(ua);
 /** Windows. git 폴링 간격을 줄이는 등 이 OS 에서만 다른 동작을 고른다 */
 export const IS_WINDOWS = /Windows/.test(ua);
 
+declare const __THUMINAL_TEST__: boolean | undefined;
+
+/** 설치본 옆에서 따로 도는 테스트판 (빌드할 때 `THUMINAL_EDITION=test`, apps/desktop/vite.config.ts) */
+export const TEST_EDITION = typeof __THUMINAL_TEST__ !== "undefined" && __THUMINAL_TEST__ === true;
+
 /** 앱 단축키를 macOS 키로 읽은 수정키 */
 export interface AppMods {
   meta: boolean;

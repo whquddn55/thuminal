@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use crate::{ClientError, Result};
 
 /// 원격 데몬 기본 포트 (`remote.json` 의 기본값과 같다)
-pub const DEFAULT_PORT: u16 = 6780;
+pub const DEFAULT_PORT: u16 = if option_env!("THUMINAL_EDITION").is_some() { 6790 } else { 6780 };
 /// 붙기(TCP + 웹소켓 손잡기)를 기다리는 시간. Tailscale 상대가 꺼져 있으면 TCP 가 오래 매달린다
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 데몬은 25초마다 핑을 보낸다. 이만큼 아무것도 오지 않으면 길이 죽었다고 보고 끊는다 (잠자기, 망 바뀜)

@@ -1,0 +1,101 @@
+# 설치본 옆에서 따로 켜는 테스트판을 만든다. 데이터 폴더 · 포트(6790) · 앱 식별자가 설치본과 모두 다르고, 어디에도 게시하지 않는다.
+# test/ 로 시작하는 브랜치에 push 하면 돈다. 결과물은 7일 뒤 지워진다
+name: 테스트판
+
+on:
+  push:
+    branches: ["test/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  THUMINAL_EDITION: test
+
+jobs:
+  build:
+    name: 테스트판 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPLE_SIGNING_IDENTITY: ${{ matrix.os == 'macos-latest' && 'thuminal test codesign' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Windows 빌드 의존성
+        if: runner.os == 'Windows'
+        run: |
+          choco install nasm -y --no-progress
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+      - name: Linux 빌드 의존성
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libdbus-1-dev nasm
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # 이 실행에서만 쓰고 버린다. 한 빌드 안에서는 권한이 이어지고, 새로 빌드한 것은 다시 허용해야 한다
+      - name: 버리는 인증서
+        if: runner.os == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP"
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=%s\n[ext]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' "$APPLE_SIGNING_IDENTITY" > cert.cnf
+          openssl req -x509 -newkey rsa:2048 -nodes -days 60 -config cert.cnf -keyout key.pem -out cert.pem
+          openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -out cert.p12 -passout pass:ci || openssl pkcs12 -export -inkey key.pem -in cert.pem -out cert.p12 -passout pass:ci
+          kc="$RUNNER_TEMP/ci.keychain-db"
+          security create-keychain -p ci "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p ci "$kc"
+          security import cert.p12 -k "$kc" -P ci -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm key.pem cert.p12
+      - run: scripts/prepare-sidecars.sh release
+      - run: pnpm -C apps/web build
+      - name: 앱
+        run: |
+          case "$RUNNER_OS" in macOS) b="--bundles app" ;; Linux) b="--bundles appimage" ;; *) b=--no-bundle ;; esac
+          pnpm -C apps/desktop tauri build --config src-tauri/tauri.test.json $b
+      # Windows 는 깔지 않고 폴더째 켠다. 데몬이 web · claude-plugin 을 실행 파일 옆에서 찾는다
+      - name: 묶기
+        run: |
+          mkdir out
+          case "$RUNNER_OS" in
+            macOS)
+              app="target/release/bundle/macos/thuminal test.app"
+              codesign --verify --deep --strict --verbose=2 "$app"
+              /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" "$app/Contents/Helpers/thuminal-screen.app/Contents/Info.plist" || true
+              ditto -c -k --keepParent "$app" out/thuminal-test-mac.zip ;;
+            Linux) cp target/release/bundle/appimage/*.AppImage out/thuminal-test.AppImage ;;
+            Windows)
+              mkdir "out/thuminal test"
+              cp target/release/thuminal{-desktop,d,,-screen}.exe "out/thuminal test/"
+              cp -r plugins/claude-code/thuminal "out/thuminal test/claude-plugin"
+              cp -r apps/web/dist "out/thuminal test/web" ;;
+          esac
+          ls -lR out | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thuminal-test-${{ runner.os }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error

@@ -10,30 +10,45 @@ pub fn user_home() -> Option<PathBuf> {
     var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None })
 }
 
+/// 설치본 옆에서 따로 도는 테스트판인가. 빌드할 때 `THUMINAL_EDITION=test` 를 주면 데이터 폴더 · 포트 · 앱 식별자가 모두 갈라진다
+/// (`.github/workflows/test-build.yml`)
+pub const TEST_EDITION: bool = option_env!("THUMINAL_EDITION").is_some();
+
 /// 데이터 폴더. `THUMINAL_HOME` 이 있으면 그것을 쓴다 (시험, 여러 벌 띄우기).
 /// 없으면 macOS 는 `~/Library/Application Support/thuminal`, Windows 는 `%LOCALAPPDATA%\dev.thuminal.app`,
 /// 그 밖은 `$XDG_DATA_HOME/thuminal`(없으면 `~/.local/share/thuminal`)
 pub fn home() -> PathBuf {
-    std::env::var_os("THUMINAL_HOME").map_or_else(standard_home, PathBuf::from)
+    let given = std::env::var_os("THUMINAL_HOME").map(PathBuf::from);
+    // 설치본의 터미널에서 테스트판을 띄우면 설치본의 폴더를 물려받는다. 그것은 쓰지 않는다
+    given.filter(|h| !TEST_EDITION || *h != place(INSTALLED)).unwrap_or_else(standard_home)
 }
 
 /// Windows 의 `%LOCALAPPDATA%` 안 데이터 폴더 이름.
 /// `%LOCALAPPDATA%\thuminal` 은 NSIS 설치본(사용자 설치)의 프로그램 폴더라 겹치지 않게 앱 식별자를 쓴다.
 /// 웹뷰 데이터(EBWebView)도 이 폴더에 있고, 지울 때 "앱 데이터 지우기" 를 고르면 함께 지워진다
-pub const WINDOWS_HOME: &str = "dev.thuminal.app";
+pub const WINDOWS_HOME: &str = NAMES.0;
+
+/// Windows 와 그 밖의 OS 에서 데이터 폴더의 이름
+type Names = (&'static str, &'static str);
+const INSTALLED: Names = ("dev.thuminal.app", "thuminal");
+const NAMES: Names = if TEST_EDITION { ("dev.thuminal.app.test", "thuminal-test") } else { INSTALLED };
 
 /// `THUMINAL_HOME` 을 보지 않은, 설치본이 쓰는 자리
 pub fn standard_home() -> PathBuf {
+    place(NAMES)
+}
+
+fn place((windows, other): Names) -> PathBuf {
     if cfg!(windows)
         && let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())
     {
-        return PathBuf::from(local).join(WINDOWS_HOME);
+        return PathBuf::from(local).join(windows);
     }
     let base = user_home().unwrap_or_else(std::env::temp_dir);
     if cfg!(target_os = "macos") {
-        base.join("Library/Application Support/thuminal")
+        base.join("Library/Application Support").join(other)
     } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| base.join(".local/share")).join("thuminal")
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| base.join(".local/share")).join(other)
     }
 }
 

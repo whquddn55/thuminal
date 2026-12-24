@@ -119,7 +119,10 @@ fn resumed_conversation(args: &[String], data: &Path, cwd: &Path) -> Option<Stri
 /// (agy 는 첫 글을 보낼 때에야 SessionStart 훅을 부른다. 그 전에도 칸에 agy 가 보이게 한다)
 pub fn start(session: SessionId, args: &[String]) -> Option<Request> {
     let home = thuminal_protocol::paths::user_home()?;
-    if let Err(e) = install_plugin(&home.join(".gemini").join("config").join("plugins")) {
+    // 전역 폴더라 설치본의 것을 덮는다. 테스트판은 두지 않는다
+    if !thuminal_protocol::paths::TEST_EDITION
+        && let Err(e) = install_plugin(&home.join(".gemini").join("config").join("plugins"))
+    {
         eprintln!("agy 훅 플러그인을 두지 못했다: {e}");
     }
     if one_shot(args) {

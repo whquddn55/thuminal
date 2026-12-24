@@ -80,7 +80,7 @@ import { groupKey, NEW_GROUP_NAME, normalizeGroups } from "./groups";
 import { sessionsOf } from "./layout";
 import { descendantsOf, lineageCounts, lineageKey, loadCollapsed, toggleCollapsed, worktreeForest } from "./lineage";
 import { cn } from "./lib/utils";
-import { IS_MAC, keyLabel, primaryMod } from "./platform";
+import { IS_MAC, keyLabel, primaryMod, TEST_EDITION } from "./platform";
 import { RepoMark } from "./repo-icon";
 import { SessionPorts, WorktreePorts } from "./ports-ui";
 import { ResourceButton } from "./ResourceManager";
@@ -415,6 +415,7 @@ export function Sidebar() {
           </Tooltip>
         )}
         <ResourceButton />
+        {TEST_EDITION && <span className="ml-auto rounded bg-orange-500 px-1.5 py-0.5 text-[11px] font-semibold text-white">테스트</span>}
         {update && (
           <Button variant="ghost" size="sm" className="ml-auto h-7 gap-1 px-2 text-xs text-primary" title={update.notes ?? undefined} onClick={() => model.confirmUpdate()}>
             <ArrowCircleUpIcon className="size-4" />

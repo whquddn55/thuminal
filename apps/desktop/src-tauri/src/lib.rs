@@ -741,6 +741,13 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if thuminal_protocol::paths::TEST_EDITION {
+        // 설치본의 터미널에서 띄우면 그쪽 데이터 폴더 · 실행 파일을 가리키는 값을 물려받는다
+        for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("THUMINAL_")) {
+            // SAFETY: 아직 다른 스레드가 없다
+            unsafe { std::env::remove_var(k) };
+        }
+    }
     let builder = tauri::Builder::default();
     // Windows · Linux: 앱이 켜져 있는데 파일을 thuminal 로 열면 새 프로세스가 뜬다. 그 인자를 켜진 앱에 넘기고 새 것은 끝낸다
     // (단일 인스턴스 플러그인은 맨 먼저 단다). macOS 는 켜진 앱에 `RunEvent::Opened` 가 온다

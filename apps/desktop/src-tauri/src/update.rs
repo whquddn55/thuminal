@@ -80,6 +80,10 @@ async fn fetch_daemon_build(version: &str) -> Option<String> {
 /// 새 버전이 있는지 본다. 없으면 null
 #[tauri::command]
 pub async fn update_check(app: AppHandle, state: State<'_, AppState>, pending: State<'_, Pending>) -> CmdResult<Option<UpdateInfo>> {
+    // 테스트판이 설치본으로 바뀌지 않게 한다
+    if thuminal_protocol::paths::TEST_EDITION {
+        return Ok(None);
+    }
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("업데이트를 확인하지 못했어요: {e}"))?;
     let info = match update.as_ref() {
         Some(u) => {

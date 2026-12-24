@@ -31,7 +31,7 @@ fn exe(name: &str) -> String {
 /// 설치본 리소스 폴더 안 `name`. Tauri 가 리소스를 두는 곳은 OS 마다 다르다:
 /// macOS 는 `Contents/MacOS/../Resources`, Linux(deb · AppImage)는 `usr/bin/../lib/thuminal`, Windows 는 실행 파일 옆이다
 fn bundled_resource(exe_dir: &Path, name: &str, marker: &str) -> Option<PathBuf> {
-    ["../Resources", "../lib/thuminal", "."].iter().map(|base| exe_dir.join(base).join(name)).find(|p| p.join(marker).is_file())
+    ["../Resources", "../lib/thuminal", "../lib/thuminal test", "."].iter().map(|base| exe_dir.join(base).join(name)).find(|p| p.join(marker).is_file())
 }
 
 /// 도우미 앱 폴더. 설치본은 `Contents/Helpers` 에, 복사본과 개발 빌드는 데몬 옆에 있다. 없으면(다른 OS) `None`

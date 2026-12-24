@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-/// 원격 접속 기본 포트
-pub const DEFAULT_PORT: u16 = 6780;
+/// 원격 접속 기본 포트. 테스트판은 설치본과 겹치지 않게 따로 쓰고, 테스트판끼리만 서로 찾는다
+pub const DEFAULT_PORT: u16 = if option_env!("THUMINAL_EDITION").is_some() { 6790 } else { 6780 };
 const CLI_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Tailscale 이 나눠 준 주소인가

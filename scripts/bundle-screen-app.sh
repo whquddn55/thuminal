@@ -12,7 +12,10 @@ app="$2/thuminal-screen.app"
 profile="${3:-release}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 version="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/desktop/src-tauri/tauri.conf.json" | head -1)"
-if [ "$profile" = release ]; then
+if [ -n "${THUMINAL_EDITION-}" ]; then
+  id=dev.thuminal.screen.test
+  name="thuminal test 원격 제어"
+elif [ "$profile" = release ]; then
   id=dev.thuminal.screen
   name="thuminal 원격 제어"
 else

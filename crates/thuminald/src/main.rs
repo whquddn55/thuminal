@@ -34,7 +34,7 @@ struct Args {
 /// 설치된 앱의 리소스 폴더 안 `name`. Tauri 가 리소스를 두는 곳은 OS 마다 다르다:
 /// macOS 는 `Contents/MacOS/../Resources`, Linux(deb · rpm · AppImage)는 `usr/bin/../lib/thuminal`, Windows 는 실행 파일 옆이다
 fn bundled_resource(exe_dir: &std::path::Path, name: &str, marker: &str) -> Option<PathBuf> {
-    ["../Resources", "../lib/thuminal", "."]
+    ["../Resources", "../lib/thuminal", "../lib/thuminal test", "."]
         .iter()
         .map(|base| exe_dir.join(base).join(name))
         .find(|p| p.join(marker).is_file())
@@ -79,9 +79,11 @@ fn web_root(paths: &Paths) -> Option<PathBuf> {
 fn screen_helper() -> Option<Arc<dyn ScreenHelper>> {
     let exe = screen_exe()?;
     let user = Arc::new(UserHelper(exe.clone()));
+    // 잠금 화면 서비스는 컴퓨터에 하나라 테스트판은 쓰지 않는다
     #[cfg(windows)]
-    return Some(Arc::new(screen_service::ServiceHelper { exe, user }));
-    #[cfg(not(windows))]
+    if !thuminal_protocol::paths::TEST_EDITION {
+        return Some(Arc::new(screen_service::ServiceHelper { exe, user }));
+    }
     Some(user)
 }
 

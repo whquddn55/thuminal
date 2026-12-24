@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "thuminal test",
+  "identifier": "dev.thuminal.app.test",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "thuminal test",
+        "width": 1400,
+        "height": 900,
+        "minWidth": 600,
+        "minHeight": 400,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ]
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "fileAssociations": null
+  }
+}
