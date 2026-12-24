@@ -43,7 +43,7 @@ crates/thuminal-screen (원격 제어 · 클립보드. host = 화면을 내는 �
       ├─ crates/thuminal-screen-service  (잠금 화면까지 보는 권한 높은 도우미. 권한을 다루는 코드는 여기만 둔다)
       ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
       ├─ crates/thuminal-codec-vaapi     (Linux 그래픽 카드로 만드는 H.264. 안 되면 소프트웨어로)
-      ├─ crates/thuminal-clipboard       (클립보드 인터페이스. 어댑터는 -x11, 뼈대만 있는 -windows · -macos)
+      ├─ crates/thuminal-clipboard       (클립보드 인터페이스. 어댑터는 -x11 · -macos, 뼈대만 있는 -windows)
       └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
 
 crates/thuminal-tailnet  (`tailscale status` 읽기. 데몬은 같은 계정인지, 보는 창은 직접 연결인지 본다)
@@ -64,7 +64,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), Wayland (포털 RemoteDesktop · ScreenCast + PipeWire), macOS (ScreenCaptureKit · CGEvent), Windows (WGC · DXGI · GDI, SendInput) | |
 | 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, VA-API (Linux 인코더), VideoToolbox (macOS, H.264 · HEVC), Media Foundation (Windows, H.264 · HEVC) | NVENC |
 | 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), ScreenCaptureKit, WASAPI(Windows 소리 잡기), Opus, cpal(보는 쪽 macOS · Windows) | |
-| 클립보드 | `thuminal_clipboard::ClipboardBackend` | X11 (XFixes · INCR) | Windows, macOS, Wayland |
+| 클립보드 | `thuminal_clipboard::ClipboardBackend` | X11 (XFixes · INCR), macOS (NSPasteboard) | Windows, Wayland |
 
 ## 데몬 (`thuminald`)
 
@@ -217,7 +217,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **Windows 코덱**은 Media Foundation 의 하드웨어 인코더를 먼저 쓴다 (`src/codec/`). 드라이버가 된다고 하는 것을 믿지 않고 진짜 화면 몇 장으로 써 본 뒤 고르며, 도중에 오류가 나면 새로 고른다. 화면이 있는 GPU → 다른 GPU → OpenH264 차례다. 디코더도 내장 견본이 풀린 것만 된다고 알린다. `THUMINAL_SCREEN_CODEC=cpu` 이면 하드웨어를 쓰지 않는다.
 - **Windows 키보드**: 보는 창에 포커스가 있으면 저수준 훅으로 키를 모두 받아 Alt+Tab · Win · Alt+F4 · Ctrl+Esc 도 넘긴다 (`src/keygrab.rs`). Win+L 과 Ctrl+Alt+Del 은 Windows 가 프로그램에 주지 않는다. 같은 프로세스가 raw input 을 등록하면 훅이 불리지 않아 winit 의 장치 이벤트를 끈다. 관리자 권한으로 뜬 창에는 사용자 권한 도우미가 입력을 넣지 못하고 까닭을 알린다.
 - **Windows 방화벽**: 묻지 않는다. Tailscale 이 제 주소로 오는 것을 모두 받는 규칙(`Tailscale-In`)을 넣어 두고, 도우미는 상대가 붙어 온 그 주소에서만 받는다. 이 규칙이 없으면(로컬 네트워크 접속) 처음 온 UDP 에 확인 창이 뜨고, 허용할 때까지 막힌다. 설치본이 사용자 권한으로 깔려 규칙을 대신 넣지 못한다.
-- **권한 확인** (`ui/src/Permissions.tsx`): 이 컴퓨터에서 사용자가 허용해야 하는 것을 첫 실행 때 창으로 한 번(`localStorage` `thuminal.permissions-seen`), 그 뒤에는 설정 → 권한에서 보인다. macOS 는 알림 · 화면 기록 · 손쉬운 사용, Windows 는 알림 · 방화벽이고, 허용할 것이 없는 OS(Linux)와 아직 확인하지 못하는 때(Tailscale 이 꺼진 Windows 의 방화벽)는 창을 띄우지 않는다. 첫 실행 창이 닫힌 뒤에 원격 접속을 켤지, 그다음 클립보드를 나눌지 하나씩 묻는다 (`store.ts` `askNext`). 알림은 앱에 붙는 권한이라 껍데기가 읽고(`src-tauri/src/permissions.rs`), 나머지는 도우미에 붙어 데몬이 `thuminal-screen permissions` 를 새로 띄워 묻는다 (`screen_access` 요청, 부 버전 32. 묻는 창을 띄우는 `ask` 는 원격 연결에서 받지 않는다). 상태를 읽을 때는 창이 뜨지 않고, 사용자가 [허용하기]를 누를 때만 뜬다. macOS 는 화면 기록을 한 번만 물으므로 그 뒤에는 단추가 [설정 열기]로 바뀐다. Windows 방화벽은 켜진 규칙 가운데 Tailscale 주소로 오는 UDP 를 받는 것이 있는지 읽기만 한다 (`thuminal-screen-windows/src/firewall.rs`).
+- **권한 확인** (`ui/src/Permissions.tsx`): 이 컴퓨터에서 사용자가 허용해야 하는 것을 첫 실행 때 창으로 한 번(`localStorage` `thuminal.permissions-seen`), 그 뒤에는 설정 → 권한에서 보인다. macOS 는 알림 · 화면 기록 · 손쉬운 사용(과, macOS 가 클립보드를 읽을 때 묻게 되어 있으면 다른 앱에서 붙여넣기), Windows 는 알림 · 방화벽이고, 허용할 것이 없는 OS(Linux)와 아직 확인하지 못하는 때(Tailscale 이 꺼진 Windows 의 방화벽)는 창을 띄우지 않는다. 첫 실행 창이 닫힌 뒤에 원격 접속을 켤지, 그다음 클립보드를 나눌지 하나씩 묻는다 (`store.ts` `askNext`). 알림은 앱에 붙는 권한이라 껍데기가 읽고(`src-tauri/src/permissions.rs`), 나머지는 도우미에 붙어 데몬이 `thuminal-screen permissions` 를 새로 띄워 묻는다 (`screen_access` 요청, 부 버전 32. 묻는 창을 띄우는 `ask` 는 원격 연결에서 받지 않는다). 상태를 읽을 때는 창이 뜨지 않고, 사용자가 [허용하기]를 누를 때만 뜬다. macOS 는 화면 기록을 한 번만 물으므로 그 뒤에는 단추가 [설정 열기]로 바뀐다. Windows 방화벽은 켜진 규칙 가운데 Tailscale 주소로 오는 UDP 를 받는 것이 있는지 읽기만 한다 (`thuminal-screen-windows/src/firewall.rs`).
 - **잠금 화면 · 관리자 승인 창 (Windows)**: 처음엔 꺼져 있다. 사용자 권한 도우미는 볼 수 없어 까닭을 알린다. `set_screen_lock`(부 버전 31, 로컬 연결만)으로 켜면 관리자 승인을 한 번 받아 SYSTEM 서비스를 깔고, 끄면 바꾼 것을 모두 되돌린다. 데몬은 도우미가 필요할 때 서비스에 먼저 부탁하고, 없거나 거절하거나 금방 죽으면 사용자 권한 도우미를 띄운다 (`daemon/src/screen_helper.rs` 의 `ScreenHelper`, Windows 어댑터는 `thuminald/src/screen_service.rs`).
   ```
   thuminal-screen service run     서비스 (세션 0, SYSTEM). 화면은 만지지 않는다. 도우미를 띄우고 Ctrl+Alt+Del(SendSAS)을 보낸다
@@ -250,9 +250,12 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **파일 · 영상**: 목록에 이름과 크기를 먼저 싣는다. 합쳐서 200MB 까지는 보내는 쪽이 복사할 때 내용을 담아 두고 받는 쪽이 저절로 받는다. 더 크면 원래 자리에서 바로 내주고 [받기]를 눌러야 받는다 (그사이 파일이 바뀌면 주지 않는다). 4MB 씩 이어받고, 다 받으면 `clipboard/files/` 에 폴더 구조대로 펼쳐 파일로 넣는다. 다른 컴퓨터가 준 이름은 조각마다 걸러 그 폴더를 빠져나가지 못한다.
 - **한도**: 30일, 2GB(설정에서 바꾼다). 디스크 여유가 5GB 아래면 100MB. 고정하지 않은 것 가운데 오래된 것부터 그 컴퓨터에서만 지운다. 사용자가 지우면 모든 컴퓨터의 기록과, 우리가 넣어 둔 클립보드에서도 지운다.
 - **도우미**(`thuminal-screen clipboard`)는 공유가 켜진 동안만 돈다. X11 은 넣은 프로그램이 살아 있어야 붙여 넣을 수 있어, 데몬이 꺼지거나 업데이트되어도 넣은 것이 클립보드에 있는 동안 남아 있다. X 서버가 여럿이면 한 클립보드로 다룬다 (`THUMINAL_X11_DISPLAYS` 로 고를 수 있다).
-- 지금 클립보드를 읽고 쓰는 것은 Linux X11 뿐이다. 다른 OS 는 기록을 맞추고 보기만 한다. 어댑터가 지킬 것은 `thuminal-clipboard` 의 모듈 설명에 있다.
+- 지금 클립보드를 읽고 쓰는 것은 Linux X11 과 macOS 다. 다른 OS 는 기록을 맞추고 보기만 한다. 어댑터가 지킬 것은 `thuminal-clipboard` 의 모듈 설명에 있다.
 - **화면** (`ui/src/clipboard/`): 기록 창(⌥⌘V, 사이드바 맨 아래 단추), 설정 → 클립보드, 폰 메뉴의 [클립보드 기록]. 상태는 root 모델 하나가 들고(`clipboard`), 데몬이 옛 버전이거나 토큰으로 붙은 화면이면 모두 감춘다. 데스크톱의 [복사]는 데몬이 넣고(다른 컴퓨터에도 들어간다), 폰 · 웹의 [복사]는 글을 그 기기에 넣는다. 켜는 물음은 나눌 컴퓨터가 있을 때 데스크톱에서 한 번만 뜬다.
-- **시험**: `cargo test -p thuminal-screen --test clipboard` 가 데몬과 Xvfb 를 여럿 띄워 끝에서 끝까지 본다.
+- **macOS** (`thuminal-clipboard-macos`): 바뀜을 알려 주는 것이 없어 `changeCount` 를 0.2초마다 본다. 프로그램이 비운 뒤 형식을 하나씩 넣는 동안에는 횟수가 늘지 않으므로, 형식이 0.1초 동안 그대로일 때 읽어 늦게 붙는 비밀 표시(nspasteboard.org 의 `ConcealedType` 등)를 놓치지 않는다. 달라고 해야 내용을 만드는 프로그램이 멈춰 있으면 10초에 그만둔다. 파일 이름은 한글이 자모로 풀려 있어 모아서 보낸다. 데몬은 도우미 앱 안의 실행 파일을 바로 띄우고, 도우미는 같은 pid 로 자기를 다시 띄워 권한의 주인이 된다(`own_permissions`). 표준 입력과 종료 코드는 그대로 이어진다.
+- **macOS 의 붙여넣기 권한**: macOS 15.4 부터 다른 앱이 복사한 것을 읽을 때 물을지를 `NSPasteboard.accessBehavior` 로 알 수 있다. 묻게 되어 있거나(`ask`) 막혀 있으면(`alwaysDeny`) 읽지 않고 로그에 남기며, 설정 → 권한에 "다른 앱에서 붙여넣기" 줄이 보인다. 창에서 허용해도 한 번뿐이라 늘 허용하는 것은 시스템 설정에서만 고를 수 있다. 한 번도 묻지 않은 앱(`default`)은 물은 뒤에야 시스템 설정 목록에 보이므로 그때는 읽는다. macOS 26 은 묻지 않는다(`alwaysAllow`).
+- **Universal Clipboard**(아이폰 · 다른 맥)로 온 것은 나누지 않는다(`com.apple.is-remote-clipboard`). 읽는 순간 그 기기에서 내려받기 시작하고, 거기서 붙은 비밀 표시가 함께 오는지 알 수 없고, 우리 길로도 같은 것이 와 두 번 남는다. 우리가 넣은 것도 거기로 내보내지 않는다(`currentHostOnly`).
+- **시험**: `cargo test -p thuminal-screen --test clipboard` 가 데몬과 Xvfb 를 여럿 띄워 끝에서 끝까지 본다. macOS 는 `--test clipboard_macos` 와 `-p thuminal-clipboard-macos` 이고, 진짜 클립보드를 덮어쓰므로 CI 나 `THUMINAL_LIVE=1` 에서만 돈다. 데몬을 띄우는 뼈대는 `tests/computer/mod.rs` 를 함께 쓴다.
 
 ## 데이터 폴더
 

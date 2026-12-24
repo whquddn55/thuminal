@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 thuminal-clipboard.workspace = true

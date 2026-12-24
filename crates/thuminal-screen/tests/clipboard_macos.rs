@@ -66,6 +66,17 @@ fn responsible(pid: u32) -> Option<u32> {
     }
 }
 
+/// 시험이 떨어지면 도우미의 기록을 찍는다
+struct Log(PathBuf);
+
+impl Drop for Log {
+    fn drop(&mut self) {
+        if std::thread::panicking() || std::env::var_os("THUMINAL_SHOW_LOG").is_some() {
+            println!("{}\n지금 클립보드: {}", std::fs::read_to_string(&self.0).unwrap_or_default(), script("clipboard info"));
+        }
+    }
+}
+
 fn helpers() -> Vec<u32> {
     let out = Command::new("pgrep").args(["-P", &std::process::id().to_string(), "thuminal-screen"]).output().unwrap();
     String::from_utf8(out.stdout).unwrap().lines().map(|l| l.parse().unwrap()).collect()
@@ -79,6 +90,7 @@ async fn copies_go_both_ways() {
     let _one = ONE.lock().await;
     let net: Net = vec![("a", free_port()), ("b", free_port())];
     let (a, b) = (Computer::start("a", &net, Some(Mac)).await, Computer::start("b", &net, None).await);
+    let _log = Log(a.home().join("logs/clipboard.log"));
     assert!(a.status().await.available);
     copy("켜기 전");
     a.look().await;
@@ -144,8 +156,9 @@ async fn copies_go_both_ways() {
     wait("이 맥에 파일을 붙여 넣는다", async || script("clipboard info").contains("furl")).await;
     let got = script(furl);
     println!("받은 파일 {got}");
-    assert!(got.ends_with("/한글 파일.txt"));
     assert_eq!(std::fs::read_to_string(&got).unwrap(), "내용");
+    let names: Vec<_> = std::fs::read_dir(Path::new(&got).parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["한글 파일.txt"], "이름의 한글이 자모로 풀리지 않는다");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(a.texts().await, ["한글 파일.txt", "", "안녕 b"]);
 

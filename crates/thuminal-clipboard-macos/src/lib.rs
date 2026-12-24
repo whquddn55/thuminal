@@ -22,7 +22,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL, NSUTF8StringEncoding};
 use thuminal_clipboard::{Changed, ClipboardBackend, ClipboardError, Content, Reading, Result};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// 바뀌었는지 보는 간격
 const POLL: Duration = Duration::from_millis(200);
@@ -54,35 +54,38 @@ pub struct Clipboard(Arc<Shared>);
 struct Shared {
     /// 우리가 마지막으로 쓴 뒤의 바뀐 횟수. 쓰는 동안 잡고 있어 지켜보는 스레드가 우리 것을 남의 것으로 알지 않는다
     ours: Mutex<Option<isize>>,
-    /// 앞서 시작한 읽기가 아직 돌아오지 않았다
-    reading: AtomicBool,
+    /// 읽기 시작해 아직 돌아오지 않은 것의 바뀐 횟수. 넣은 프로그램이 멈춰 있으면 오래 남는다
+    reading: Mutex<Option<isize>>,
     /// 허용되지 않아 읽지 못한다고 이미 적었다
     refused: AtomicBool,
-    /// 다시 알릴 길. 늦게 끝난 읽기 사이에 바뀐 것을 놓치지 않는다
-    changed: Mutex<Option<Changed>>,
 }
 
 /// 다른 앱이 넣은 것을 묻지 않고 읽어도 되는지. macOS 가 이 앱에 대해 정해 둔 것이 없으면(물은 적이 없다, 15.4 보다 옛 버전이다) `None`.
 ///
-/// macOS 15.4 부터 `NSPasteboard.accessBehavior` 가 있다. 한 번도 묻지 않은 앱은 `default` 이고, 처음 물은 뒤로 `ask` 가 되어
-/// 읽을 때마다 창이 뜬다. 창에서 허용해도 한 번뿐이라, 늘 허용하는 것은 사용자가 시스템 설정에서만 고를 수 있다
+/// macOS 15.4 부터 `NSPasteboard.accessBehavior` 가 있다. 아직 묻지 않는 macOS(26.7 에서 확인했다)는 `alwaysAllow` 를 준다.
+/// 묻는 macOS 에서 한 번도 묻지 않은 앱은 `default` 이고, 처음 물은 뒤로 `ask` 가 되어 읽을 때마다 창이 뜬다. 창에서 허용해도 한 번뿐이라,
+/// 늘 허용하는 것은 사용자가 시스템 설정에서만 고를 수 있다. 물은 적이 있어야 그 목록에 앱이 보이므로 `default` 일 때는 읽어서 한 번 묻게 한다
 pub fn allowed() -> Option<bool> {
-    let board = NSPasteboard::generalPasteboard();
-    if !board.respondsToSelector(sel!(accessBehavior)) {
-        return None;
-    }
-    match board.accessBehavior() {
-        NSPasteboardAccessBehavior::Default => None,
-        b => Some(b == NSPasteboardAccessBehavior::AlwaysAllow),
+    let asked = guarded(|| {
+        let board = NSPasteboard::generalPasteboard();
+        Ok(board.respondsToSelector(sel!(accessBehavior)).then(|| board.accessBehavior()))
+    });
+    match asked {
+        Ok(None | Some(NSPasteboardAccessBehavior::Default)) => None,
+        Ok(Some(b)) => Some(b == NSPasteboardAccessBehavior::AlwaysAllow),
+        Err(e) => {
+            warn!(event = "pasteboard_access_unknown", error = %e);
+            None
+        }
     }
 }
 
 impl ClipboardBackend for Clipboard {
     fn start(&self, changed: Changed) -> Result<bool> {
-        let board = NSPasteboard::generalPasteboard();
-        let mut seen = board.changeCount();
-        let empty = types(&board).is_empty();
-        *self.0.changed.lock().unwrap() = Some(changed.clone());
+        let (mut seen, empty) = guarded(|| {
+            let board = NSPasteboard::generalPasteboard();
+            Ok((board.changeCount(), types(&board).is_empty()))
+        })?;
         let shared = Arc::downgrade(&self.0);
         std::thread::Builder::new()
             .name("clip-watch".into())
@@ -91,7 +94,7 @@ impl ClipboardBackend for Clipboard {
                     std::thread::sleep(POLL);
                     let Some(shared) = shared.upgrade() else { return };
                     let ours = shared.ours.lock().unwrap();
-                    let now = autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount());
+                    let now = guarded(|| Ok(NSPasteboard::generalPasteboard().changeCount())).unwrap_or(seen);
                     let theirs = now != seen && *ours != Some(now);
                     seen = now;
                     drop(ours);
@@ -106,23 +109,15 @@ impl ClipboardBackend for Clipboard {
     }
 
     fn read(&self) -> Result<Reading> {
-        if self.0.reading.swap(true, Ordering::AcqRel) {
-            return Err(ClipboardError::Failed("앞서 읽던 것을 넣은 프로그램이 아직 대답하지 않는다".into()));
-        }
-        let busy = Busy(self.0.clone());
-        patiently("clip-read", move |waiting| {
-            let shared = busy.0.clone();
-            let before = NSPasteboard::generalPasteboard().changeCount();
-            let got = shared.read(before);
-            drop(busy);
-            if !waiting() {
-                let now = NSPasteboard::generalPasteboard().changeCount();
-                let theirs = now != before && *shared.ours.lock().unwrap() != Some(now);
-                if let Some(changed) = shared.changed.lock().unwrap().clone().filter(|_| theirs) {
-                    changed();
-                }
+        let shared = self.0.clone();
+        patiently("clip-read", move |_| {
+            let count = NSPasteboard::generalPasteboard().changeCount();
+            // 멈춘 프로그램에 스레드를 자꾸 묶지 않는다. 그사이 다른 것을 복사했으면 그것은 읽는다
+            if shared.reading.lock().unwrap().replace(count) == Some(count) {
+                return Err(ClipboardError::Failed("클립보드에 넣은 프로그램이 아직 대답하지 않아요".into()));
             }
-            got
+            let busy = Busy(&shared, count);
+            busy.0.read(count)
         })
     }
 
@@ -133,12 +128,18 @@ impl ClipboardBackend for Clipboard {
 }
 
 /// 읽는 동안 든다. 버리면 다시 읽을 수 있다
-struct Busy(Arc<Shared>);
+struct Busy<'a>(&'a Shared, isize);
 
-impl Drop for Busy {
+impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        self.0.reading.store(false, Ordering::Release);
+        self.0.reading.lock().unwrap().take_if(|n| *n == self.1);
     }
+}
+
+/// AppKit 은 잘못되면 Objective-C 예외를 던진다. 그대로 두면 도우미가 죽는다
+fn guarded<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let got = objc2::exception::catch(std::panic::AssertUnwindSafe(|| autoreleasepool(|_| work())));
+    got.unwrap_or_else(|e| Err(ClipboardError::Failed(format!("macOS 가 오류를 냈어요: {}", e.map_or("까닭을 알 수 없어요".into(), |e| e.to_string())))))
 }
 
 /// 다른 스레드에서 하고 [`PATIENCE`] 만 기다린다. 막힌 스레드는 버려 두면 상대 프로그램이 대답하거나 끝날 때 함께 끝난다.
@@ -149,14 +150,14 @@ fn patiently<T: Send + 'static>(name: &str, work: impl FnOnce(&dyn Fn() -> bool)
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let got = autoreleasepool(|_| work(&|| Instant::now() < until));
+            let got = guarded(|| work(&|| Instant::now() < until));
             let _ = tx.send(got);
         })
         .map_err(ClipboardError::other)?;
     match rx.recv_timeout(PATIENCE) {
         Ok(got) => got,
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(ClipboardError::Failed("클립보드에 넣은 프로그램이 대답하지 않는다".into())),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(ClipboardError::Failed("클립보드를 다루던 스레드가 터졌다".into())),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(ClipboardError::Failed("클립보드에 넣은 프로그램이 대답하지 않아요".into())),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(ClipboardError::Failed("클립보드를 다루다 문제가 생겼어요".into())),
     }
 }
 
@@ -171,11 +172,12 @@ impl Shared {
             warn!(event = "pasteboard_not_allowed", "macOS 가 다른 앱에서 복사한 것을 읽을 때마다 묻거나 막게 되어 있어 읽지 않는다. 시스템 설정 > 개인정보 보호 및 보안에서 허용해야 한다");
         }
         if refused {
-            return Err(ClipboardError::Failed("macOS 가 클립보드 읽기를 허용하지 않았다".into()));
+            return Err(ClipboardError::Failed("macOS 가 클립보드 읽기를 허용하지 않아요".into()));
         }
         let board = NSPasteboard::generalPasteboard();
         for _ in 0..5 {
             let seen = settled(&board);
+            debug!(event = "pasteboard_types", count, types = ?seen);
             if seen.iter().any(|t| SECRET.contains(&t.as_str())) {
                 return Ok(Reading::Secret);
             }
@@ -185,13 +187,13 @@ impl Shared {
             let got = content(&board);
             // 형식을 본 뒤에 비밀번호를 복사했으면 방금 읽은 것이 그것일 수 있다
             if board.changeCount() != count {
-                return Err(ClipboardError::Failed("읽는 사이 다른 것을 복사했다".into()));
+                return Err(ClipboardError::Failed("그사이 다른 것을 복사했어요".into()));
             }
             if types(&board) == seen {
                 return Ok(if got.is_empty() { Reading::Nothing } else { Reading::Content(got) });
             }
         }
-        Err(ClipboardError::Failed("클립보드에 넣는 일이 끝나지 않는다".into()))
+        Err(ClipboardError::Failed("다른 프로그램이 클립보드에 넣기를 끝내지 않았어요".into()))
     }
 
     fn write(&self, content: &Content, waiting: &dyn Fn() -> bool) -> Result<()> {
@@ -200,7 +202,7 @@ impl Shared {
         let count = board.changeCount();
         // 오래 막혔다 풀렸으면 이미 실패했다고 알렸다. 그사이 사용자가 복사한 것을 옛것으로 덮지 않는다
         if !waiting() {
-            return Err(ClipboardError::Failed("너무 늦었다".into()));
+            return Err(ClipboardError::Failed("클립보드에 제때 넣지 못했어요".into()));
         }
         if content.is_empty() {
             if *ours == Some(count) || types(&board).iter().any(|t| t == MARK) {
@@ -212,7 +214,7 @@ impl Shared {
         // 이 번호가 우리 것이다. 채우기 전에 다른 프로그램이 복사하면 번호가 달라지고, 아래 쓰기는 실패한다
         *ours = Some(board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly));
         if !board.writeObjects(&items) {
-            return Err(ClipboardError::Failed("클립보드에 넣지 못했다".into()));
+            return Err(ClipboardError::Failed("클립보드에 넣지 못했어요".into()));
         }
         Ok(())
     }
@@ -246,7 +248,7 @@ fn content(board: &NSPasteboard) -> Content {
     // SAFETY: AppKit 이 내는 바뀌지 않는 이름들이다
     let (file, string, html) = unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypeHTML) };
     let urls = board.pasteboardItems().into_iter().flatten().filter_map(|i| i.stringForType(file));
-    let files: Vec<PathBuf> = urls.filter_map(|u| local_path(&u)).filter(|p| p.exists()).collect();
+    let files: Vec<PathBuf> = urls.filter_map(|u| local_file(&u)).collect();
     if !files.is_empty() {
         return Content { files, ..Content::default() };
     }
@@ -281,10 +283,11 @@ fn decode(b: &[u8]) -> Option<String> {
     Some(unix_lines(s.trim_end_matches('\0')))
 }
 
-/// Finder 는 번호로 된 주소(`file:///.file/id=…`)를 넣기도 한다
-fn local_path(url: &NSString) -> Option<PathBuf> {
+/// 이 컴퓨터에 있는 파일의 경로. Finder 는 번호로 된 주소(`file:///.file/id=…`)를 넣기도 한다.
+/// 주소에는 한글이 자모로 풀려 있다. 모은 이름으로도 열리면 그것을 준다 (풀린 채로 보내면 다른 컴퓨터에 다른 이름으로 보인다)
+fn local_file(url: &NSString) -> Option<PathBuf> {
     let path = NSURL::URLWithString(url)?.filePathURL()?.path()?;
-    Some(PathBuf::from(utf8(&path))).filter(|p| p.is_absolute())
+    [path.precomposedStringWithCanonicalMapping(), path].iter().map(|p| PathBuf::from(utf8(p))).find(|p| p.is_absolute() && p.exists())
 }
 
 fn picture(board: &NSPasteboard) -> Option<Vec<u8>> {
@@ -294,7 +297,7 @@ fn picture(board: &NSPasteboard) -> Option<Vec<u8>> {
         return Some(d);
     }
     let others = [tiff.to_string(), "public.jpeg".into(), "public.heic".into()];
-    others.iter().find_map(|t| to_png(&board.dataForType(&NSString::from_str(t))?))
+    others.iter().find_map(|t| board.dataForType(&NSString::from_str(t)).and_then(|d| to_png(&d)))
 }
 
 fn to_png(image: &NSData) -> Option<Vec<u8>> {
@@ -357,10 +360,14 @@ mod tests {
 
     #[test]
     fn file_addresses_go_both_ways() {
-        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-        for p in [dir.join("한글 이름 #1%.txt"), dir.clone()] {
-            assert_eq!(local_path(&file_url(&p).unwrap()).unwrap(), p);
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let file = root.join("한글 이름 #1%.txt");
+        assert_eq!(local_file(&file_url(&file).unwrap()), None, "아직 없는 파일이다");
+        std::fs::write(&file, "").unwrap();
+        for p in [file, root] {
+            assert_eq!(local_file(&file_url(&p).unwrap()).unwrap(), p);
         }
-        assert_eq!(local_path(&NSString::from_str("https://example.com/a")), None);
+        assert_eq!(local_file(&NSString::from_str("https://example.com/a")), None);
     }
 }

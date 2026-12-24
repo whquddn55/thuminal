@@ -40,7 +40,7 @@ fn desk(before: impl FnOnce()) -> Option<Desk> {
     before();
     let clip = Clipboard::default();
     let (tx, heard) = mpsc::channel();
-    let empty = clip.start(Arc::new(move || drop(tx.send(())))).unwrap();
+    let empty = clip.start(Arc::new(move || tx.send(()).unwrap_or_default())).unwrap();
     Some(Desk { clip, heard, empty, _one: one })
 }
 
@@ -157,9 +157,12 @@ fn text_and_html_go_both_ways() {
 
 #[test]
 fn knows_an_empty_clipboard() {
-    let Some(d) = desk(|| drop(board().clearContents())) else { return };
+    let clear = || {
+        board().clearContents();
+    };
+    let Some(d) = desk(clear) else { return };
     assert!(d.empty);
-    board().clearContents();
+    clear();
     d.hears();
     assert_eq!(d.clip.read().unwrap(), Reading::Nothing);
 }
@@ -252,6 +255,11 @@ fn pictures_are_png() {
     d.quiet();
 }
 
+/// macOS 의 파일 주소는 한글을 자모로 푼다
+fn composed(s: &str) -> String {
+    NSString::from_str(s).precomposedStringWithCanonicalMapping().to_string()
+}
+
 fn url(p: &Path) -> Vec<u8> {
     NSURL::fileURLWithPath(&NSString::from_str(p.to_str().unwrap())).absoluteString().unwrap().to_string().into_bytes()
 }
@@ -287,9 +295,9 @@ fn files_go_both_ways() {
     d.clip.write(Content { png: Some(data.clone()), ..files(&[&a, &b]) }).unwrap();
     println!("파일을 쓴 뒤의 형식: {:?}", types());
     let old = board().propertyListForType(&NSString::from_str("NSFilenamesPboardType")).unwrap().downcast::<NSArray>().unwrap();
-    let old: Vec<String> = old.iter().map(|p| p.downcast::<NSString>().unwrap().to_string()).collect();
+    let old: Vec<String> = old.iter().map(|p| composed(&p.downcast::<NSString>().unwrap().to_string())).collect();
     assert_eq!(old, [a.to_str().unwrap(), b.to_str().unwrap()]);
-    assert_eq!(script("POSIX path of (the clipboard as «class furl»)"), a.to_str().unwrap());
+    assert_eq!(composed(&script("POSIX path of (the clipboard as «class furl»)")), a.to_str().unwrap());
     assert!(get(PNG).unwrap() == data);
     d.quiet();
 }
@@ -363,8 +371,8 @@ fn a_silent_program_does_not_stop_us() {
     let Some(d) = desk(|| ()) else { return };
     let mut silent = other("other_never_answers", 60_000);
     d.hears();
+    let start = Instant::now();
     std::thread::scope(|s| {
-        let start = Instant::now();
         let reading = s.spawn(|| (d.clip.read(), start.elapsed()));
         std::thread::sleep(Duration::from_secs(1));
         let count = Instant::now();
