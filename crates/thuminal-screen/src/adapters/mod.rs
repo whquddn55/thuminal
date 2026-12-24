@@ -11,9 +11,9 @@ use thuminal_screen_core::sound::AudioOutput;
 
 pub use os::{audio, codecs, input, screen};
 #[cfg(target_os = "macos")]
-pub use os::{log_to, permissions, run, stale};
+pub use os::{log_to, permissions, prepare_view, run, stale};
 #[cfg(not(target_os = "macos"))]
-pub use plain::{log_to, permissions, run, stale};
+pub use plain::{log_to, permissions, prepare_view, run, stale};
 
 /// 보는 쪽에서 상대의 소리를 낼 장치
 pub fn speakers() -> Arc<dyn AudioOutput> {
@@ -34,6 +34,8 @@ mod plain {
     pub fn run(work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         work()
     }
+
+    pub fn prepare_view() {}
 
     /// 도우미가 스스로 끝나 데몬이 새로 띄우게 해야 하나
     pub fn stale(_watching: bool) -> bool {

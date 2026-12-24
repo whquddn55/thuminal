@@ -271,14 +271,18 @@ fn settings(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
             actions.push(Action::Fit(on));
         }
     }
-    // 맥 · Windows 는 아직 시스템 단축키를 잡지 못한다
-    let grabs = cfg!(target_os = "linux");
+    // Windows 는 아직 시스템 단축키를 잡지 못한다
+    let grabs = cfg!(any(target_os = "linux", target_os = "macos"));
     if grabs || s.mixed || s.can.secure_attention {
         ui.separator();
         ui.label(RichText::new("키보드").color(DIM));
     }
     if grabs {
-        ui.checkbox(&mut prefs.system_keys, "Alt+Tab 같은 단축키도 보내기");
+        let mac = cfg!(target_os = "macos");
+        let r = ui.checkbox(&mut prefs.system_keys, if mac { "⌘Tab 같은 단축키도 보내기" } else { "Alt+Tab 같은 단축키도 보내기" });
+        if mac {
+            r.on_hover_text("시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 thuminal 원격 제어를 켜야 해요");
+        }
     }
     if s.mixed {
         ui.checkbox(&mut prefs.swap, "Ctrl과 ⌘ 바꾸기");

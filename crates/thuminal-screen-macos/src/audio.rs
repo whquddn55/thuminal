@@ -44,7 +44,7 @@ struct MacSound {
 }
 
 /// 소리만 받는 흐름. 화면 흐름과 따로 두면 모니터를 바꿔도 소리가 끊기지 않는다
-fn start() -> Result<Stream, Stopped> {
+fn start() -> std::result::Result<Stream, Stopped> {
     // SAFETY: 살아 있는 설정 객체에 문서가 정한 범위의 값을 넣는다
     let config = unsafe {
         let c = SCStreamConfiguration::new();

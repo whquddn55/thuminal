@@ -69,6 +69,11 @@ fn modifier(hid: u16) -> Option<usize> {
     (0xe0..=0xe7).contains(&hid).then(|| (hid - 0xe0) as usize)
 }
 
+/// 보조 키의 플래그 (왼쪽 · 오른쪽을 가리지 않는다)
+pub fn modifier_flag(hid: u16) -> Option<CGEventFlags> {
+    modifier(hid).map(|i| MODIFIERS[i].1)
+}
+
 /// 눌린 보조 키들(비트)의 플래그
 fn held_flags(held: u8) -> CGEventFlags {
     MODIFIERS.iter().enumerate().filter(|(i, _)| held & 1 << i != 0).fold(CGEventFlags::MaskNonCoalesced, |f, (_, m)| f | m.1 | CGEventFlags::from_bits_retain(m.2))

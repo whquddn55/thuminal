@@ -12,7 +12,8 @@ use objc2_core_graphics::CGEventFlags;
 use thuminal_screen_core::Result;
 
 use crate::cf::{as_dict, as_int, dict, get, preference, refresh};
-use crate::{app, keys::Keyboard};
+use crate::app;
+use crate::keys::{Keyboard, modifier_flag, virtual_key};
 
 /// 단축키를 누른 뒤 입력 소스가 바뀌기를 기다리는 한도
 const SETTLE: Duration = Duration::from_millis(200);
@@ -42,6 +43,13 @@ pub struct Shortcut {
     pub flags: CGEventFlags,
     /// 가상 키 코드
     pub key: u16,
+}
+
+impl Shortcut {
+    /// 방금 누른 키와, 눌려 있는 키들(HID 번호)이 이 단축키인가
+    pub fn is(&self, hid: u16, held: impl Iterator<Item = u16>) -> bool {
+        virtual_key(hid) == Some(self.key) && held.filter_map(modifier_flag).fold(CGEventFlags::empty(), |f, m| f | m) == self.flags
+    }
 }
 
 /// 이 맥에서 한/영을 바꾸는 방법들
@@ -236,6 +244,10 @@ mod tests {
         let table = dict(&[(&CFString::from_str("60"), &entry(true, [65535, 65535, 0]))]);
         assert_eq!(shortcut(Some(table.as_opaque()), 60), None);
         eprintln!("이 맥의 설정: {:?}", switching());
+        // 왼쪽 ⌃ 를 누른 채 Space
+        let s = Shortcut { flags: CGEventFlags::MaskControl, key: 49 };
+        assert!(s.is(0x2c, [0xe0, 0x2c].into_iter()) && s.is(0x2c, [0xe4, 0x2c].into_iter()));
+        assert!(!s.is(0x2c, [0x2c].into_iter()) && !s.is(0x2c, [0xe0, 0xe2, 0x2c].into_iter()) && !s.is(0x04, [0xe0].into_iter()));
     }
 
     #[test]

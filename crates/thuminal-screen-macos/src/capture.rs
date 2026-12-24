@@ -117,7 +117,7 @@ impl MacCapture {
     }
 }
 
-fn start(display: &Display, yuv: bool) -> Result<Stream, Stopped> {
+fn start(display: &Display, yuv: bool) -> std::result::Result<Stream, Stopped> {
     Stream::start(display.id, &config(display, yuv), SCStreamOutputType::Screen)
 }
 

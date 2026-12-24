@@ -1,5 +1,6 @@
 //! 도우미의 주 스레드. 모니터 이름(NSScreen) · 입력 소스(TIS) · 권한 창은 주 스레드의 앱 루프가 있어야 제대로 된다.
 
+use std::ffi::CString;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -35,6 +36,41 @@ pub fn run(work: impl FnOnce() -> i32 + Send + 'static) -> ! {
         .expect("스레드를 만들지 못했다");
     loop {
         app.run();
+    }
+}
+
+/// 이 프로세스를 제 권한의 주인으로 만든다.
+///
+/// 앱이나 셸이 띄운 프로세스는 띄운 쪽이 책임 프로세스라 도우미 앱의 권한을 쓰지 못한다. 책임을 넘기는 옵션(Chromium · LLDB 도 쓰는,
+/// 헤더에는 없는 함수)으로 같은 pid 에 자기를 다시 띄운다. 그 함수가 없거나 실패하면 그대로 이어 간다
+pub fn own_permissions() {
+    const DONE: &str = "THUMINAL_SCREEN_OWN";
+    type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int;
+    if std::env::var_os(DONE).is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = CString::new(exe.into_os_string().into_encoded_bytes()) else { return };
+    let args: Vec<CString> = std::env::args_os().filter_map(|a| CString::new(a.into_encoded_bytes()).ok()).collect();
+    let vars = std::env::vars_os().map(|(k, v)| [k.into_encoded_bytes(), v.into_encoded_bytes()].join(&b'=')).chain([format!("{DONE}=1").into_bytes()]);
+    let vars: Vec<CString> = vars.filter_map(|v| CString::new(v).ok()).collect();
+    let list = |v: &[CString]| -> Vec<*mut libc::c_char> { v.iter().map(|s| s.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect() };
+    let (argv, envp) = (list(&args), list(&vars));
+    // SAFETY: 끝이 null 인 글 배열들을 넘긴다. 성공하면 이 프로세스가 새 실행으로 바뀌어 돌아오지 않는다
+    unsafe {
+        let found = libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_spawnattrs_setdisclaim".as_ptr());
+        if found.is_null() {
+            return;
+        }
+        let disclaim = std::mem::transmute::<*mut libc::c_void, Disclaim>(found);
+        let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+        if libc::posix_spawnattr_init(&mut attr) != 0 {
+            return;
+        }
+        if disclaim(&mut attr, 1) == 0 && libc::posix_spawnattr_setflags(&mut attr, libc::POSIX_SPAWN_SETEXEC as libc::c_short) == 0 {
+            libc::posix_spawn(std::ptr::null_mut(), exe.as_ptr(), std::ptr::null(), &attr, argv.as_ptr(), envp.as_ptr());
+        }
+        libc::posix_spawnattr_destroy(&mut attr);
     }
 }
 

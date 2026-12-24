@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use thuminal_protocol::paths::Paths;
+use thuminal_screen_core::keys::HANGUL;
 use thuminal_screen_core::viewer::{Event, Viewer};
 use thuminal_screen_core::wire::Can;
 use thuminal_screen_core::{Codec, Cursor, Monitor, MouseButton};
@@ -22,6 +23,7 @@ mod bar;
 mod font;
 mod gpu;
 mod grab;
+mod hangul;
 mod keys;
 mod link;
 mod prefs;
@@ -30,6 +32,7 @@ mod sound;
 use bar::{Action, Scene, Status};
 use gpu::{Area, Canvas, Gpu, Overlay};
 use grab::Grabber;
+use hangul::Hangul;
 pub use link::Target;
 use link::{Link, Wake};
 use prefs::{Prefs, Quality, Store};
@@ -55,7 +58,11 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
     if cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty())) {
         return Err("화면이 있는 곳에서 실행해 주세요. 이 셸에는 연결된 화면이 없어요 (DISPLAY가 비어 있어요)".into());
     }
-    let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| text(&e))?;
+    let mut builder = EventLoop::<Wake>::with_user_event();
+    // 도우미 앱은 Dock 에 보이지 않게 되어 있다. 보는 창은 보통 앱으로 보인다
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::EventLoopBuilderExtMacOS::with_activation_policy(&mut builder, winit::platform::macos::ActivationPolicy::Regular);
+    let event_loop = builder.build().map_err(|e| text(&e))?;
     let speaker = Arc::new(Speaker::new(adapters::speakers()));
     let link = Link::start(target.clone(), event_loop.create_proxy(), speaker.clone()).map_err(|e| text(&e))?;
     let store = Store::new(paths.home.join("screen-view.json"));
@@ -91,6 +98,7 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
         toast: None,
         down: HashSet::new(),
         held: HashSet::new(),
+        hangul: Hangul::default(),
         quiet: false,
         failed: None,
     };
@@ -123,6 +131,7 @@ struct App {
     store: Store,
     speaker: Arc<Speaker>,
     can: Can,
+    hangul: Hangul,
     /// 해상도를 맞춰 둔 모니터와 그 크기. 끊겼다 다시 붙으면 다시 맞춘다
     fitted: HashMap<u32, (u32, u32)>,
     path: Path,
@@ -438,6 +447,24 @@ impl App {
         self.redraw_all();
     }
 
+    /// 상대의 한/영을 바꾼다. 전환 단축키의 보조 키(⌃Space 의 ⌃)가 이미 갔으므로 먼저 뗀다
+    fn toggle_hangul(&mut self) {
+        self.hangul.sent();
+        let Some(v) = &self.viewer else { return };
+        let modifiers: Vec<u16> = self.down.iter().copied().filter(|h| keys::is_modifier(*h)).collect();
+        if modifiers.iter().any(|m| keys::opens_menu(*m)) && !self.down.contains(&keys::CTRL) {
+            // 사이에 다른 키가 끼면 홀로 누른 것이 아니다
+            v.key(keys::CTRL, true);
+            v.key(keys::CTRL, false);
+        }
+        for m in modifiers {
+            self.down.remove(&m);
+            v.key(m, false);
+        }
+        v.key(HANGUL, true);
+        v.key(HANGUL, false);
+    }
+
     fn key(&mut self, events: &ActiveEventLoop, i: usize, event: &KeyEvent) {
         let Some(hid) = keys::hid(event.physical_key, &event.logical_key) else { return };
         let pressed = event.state == ElementState::Pressed;
@@ -455,6 +482,17 @@ impl App {
             self.release_all();
             self.act(events, i, Action::Fullscreen);
             return;
+        }
+        if pressed && self.hangul.is_shortcut(hid, &self.held) {
+            self.toggle_hangul();
+            return;
+        }
+        // 이 글자부터 새 모드로 들어가야 한다
+        if pressed && self.hangul.changed() {
+            self.toggle_hangul();
+        }
+        if pressed && hid == HANGUL {
+            self.hangul.sent();
         }
         let hid = if self.prefs.swap { keys::swapped(hid) } else { hid };
         let changed = if pressed { self.down.insert(hid) } else { self.down.remove(&hid) };
@@ -660,7 +698,9 @@ impl App {
                 }
             }
             Event::Cursor(c) => {
-                self.pointer = shape(events, c);
+                // 맥의 창은 포인터 크기를 점으로 센다. 배율이 큰 상대의 포인터가 그만큼 커지지 않게 줄인다
+                let scale = self.monitors.iter().map(|m| m.scale).fold(1.0, f32::max);
+                self.pointer = shape(events, if cfg!(target_os = "macos") { shrink(c, scale) } else { c });
                 for p in &self.panes {
                     p.show_cursor(&self.pointer);
                 }
@@ -812,6 +852,7 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::Focused(on) => {
                 self.panes[i].focused = on;
+                self.hangul.focus(on);
                 if !on {
                     // 포커스를 잃으면 키를 떼는 소식이 오지 않는다. 잡은 것도 X 서버가 이미 풀었을 수 있다
                     self.release_all();
@@ -891,8 +932,12 @@ impl ApplicationHandler<Wake> for App {
             self.toast = None;
             self.redraw_all();
         }
+        if self.hangul.changed() {
+            self.toggle_hangul();
+        }
         let toast = self.toast.as_ref().map(|(_, until)| *until);
-        let mut next: Option<Instant> = [self.viewer.as_ref().map(|_| now + QUIET / 4), toast].into_iter().flatten().min();
+        let source = self.hangul.poll().map(|t| now + t);
+        let mut next: Option<Instant> = [self.viewer.as_ref().map(|_| now + QUIET / 4), toast, source].into_iter().flatten().min();
         for p in &mut self.panes {
             if p.bar_from.is_some_and(|t| t <= now) {
                 p.bar_from = None;
@@ -939,6 +984,40 @@ fn remote_button(b: winit::event::MouseButton) -> Option<MouseButton> {
     })
 }
 
+/// 배율만큼 줄인 포인터. 한 점에 드는 화소들의 평균이다
+fn shrink(c: Cursor, scale: f32) -> Cursor {
+    if scale < 1.25 || c.rgba.is_empty() {
+        return c;
+    }
+    let to = |n: u16| ((f32::from(n) / scale).round() as u16).max(1);
+    let (w, h) = (to(c.width), to(c.height));
+    let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+    let span = |i: u16, to: u16, from: u16| {
+        let at = |i: u16| (u32::from(i) * u32::from(from) / u32::from(to)) as usize;
+        at(i)..at(i + 1).max(at(i) + 1).min(usize::from(from))
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let (mut sum, mut n) = ([0u32; 4], 0);
+            for sy in span(y, h, c.height) {
+                for sx in span(x, w, c.width) {
+                    let p = &c.rgba[(sy * usize::from(c.width) + sx) * 4..][..4];
+                    let a = u32::from(p[3]);
+                    // 안 보이는 화소의 색이 가장자리에 섞이지 않게 알파만큼 센다
+                    for (s, v) in sum.iter_mut().zip([u32::from(p[0]) * a, u32::from(p[1]) * a, u32::from(p[2]) * a, a]) {
+                        *s += v;
+                    }
+                    n += 1;
+                }
+            }
+            let a = sum[3].max(1);
+            rgba.extend([(sum[0] / a) as u8, (sum[1] / a) as u8, (sum[2] / a) as u8, (sum[3] / n.max(1)) as u8]);
+        }
+    }
+    let hot = |v: u16, max: u16| ((f32::from(v) / scale) as u16).min(max - 1);
+    Cursor { width: w, height: h, hot_x: hot(c.hot_x, w), hot_y: hot(c.hot_y, h), rgba }
+}
+
 fn shape(events: &ActiveEventLoop, c: Cursor) -> Pointer {
     if c.rgba.is_empty() {
         return Pointer::Hidden;
@@ -972,4 +1051,20 @@ fn named(a: WindowAttributes) -> WindowAttributes {
 #[cfg(not(target_os = "linux"))]
 fn named(a: WindowAttributes) -> WindowAttributes {
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinks_the_pointer_without_dark_edges() {
+        // 왼쪽 절반은 불투명한 흰색, 오른쪽 절반은 안 보이는 검정
+        let rgba = (0..8 * 8).flat_map(|i| if i % 8 < 3 { [255, 255, 255, 255] } else { [0, 0, 0, 0] }).collect();
+        let c = shrink(Cursor { width: 8, height: 8, hot_x: 7, hot_y: 2, rgba }, 2.0);
+        assert_eq!((c.width, c.height, c.hot_x, c.hot_y, c.rgba.len()), (4, 4, 3, 1, 64));
+        assert_eq!(c.rgba[..4], [255, 255, 255, 255]);
+        assert_eq!(c.rgba[4..8], [255, 255, 255, 127]);
+        assert_eq!(c.rgba[8..12], [0, 0, 0, 0]);
+    }
 }

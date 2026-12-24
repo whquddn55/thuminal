@@ -33,6 +33,11 @@ pub fn run(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result
     })
 }
 
+/// 보는 창을 시작하기 전에. 띄운 앱이 아니라 도우미 앱의 권한을 쓰게 한다. 스레드를 만들기 전에 부른다
+pub fn prepare_view() {
+    app::own_permissions();
+}
+
 /// 화면 기록을 허락받았으면 바로, 앱이 업데이트됐으면 보는 사람이 없을 때 다시 뜬다
 pub fn stale(watching: bool) -> bool {
     access::granted_since() || (!watching && app::replaced())

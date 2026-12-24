@@ -1,7 +1,7 @@
 //! 누른 키를 상대에게 보낼 번호로 바꾼다. 글자가 아니라 자판의 자리를 보낸다 ([`thuminal_screen_core::keys`]).
 
 use thuminal_screen_core::keys::{HANGUL, HANJA, by_code};
-use winit::keyboard::{Key, NamedKey, NativeKey, PhysicalKey};
+use winit::keyboard::{Key, NamedKey, NativeKey, NativeKeyCode, PhysicalKey};
 
 pub const CTRL: u16 = 0xe0;
 pub const SHIFT: u16 = 0xe1;
@@ -13,6 +13,9 @@ const RIGHT: u16 = 4;
 /// 창 라이브러리가 이름을 모르는 X 키 기호 (`X11/keysymdef.h`)
 const XK_HANGUL: u32 = 0xff31;
 const XK_HANJA: u32 = 0xff34;
+/// 맥에 꽂은 한국어 PC 자판의 한/영 · 한자 키가 내는 가상 키 코드 (`kVK_JIS_Kana`, `kVK_JIS_Eisu`)
+const VK_KANA: u16 = 0x68;
+const VK_EISU: u16 = 0x66;
 
 /// 한/영 전환은 자리가 아니라 뜻을 보낸다: 오른쪽 Alt 를 한/영으로 쓰는 배열이어도 상대는 한/영 키를 받는다
 pub fn hid(physical: PhysicalKey, logical: &Key) -> Option<u16> {
@@ -21,7 +24,12 @@ pub fn hid(physical: PhysicalKey, logical: &Key) -> Option<u16> {
         Key::Named(NamedKey::HanjaMode) | Key::Unidentified(NativeKey::Xkb(XK_HANJA)) => return Some(HANJA),
         _ => {}
     }
-    let PhysicalKey::Code(code) = physical else { return None };
+    let code = match physical {
+        PhysicalKey::Code(code) => code,
+        PhysicalKey::Unidentified(NativeKeyCode::MacOS(VK_KANA)) => return Some(HANGUL),
+        PhysicalKey::Unidentified(NativeKeyCode::MacOS(VK_EISU)) => return Some(HANJA),
+        PhysicalKey::Unidentified(_) => return None,
+    };
     by_code(&format!("{code:?}")).map(|k| k.hid)
 }
 
@@ -39,6 +47,16 @@ pub fn swapped(hid: u16) -> u16 {
 /// 한쪽만 맥이면 맞바꾼 채로 시작한다
 pub fn swap_by_default(other: &str) -> bool {
     (std::env::consts::OS == "macos") != (other == "macos")
+}
+
+/// 보조 키인가
+pub fn is_modifier(hid: u16) -> bool {
+    (CTRL..=SUPER + RIGHT).contains(&hid)
+}
+
+/// 홀로 눌렀다 떼면 Windows · Linux 의 시작 메뉴나 메뉴 막대가 열리는 키
+pub fn opens_menu(hid: u16) -> bool {
+    [ALT, SUPER, ALT + RIGHT, SUPER + RIGHT].contains(&hid)
 }
 
 /// 이 창의 단축키(Ctrl+Alt+Shift+F)에 쓰는 보조 키 셋이 다 눌렸나
@@ -61,6 +79,8 @@ mod tests {
         assert_eq!(hid(PhysicalKey::Code(KeyCode::AltRight), &Key::Named(NamedKey::HangulMode)), Some(HANGUL));
         assert_eq!(hid(PhysicalKey::Code(KeyCode::AltRight), &Key::Unidentified(NativeKey::Xkb(0xff31))), Some(HANGUL));
         assert_eq!(hid(PhysicalKey::Code(KeyCode::Lang1), &plain), Some(HANGUL));
+        assert_eq!(hid(PhysicalKey::Unidentified(NativeKeyCode::MacOS(0x68)), &plain), Some(HANGUL));
+        assert_eq!(hid(PhysicalKey::Unidentified(NativeKeyCode::MacOS(0x01)), &plain), None);
     }
 
     #[test]

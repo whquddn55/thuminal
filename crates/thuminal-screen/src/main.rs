@@ -75,6 +75,9 @@ enum Command {
 
 fn main() {
     let args = Args::parse();
+    if matches!(args.command, Command::View { .. }) {
+        adapters::prepare_view();
+    }
     if let Command::Host { log: Some(log), .. } = &args.command
         && let Err(e) = adapters::log_to(log)
     {
