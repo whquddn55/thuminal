@@ -7,7 +7,8 @@ mod encoder;
 mod mf;
 mod nal;
 
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -232,7 +233,15 @@ impl Codecs for HardwareFirst {
     }
 
     fn upload(&self, picture: &Picture<'_>) -> Option<Box<dyn Surface>> {
-        let gpu = Gpu::new(adapters().first()).ok().filter(|g| !g.software)?;
+        // 인코더는 첫 그림의 장치에 묶인다. 올린 그림이 남아 있는 동안은 같은 장치를 쓴다
+        thread_local!(static KEPT: RefCell<Weak<Gpu>> = const { RefCell::new(Weak::new()) });
+        let gpu = KEPT.with_borrow_mut(|kept| {
+            kept.upgrade().or_else(|| {
+                let gpu = Gpu::new(adapters().first()).ok().filter(|g| !g.software)?;
+                *kept = Rc::downgrade(&gpu);
+                Some(gpu)
+            })
+        })?;
         let texture = Texture::new(&gpu, picture.width, picture.height).ok()?;
         texture.write(picture);
         Some(Box::new(texture))
