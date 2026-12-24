@@ -743,6 +743,16 @@ mod live {
         ready.map(|_| settle()).ok_or_else(|| "TextEdit 가 앞에 오지 않는다".into())
     }
 
+    /// 설정은 그대로 둔 채 ⌃Space 만 듣거나 듣지 않게 한다. macOS 가 단축키를 흘린 것과 같다
+    fn hear_shortcut(on: bool) -> bool {
+        type SetEnabled = unsafe extern "C" fn(i32, bool) -> i32;
+        // SAFETY: 이름으로 찾은 함수를 알려진 서명으로 부른다 (source.rs 의 Lent 와 같다)
+        unsafe {
+            let found = libc::dlsym(libc::RTLD_DEFAULT, c"CGSSetSymbolicHotKeyEnabled".as_ptr());
+            !found.is_null() && std::mem::transmute::<*mut libc::c_void, SetEnabled>(found)(60, on) == 0
+        }
+    }
+
     /// 친 글을 두 길로 본다: 손쉬운 사용으로 그대로, 그리고 ⌘A ⌘C 로 되읽어
     fn write_elsewhere(i: &mut MacInput) -> Outcome {
         const COMMAND: u16 = 0xe3;
@@ -754,40 +764,58 @@ mod live {
         };
         let now = || focus().map(|f| f.text).unwrap_or_else(|| "(글 칸이 없다)".into());
         let board = NSPasteboard::generalPasteboard();
+        // 전환에 걸린 시간들을 준다. `lose` 면 첫 단축키를 macOS 가 흘리게 한다
+        let round = |i: &mut MacInput, name: &str, lose: bool| -> Result<(bool, [u128; 2]), String> {
+            source::select("com.apple.keylayout.US");
+            settle();
+            with_command(i, "KeyA")?;
+            tap(i, "Backspace")?;
+            let cleared = wait(Duration::from_secs(1), || now().is_empty()).is_some();
+            letters(i, "ab")?;
+            let mut took = [0; 2];
+            for (n, word) in ["dkssud", "cd"].into_iter().enumerate() {
+                let found = lose && n == 0 && {
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(500));
+                        hear_shortcut(true)
+                    });
+                    hear_shortcut(false)
+                };
+                if lose && n == 0 && !found {
+                    return Err("단축키를 끄는 함수가 없다".into());
+                }
+                let at = Instant::now();
+                i.key(keys::HANGUL, true).map_err(text)?;
+                i.key(keys::HANGUL, false).map_err(text)?;
+                took[n] = at.elapsed().as_millis();
+                letters(i, word)?;
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            wait(Duration::from_secs(1), || now() == WANT);
+            let typed = now();
+            // 앞 회에 복사한 것이 남아 있으면 ⌘C 가 듣지 않은 것을 알 수 없다
+            let before = board.clearContents();
+            with_command(i, "KeyA")?;
+            with_command(i, "KeyC")?;
+            let copied = wait(Duration::from_secs(2), || board.changeCount() != before);
+            // 비운 뒤 넣기 전에 읽지 않는다
+            settle();
+            // SAFETY: AppKit 이 내는 바뀌지 않는 이름이다
+            let got = board.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString }).map(|s| s.to_string());
+            let good = cleared && typed == WANT && got.as_deref() == Some(WANT);
+            if !good {
+                println!("  {name}: 지워짐 {cleared}, 친 글 {typed:?}, ⌘C 까지 {copied:?}, 복사된 것 {got:?}, 전환 {took:?}ms, 지금 소스 {:?}", source::current());
+            }
+            Ok((good, took))
+        };
         let mut bad = Vec::new();
         for on in [true, false] {
             set_shortcut(on);
             let (mut wrong, mut slow) = (0, Vec::new());
-            for round in 1..=15 {
-                source::select("com.apple.keylayout.US");
-                settle();
-                with_command(i, "KeyA")?;
-                tap(i, "Backspace")?;
-                let cleared = wait(Duration::from_secs(1), || now().is_empty()).is_some();
-                letters(i, "ab")?;
-                for word in ["dkssud", "cd"] {
-                    let at = Instant::now();
-                    i.key(keys::HANGUL, true).map_err(text)?;
-                    i.key(keys::HANGUL, false).map_err(text)?;
-                    slow.push(at.elapsed().as_millis());
-                    letters(i, word)?;
-                    std::thread::sleep(Duration::from_millis(150));
-                }
-                wait(Duration::from_secs(1), || now() == WANT);
-                let typed = now();
-                // 앞 회에 복사한 것이 남아 있으면 ⌘C 가 듣지 않은 것을 알 수 없다
-                let before = board.clearContents();
-                with_command(i, "KeyA")?;
-                with_command(i, "KeyC")?;
-                let copied = wait(Duration::from_secs(2), || board.changeCount() != before);
-                // 비운 뒤 넣기 전에 읽지 않는다
-                settle();
-                // SAFETY: AppKit 이 내는 바뀌지 않는 이름이다
-                let got = board.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString }).map(|s| s.to_string());
-                if !cleared || typed != WANT || got.as_deref() != Some(WANT) {
-                    wrong += 1;
-                    println!("  단축키 {on} {round}번째: 지워짐 {cleared}, 친 글 {typed:?}, ⌘C 까지 {copied:?}, 복사된 것 {got:?}, 지금 소스 {:?}", source::current());
-                }
+            for n in 1..=15 {
+                let (good, took) = round(i, &format!("단축키 {on} {n}번째"), false)?;
+                wrong += !good as u32;
+                slow.extend(took);
             }
             slow.sort();
             println!("  단축키 {on}: 15번 가운데 틀린 것 {wrong}, 전환 가운데값 {}ms · 가장 길게 {}ms", slow[slow.len() / 2], slow[slow.len() - 1]);
@@ -810,6 +838,15 @@ mod live {
             }
         }
         set_shortcut(true);
+        let mut took = Vec::new();
+        for n in 1..=5 {
+            let (good, [first, _]) = round(i, &format!("흘린 단축키 {n}번째"), true)?;
+            took.push(first);
+            if !good {
+                bad.push("단축키를 한 번 흘리면 한글이 들어가지 않는다".into());
+            }
+        }
+        println!("  흘린 단축키: 다시 눌러 바뀌기까지 {took:?}ms");
         source::select("com.apple.keylayout.US");
         if bad.is_empty() { Ok(None) } else { Err(bad.join(", ")) }
     }
