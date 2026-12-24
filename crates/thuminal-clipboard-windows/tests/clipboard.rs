@@ -87,9 +87,15 @@ fn text_and_html() {
     assert_eq!(ours.content().text.as_deref().map(str::trim_end), Some("파워셸 글\n둘째 줄"));
 
     // 우리가 넣은 것을 진짜 프로그램이 붙여 넣는다
-    ours.board.write(Content { html: Some("<b>안녕</b>".into()), ..text("안녕\n둘째 😀") }).unwrap();
+    ours.board.write(Content { html: Some("<b>hi</b> 안녕".into()), ..text("안녕\n둘째 😀") }).unwrap();
     assert_eq!(ps("Get-Clipboard -Raw"), "안녕\r\n둘째 😀");
-    assert!(ps("[Windows.Forms.Clipboard]::GetText('Html')").contains("<!--StartFragment--><b>안녕</b><!--EndFragment-->"));
+    // PowerShell 5 의 .NET 은 이 형식의 UTF-8 을 시스템 코드 페이지로 읽는다. 한글은 바이트로 본다
+    let got = ps("[Windows.Forms.Clipboard]::GetText('Html')");
+    println!("PowerShell 이 받은 HTML: {got:?}");
+    assert!(got.contains("<!--StartFragment--><b>hi</b> "), "{got:?}");
+    let bytes = raw(format("HTML Format")).unwrap();
+    let want = "<!--StartFragment--><b>hi</b> 안녕<!--EndFragment-->".as_bytes();
+    assert!(bytes.windows(want.len()).any(|w| w == want));
     // 클라우드에는 올리지 않고, 이 컴퓨터의 기록(Win+V)에는 남긴다
     assert_eq!(raw(format("CanUploadToCloudClipboard")).unwrap()[..4], [0; 4]);
     // SAFETY: 형식 번호만 준다
@@ -288,7 +294,8 @@ fn waits_while_another_program_holds_it() {
     let held = hold(Duration::from_millis(500), || {});
     ours.board.write(text("기다렸다 넣은 것")).unwrap();
     held.join().unwrap();
-    assert_eq!(ours.content(), text("기다렸다 넣은 것"));
+    assert!(raw(TEXT).unwrap().starts_with(&wide("기다렸다 넣은 것")));
+    assert_eq!(ours.board.read().unwrap(), Reading::Secret, "우리가 넣은 것은 다른 thuminal 이 다시 나누지 않는다");
 
     // 쥐고 있던 것이 사용자가 복사하던 프로그램이면 그것을 덮지 않는다
     let held = hold(Duration::from_millis(500), || {

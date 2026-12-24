@@ -116,9 +116,9 @@ async fn windows_shares_with_another_computer() {
     drop(secret);
 
     // 다른 컴퓨터에서 복사한 것을 Windows 프로그램이 붙여 넣는다
-    copy(&seat, ClipCapture::Text { text: "b 에서\n온 글".into(), html: Some("<b>b 에서</b>".into()) }).await;
+    copy(&seat, ClipCapture::Text { text: "b 에서\n온 글".into(), html: Some("<b>from b</b>".into()) }).await;
     pasted("Get-Clipboard -Raw", "b 에서\r\n온 글").await;
-    pasted("[Windows.Forms.Clipboard]::GetText('Html') -match '<b>b 에서</b>'", "True").await;
+    pasted("[Windows.Forms.Clipboard]::GetText('Html') -match '<b>from b</b>'", "True").await;
     let picture = src.path().join("picture.png");
     std::fs::write(&picture, &png).unwrap();
     copy(&seat, ClipCapture::Files { paths: vec![dir.display().to_string(), picture.display().to_string()] }).await;
