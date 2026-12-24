@@ -16,7 +16,7 @@ mod live {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::process::Command;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
     use objc2::rc::Retained;
@@ -25,8 +25,12 @@ mod live {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGEvent, CGMainDisplayID, CGDisplayBounds};
     use objc2_foundation::NSString;
+    use thuminal_audio_opus::Opus;
     use thuminal_codec_openh264::OpenH264;
     use thuminal_screen_core::convert::rgb_at;
+    use thuminal_screen_core::host::{Host, Parts};
+    use thuminal_screen_core::net::Identity;
+    use thuminal_screen_core::viewer::{Event, Viewer};
     use thuminal_screen_core::{AudioSource, Capture, Codec, Codecs, EncoderConfig, InputSink, Monitor, MouseButton, ScreenSource, keys};
     use thuminal_screen_macos::hotkeys::Grab;
     use thuminal_screen_macos::{MacInput, Screens, Sounds, VideoToolbox, access, app, source};
@@ -55,7 +59,7 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 8] = [
+            let steps: [(&str, fn() -> Outcome); 9] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
@@ -64,6 +68,7 @@ mod live {
                 ("한/영", hangul),
                 ("시스템 단축키 잡기", system_keys),
                 ("해상도", fit),
+                ("끝에서 끝까지", whole),
             ];
             println!("권한: {:?}", access::now());
             open_window();
@@ -566,6 +571,102 @@ mod live {
         stage(|_, _| GRAB.set(None));
         println!("  잡음 {whole}, 온 것 {seen:?}, 입력 소스 {before:?} → {after:?}");
         if whole && before == after && seen.iter().any(|l| l.starts_with("키 49 종류 10")) { Ok(None) } else { Err("⌃Space 가 창으로 오지 않았다".into()) }
+    }
+
+    /// 도우미가 하는 그대로: 잡기 → 하드웨어 인코딩 → QUIC → 풀기, 거꾸로 입력. 해상도도 맞췄다가 끊어서 되돌린다
+    fn whole() -> Outcome {
+        if !access::now().screen || input()?.is_none() {
+            return Ok(Some("권한이 없다".into()));
+        }
+        clear();
+        source::select("com.apple.keylayout.US");
+        source::select("com.apple.keylayout.ABC");
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(text)?;
+        let codecs: Arc<dyn Codecs> = Arc::new(VideoToolbox::new(Arc::new(OpenH264)));
+        let host = Host::new(Parts {
+            screen: Arc::new(Screens),
+            input: Arc::new(|| Ok(Box::new(MacInput::new()?) as Box<dyn InputSink>)),
+            codecs: codecs.clone(),
+            audio: Some((Arc::new(Sounds), Arc::new(Opus))),
+            secure_attention: false,
+        });
+        let _guard = rt.enter();
+        let id = Identity::generate().map_err(text)?;
+        let door = id.listen(([127, 0, 0, 1], 0).into()).map_err(text)?;
+        let addr = door.local_addr().map_err(text)?;
+        rt.spawn(host.clone().serve(door));
+        host.admit("표".into(), addr.ip(), "시험".into());
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let viewer = rt.block_on(Viewer::connect(addr, &id.fingerprint, "표".into(), codecs, Arc::new(move |e| drop(tx.lock().unwrap().send(e))))).map_err(text)?;
+
+        let next = |wait: u64| rx.recv_timeout(Duration::from_millis(wait)).map_err(|_| format!("{wait}ms 동안 소식이 없다"));
+        let (m, can) = loop {
+            if let Event::Welcome { monitors, can, .. } = next(5000)? {
+                break (monitors.into_iter().find(|m| m.primary).ok_or("주 모니터가 없다")?, can);
+            }
+        };
+        println!("  할 수 있는 것: {can:?}");
+        viewer.open(m.id);
+        viewer.audio(true);
+        let mut child = Command::new("afplay").arg("/System/Library/Sounds/Submarine.aiff").spawn().map_err(text)?;
+        let (mut late, mut sounds, mut codec, mut turn) = (Vec::new(), 0, None, 0u32);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(3) {
+            let v = (turn % 20) as f64 / 20.0;
+            stage(move |s, _| s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(v, 1.0 - v, 0.5, 1.0))));
+            turn += 1;
+            match next(1000)? {
+                Event::Frame(f) => late.push(f.latency.map_or(0, |l| l.as_micros())),
+                Event::Sound(_) => sounds += 1,
+                Event::Opened { codec: c, .. } => codec = Some(c),
+                Event::Closed { message, .. } | Event::Notice(message) => return Err(message),
+                _ => {}
+            }
+        }
+        let _ = child.wait();
+        late.sort();
+        let at = |f: f64| late.get((late.len() as f64 * f) as usize).copied().unwrap_or(0);
+        println!("  {codec:?}, 3초에 {}장, 잡기부터 풀기까지 가운데값 {}us · 95% {}us, 소리 {sounds}조각", late.len(), at(0.5), at(0.95));
+        if late.len() < 30 || (can.audio && sounds == 0) {
+            return Err("화면이나 소리가 오지 않는다".into());
+        }
+
+        // 입력: 글 칸을 누르고 친다
+        let (x, y) = spot(160.0, 180.0);
+        viewer.move_to(m.id, x, y);
+        viewer.button(m.id, x, y, MouseButton::Left, true);
+        viewer.button(m.id, x, y, MouseButton::Left, false);
+        for code in ["KeyO", "KeyK"] {
+            let hid = keys::by_code(code).unwrap().hid;
+            viewer.key(hid, true);
+            viewer.key(hid, false);
+        }
+        settle();
+        println!("  친 글: {:?}", written());
+        if written() != "ok" {
+            return Err("입력이 들어가지 않았다".into());
+        }
+
+        // 해상도를 맞추면 그 크기로 오고, 도우미가 끝나면 되돌아간다
+        let size = || CGDisplayBounds(CGMainDisplayID()).size;
+        let before = size();
+        viewer.fit(m.id, 1280, 720);
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            match next(4000)? {
+                Event::Frame(f) if f.picture.width != m.width => {
+                    println!("  맞춘 뒤 그림 {}×{}, 화면 {:?}", f.picture.width, f.picture.height, size());
+                    break;
+                }
+                Event::FitFailed { message, .. } => return Err(message),
+                _ if Instant::now() > until => return Err("맞춘 크기로 오지 않는다".into()),
+                _ => {}
+            }
+        }
+        rt.block_on(host.shut());
+        settle();
+        if size() != before { Err(format!("해상도가 되돌아오지 않았다: {:?}", size())) } else { Ok(None) }
     }
 
     fn fit() -> Outcome {
