@@ -62,7 +62,7 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 12] = [
+            let steps: [(&str, fn() -> Outcome); 13] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
@@ -71,6 +71,7 @@ mod live {
                 ("한/영", hangul),
                 ("전환 단축키가 듣는 때", shortcut_timing),
                 ("한/영 되풀이", hangul_again),
+                ("한/영이 되돌아가는 때", bounces),
                 ("시스템 단축키 잡기", system_keys),
                 ("해상도", fit),
                 ("끝에서 끝까지", whole),
@@ -552,6 +553,82 @@ mod live {
         let got = written();
         println!("  친 글: {got:?}");
         if got == "ab안녕하세요cd" { Ok(None) } else { Err(format!("한글이 다르다: {got}")) }
+    }
+
+    /// (실험) 누르는 방식마다, 바뀐 소스가 저절로 되돌아가는 일이 얼마나 있는지 센다
+    fn bounces() -> Outcome {
+        if std::env::var_os("CI").is_none() || !set_shortcut(true) || !source::enabled(false).iter().any(|s| s == KOREAN) {
+            return Ok(Some("CI 에서 한글을 켰을 때만 한다".into()));
+        }
+        let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
+        const CTRL: u16 = 0xe0;
+        const SPACE: u16 = 0x2c;
+        let changed = |before: &Option<String>, limit: u64| {
+            let at = Instant::now();
+            while at.elapsed() < Duration::from_millis(limit) {
+                if source::current() != *before {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            false
+        };
+        for (name, how, typed) in [
+            ("한꺼번에 누르고 뗌, 바로 침", 0, true),
+            ("한꺼번에 누르고 뗌, 치지 않음", 0, false),
+            ("10ms 씩 띄워 누름, 바로 침", 1, true),
+            ("바뀔 때까지 누르고 있음, 바로 침", 2, true),
+            ("직접 고름, 바로 침", 3, true),
+        ] {
+            source::select("com.apple.keylayout.US");
+            settle();
+            clear();
+            let (mut back, mut never) = (Vec::new(), 0);
+            for _ in 0..80 {
+                let before = source::current();
+                let gap = || std::thread::sleep(Duration::from_millis(10));
+                match how {
+                    3 => {
+                        source::select(if before.as_deref() == Some(KOREAN) { "com.apple.keylayout.US" } else { KOREAN });
+                    }
+                    _ => {
+                        i.key(CTRL, true).map_err(text)?;
+                        if how == 1 {
+                            gap();
+                        }
+                        i.key(SPACE, true).map_err(text)?;
+                        match how {
+                            1 => gap(),
+                            2 => drop(changed(&before, 300)),
+                            _ => {}
+                        }
+                        i.key(SPACE, false).map_err(text)?;
+                        if how == 1 {
+                            gap();
+                        }
+                        i.key(CTRL, false).map_err(text)?;
+                    }
+                }
+                if !changed(&before, 600) {
+                    never += 1;
+                    continue;
+                }
+                let at = Instant::now();
+                if typed {
+                    letters(&mut i, "dk")?;
+                }
+                while at.elapsed() < Duration::from_millis(200) {
+                    if source::current() == before {
+                        back.push(at.elapsed().as_millis());
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            }
+            println!("  {name}: 80번 가운데 되돌아감 {} {back:?}, 바뀌지 않음 {never}", back.len());
+        }
+        source::select("com.apple.keylayout.US");
+        Ok(None)
     }
 
     /// 한/영을 바꾸자마자 치기를 되풀이한다. 두 번에 한 번은 한글 입력기를 끝내 새로 뜨는 동안에도 맞는지 본다
