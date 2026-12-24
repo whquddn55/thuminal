@@ -38,6 +38,11 @@ pub fn prepare_view() {
     app::own_permissions();
 }
 
+/// 보는 창이 시스템 단축키를 끌 수 있는지. `ask` 면 권한 창을 띄운다
+pub fn may_grab_keys(ask: bool) -> bool {
+    access::trusted() || (ask && access::ask_input())
+}
+
 /// 화면 기록을 허락받았으면 바로, 앱이 업데이트됐으면 보는 사람이 없을 때 다시 뜬다
 pub fn stale(watching: bool) -> bool {
     access::granted_since() || (!watching && app::replaced())

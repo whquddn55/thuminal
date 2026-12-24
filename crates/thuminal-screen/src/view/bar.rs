@@ -6,6 +6,7 @@ use thuminal_screen_core::wire::Can;
 use thuminal_tailnet::Path;
 
 use super::prefs::{Prefs, Quality};
+use crate::adapters;
 
 /// 창 모드에서 막대 높이 (논리 픽셀)
 pub const HEIGHT: f32 = 38.0;
@@ -38,6 +39,8 @@ pub enum Action {
     Fit(bool),
     SecureAttention,
     CopyDiagnostics,
+    /// 시스템 단축키를 잡을 권한을 달라고 한다 (macOS)
+    AskKeys,
     Prefs(Prefs),
     Retry,
     Quit,
@@ -292,9 +295,12 @@ fn settings(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
     }
     if grabs {
         let mac = cfg!(target_os = "macos");
-        let r = ui.checkbox(&mut prefs.system_keys, if mac { "⌘Tab 같은 단축키도 보내기" } else { "Alt+Tab 같은 단축키도 보내기" });
-        if mac {
-            r.on_hover_text("시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 thuminal 원격 제어를 켜야 해요");
+        ui.checkbox(&mut prefs.system_keys, if mac { "⌘Tab 같은 단축키도 보내기" } else { "Alt+Tab 같은 단축키도 보내기" });
+        if prefs.system_keys && !adapters::may_grab_keys(false) {
+            ui.label(RichText::new("이 맥의 손쉬운 사용 권한이 필요해요").color(DIM));
+            if ui.button("권한 켜기").on_hover_text("시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 thuminal 원격 제어를 켜 주세요").clicked() {
+                actions.push(Action::AskKeys);
+            }
         }
     }
     if s.mixed {

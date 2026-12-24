@@ -591,6 +591,9 @@ impl App {
                 self.panes[i].input.set_clipboard_text(text);
                 self.say("진단 정보를 복사했어요");
             }
+            Action::AskKeys => {
+                adapters::may_grab_keys(true);
+            }
             Action::Prefs(prefs) => {
                 if prefs.quality != self.prefs.quality
                     && let Some(v) = &self.viewer
