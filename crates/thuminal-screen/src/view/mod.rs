@@ -616,7 +616,9 @@ impl App {
         }
         for (i, m) in self.monitors.iter().enumerate() {
             let fitted = self.fitted.get(&m.id).map_or(String::new(), |(w, h)| format!(" · {w}×{h}에 맞춤"));
-            out.push(format!("모니터 {}: {}×{} {:.0}Hz 배율 {}{fitted}", i + 1, m.width, m.height, m.refresh, m.scale));
+            // 가상 화면은 주사율이 없다
+            let hz = if m.refresh > 0.0 { format!(" {:.0}Hz", m.refresh) } else { String::new() };
+            out.push(format!("모니터 {}: {}×{}{hz} 배율 {}{fitted}", i + 1, m.width, m.height, m.scale));
             for p in self.panes.iter().filter(|p| p.monitor == Some(m.id)) {
                 let late = p.latency.now().map_or(String::new(), |ms| format!(" · 지연 {ms}ms"));
                 out.push(format!("  받는 화면: {}{late}", p.stats()));
@@ -949,10 +951,15 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let over = self.panes[i].over_ui();
                 for a in self.draw(i) {
                     self.act(events, i, a);
                 }
                 if let Some(p) = self.panes.get(i) {
+                    // 메뉴가 닫혀 포인터 밑이 상대 화면이 됐다. 마우스를 움직이지 않아도 그 자리의 포인터 모양이 보이게 한다
+                    if let (true, Some(v), Some(m), Some((x, y))) = (over, &self.viewer, p.monitor, p.target()) {
+                        v.move_to(m, x, y);
+                    }
                     p.show_cursor(&self.pointer);
                 }
             }
