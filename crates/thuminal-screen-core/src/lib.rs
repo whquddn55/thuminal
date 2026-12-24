@@ -87,6 +87,10 @@ pub trait ScreenSource: Send + Sync {
     fn monitors(&self) -> Result<Vec<Monitor>>;
     /// 모니터 하나를 잡기 시작한다. 잡는 스레드에서 부른다
     fn open(&self, monitor: u32) -> Result<Box<dyn Capture>>;
+    /// 꺼진 화면을 켜고, 돌려준 것을 들고 있는 동안 화면이 꺼지거나 컴퓨터가 잠들지 않게 한다. 버리면 되돌린다
+    fn keep_awake(&self) -> Box<dyn Send> {
+        Box::new(())
+    }
 }
 
 /// 모니터 하나를 잡고 있는 것. 한 스레드에서만 쓴다

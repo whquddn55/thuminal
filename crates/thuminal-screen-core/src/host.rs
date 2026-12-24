@@ -158,6 +158,9 @@ impl Host {
 
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         info!(event = "screen_connected", id, from = %conn.remote_address(), viewer = %name, version);
+        // 꺼진 화면은 검게 잡힌다. 모니터를 읽기 전에 켜고, 이 상대가 나갈 때까지 붙든다
+        let screen = self.parts.screen.clone();
+        let _awake = tokio::task::spawn_blocking(move || screen.keep_awake()).await;
         let monitors = self.monitors().await;
         let notice = monitors.as_ref().err().cloned();
         let monitors = monitors.unwrap_or_default();

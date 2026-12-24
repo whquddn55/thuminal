@@ -16,6 +16,7 @@ use thuminal_screen_core::{Decoded, InputSink, MouseButton, ScreenSource, keys};
 use thuminal_screen_x11::{X11, X11Input};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
+use x11rb::protocol::screensaver::{ConnectionExt as _, State};
 use x11rb::protocol::xproto::{self, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Rectangle, WindowClass};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -249,4 +250,30 @@ fn finds_monitors_only_where_asked() {
     assert_eq!(m.len(), 2);
     assert!(m[0].name.contains(&format!(":{}", x.number)));
     assert!(X11::only(vec![64_999]).monitors().is_err());
+}
+
+#[test]
+fn wakes_the_screen_and_keeps_it_awake_while_held() {
+    let Some(x) = xvfb() else { return };
+    let desk = Desk::new(x.number);
+    let blank = || desk.conn.screensaver_query_info(desk.root).unwrap().reply().unwrap().state == u8::from(State::ON);
+    let blanks_within = |limit: Duration| {
+        let until = Instant::now() + limit;
+        while Instant::now() < until && !blank() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        blank()
+    };
+    // 1초 동안 입력이 없으면 화면을 끈다
+    desk.conn.set_screen_saver(1, 0, xproto::Blanking::PREFERRED, xproto::Exposures::ALLOWED).unwrap().check().unwrap();
+    assert!(blanks_within(Duration::from_secs(5)), "화면 보호기가 켜지지 않는다");
+
+    let awake = X11::only(vec![x.number]).keep_awake();
+    assert!(!blank(), "꺼진 화면을 켜지 못했다");
+    // 바탕 화면이 보는 "마지막 입력 때" 도 되돌아갔다
+    let idle = desk.conn.screensaver_query_info(desk.root).unwrap().reply().unwrap().ms_since_user_input;
+    assert!(idle < 900, "{idle}ms 전 입력으로 남아 있다");
+    assert!(!blanks_within(Duration::from_millis(2500)), "들고 있는데 꺼졌다");
+    drop(awake);
+    assert!(blanks_within(Duration::from_secs(5)), "놓은 뒤에도 타이머가 멈춰 있다");
 }

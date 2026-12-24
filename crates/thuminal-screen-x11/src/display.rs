@@ -154,6 +154,10 @@ impl ScreenSource for X11 {
         }
         Err(ScreenError::Unavailable("그 모니터를 찾지 못했어요".into()))
     }
+
+    fn keep_awake(&self) -> Box<dyn Send> {
+        Box::new(crate::awake::Awake::new(self.numbers()))
+    }
 }
 
 /// `:99.0` · `unix:0` 의 번호. 다른 컴퓨터의 X 서버(`host:0`)는 보지 않는다

@@ -10,7 +10,7 @@ rust-version.workspace = true
 libc.workspace = true
 thuminal-screen-core.workspace = true
 tracing.workspace = true
-x11rb = { version = "0.14", features = ["damage", "randr", "shm", "xfixes", "xtest"] }
+x11rb = { version = "0.14", features = ["damage", "dpms", "randr", "screensaver", "shm", "xfixes", "xtest"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 thuminal-codec-openh264.workspace = true
