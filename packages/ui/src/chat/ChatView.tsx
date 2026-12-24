@@ -29,7 +29,7 @@ import { toBase64 } from "../terminal-controller";
 import { type ChatDraft, chatFeed, type ChatFeed, chatViewStore, draftKey, useDraftSync, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
 import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, profileModelChoices, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashContext, tokenLabel, unknownCommand } from "./slash";
 import { applySessionPick } from "./model-picker";
-import { ansiPieces, parseTuiMenu, rewindKeys, type TuiMenu } from "./tui-menu";
+import { ansiPieces, isPermissionMenu, parseTuiMenu, permissionLabel, rewindKeys, sameAsBox, type TuiMenu } from "./tui-menu";
 import { type Answer, answerKeys, answersInput, buildTimeline, dropAbandoned, duration, permissionDetail, type Question, questionsOf, questionsOfInput, type Row, rowsTokens, type ToolCall, toolSummary, turnParts, tuiInputBox } from "./timeline";
 
 const Markdown = lazy(() => import("../markdown"));
@@ -115,6 +115,11 @@ function linkHit(x: number, y: number): { target: LinkTarget; range: Range } | n
     seen += len;
   }
   return { target: hit.target, range: out };
+}
+
+/** 누른 자리가 정말 그 글자 위인지 (글 옆 빈 곳을 눌러도 가장 가까운 글자가 잡힌다). 손끝 폭만큼 넉넉히 본다 */
+function onText(range: Range, x: number, y: number): boolean {
+  return [...range.getClientRects()].some((r) => x >= r.left - 8 && x <= r.right + 8 && y >= r.top - 8 && y <= r.bottom + 8);
 }
 
 type HighlightRegistry = { set: (name: string, h: unknown) => void; delete: (name: string) => void };
@@ -304,6 +309,9 @@ function normalizeMode(m?: string | null): ModeId | null {
   return MODES.find((x) => x.id === id)?.id ?? null;
 }
 
+/** 폰 화면이면서 손가락으로 쓰는지 (좁은 창의 마우스 · 키보드는 데스크톱과 같게 둔다) */
+const usesTouch = (compact?: boolean): boolean => !!compact && window.matchMedia("(pointer: coarse)").matches;
+
 const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 export function ChatView({
@@ -313,6 +321,7 @@ export function ChatView({
   onActivate,
   onTerminal,
   compact,
+  rewindRef,
 }: {
   ws: WorkspaceId;
   session: SessionId;
@@ -324,11 +333,14 @@ export function ChatView({
   onTerminal: () => void;
   /** 폰 화면: 글자와 누를 자리를 키운다 */
   compact?: boolean;
+  /** 되감기를 여는 함수를 넣어 준다 (Esc 키가 없는 폰 메뉴가 부른다) */
+  rewindRef?: React.RefObject<(() => void) | null>;
 }) {
   const model = useModel();
   const host = model.services.host;
   const feed = chatFeed(host, model.hostKey, session);
   const snap = useChat(feed);
+  const touch = usesTouch(compact);
   const sessionInfo = useApp((s) => s.sessions[session]);
   const agent = sessionInfo?.agent ?? null;
   /** claude 구조화 채팅 세션인지 (터미널 TUI 대신 stream-json 으로 돈다). claude 가 아닌 에이전트(agy)는 기존 대화 화면이다 */
@@ -363,7 +375,7 @@ export function ChatView({
 
   const actions = useMemo<ChatActions>(
     () => ({
-      openFile: (file, line) => model.openDoc(line ? { kind: "file", file, line: String(line) } : { kind: "file", file }),
+      openFile: (file, line) => model.openDoc(line ? { kind: "file", file, line: String(line) } : { kind: "file", file }, ws),
       openUrl: (url, inApp) => {
         if (inApp && host.browser) void model.newBrowserTab(ws, url).catch(model.fail);
         else if (host.openUrl) void host.openUrl(url).catch(model.fail);
@@ -492,6 +504,7 @@ export function ChatView({
       }
     })();
   };
+  if (rewindRef) rewindRef.current = agy ? null : startRewind;
   // 쓴 글 기록 (입력창 ↑ ↓). 기록의 사용자 글, 오래된 것부터
   const history = useMemo(() => {
     const out: string[] = [];
@@ -536,9 +549,12 @@ export function ChatView({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain thm-scroll"
         // 글 속 주소 · 경로는 터미널처럼 ⌘+클릭으로 thuminal 안에서 연다 (⌘⇧ 는 기본 앱). 마크다운 링크는 자기가 연다
         onClick={(e) => {
-          if (e.defaultPrevented || !primaryMod(e)) return;
+          // 손가락에는 ⌘ 이 없다. 글자를 고르는 중이 아니고 링크 글자 위를 눌렀으면 바로 연다
+          const tap = touch && !primaryMod(e);
+          if (e.defaultPrevented || (!tap && !primaryMod(e))) return;
+          if (tap && ((e.target as Element).closest("button, a, summary, input, textarea") || !window.getSelection()?.isCollapsed)) return;
           const hit = linkHit(e.clientX, e.clientY);
-          if (!hit) return;
+          if (!hit || (tap && !onText(hit.range, e.clientX, e.clientY))) return;
           e.preventDefault();
           showLinkHover(null);
           model.openTextLink(session, hit.target, e.shiftKey ? "system" : "app");
@@ -677,6 +693,7 @@ export function ChatView({
           ) : tuiMenu && !questions ? (
             <TuiMenuCard
               menu={tuiMenu}
+              tool={waiting ? timeline.open : null}
               plan={
                 waiting && timeline.open?.name === "ExitPlanMode" && str(timeline.open.input.plan) ? (
                   <Suspense fallback={<div className="whitespace-pre-wrap">{str(timeline.open.input.plan)}</div>}>
@@ -967,6 +984,7 @@ function ActivityBlock({
   const tools = rows.flatMap((r) => (r.kind === "tools" ? r.tools : []));
   const running = tools.find((t) => live && !t.result && t.id === openId) ?? null;
   const failed = tools.find((t) => t.result?.isError) ?? null;
+  const denied = tools.some((t) => t.denied);
   const parts = [thinking ? `생각 ${thinking}` : "", tools.length ? `도구 ${tools.length}개` : ""].filter(Boolean).join(" · ");
   return (
     <div className="flex min-w-0 flex-col">
@@ -981,12 +999,15 @@ function ActivityBlock({
             <span className="thm-spinner block size-2 rounded-full border-2 border-agent-working border-t-transparent" />
           ) : failed ? (
             <XIcon className="size-3 text-agent-failed" />
+          ) : denied ? (
+            <XIcon className="size-3 text-muted-foreground" />
           ) : (
             <CheckIcon className="size-3 text-muted-foreground/60" />
           )}
         </span>
         <span className="shrink-0">{parts}</span>
         {tools.length > 0 && <span className="min-w-0 max-w-64 flex-1 truncate font-mono text-[11px] text-muted-foreground/70">{toolNames(tools)}</span>}
+        {denied && <span className="shrink-0">거절함</span>}
         {running && <Elapsed since={running.at} />}
       </button>
       {!open && failed?.result && (
@@ -1088,6 +1109,7 @@ function ToolRow({
         <span className={cn("min-w-0 flex-1 truncate text-xs text-muted-foreground", !(tool.name === "Bash" && str(tool.input.description)) && "font-mono")} title={tool.name === "Bash" ? str(tool.input.command) : undefined}>
           {summary}
         </span>
+        {tool.denied && <span className="shrink-0 text-xs text-muted-foreground">거절함</span>}
         {running && <Elapsed since={tool.at} />}
         <CaretRightIcon className={cn("size-3 shrink-0 text-muted-foreground opacity-0 transition-transform group-hover:opacity-100", open && "rotate-90 opacity-100")} />
       </button>
@@ -1150,7 +1172,7 @@ function ToolDetail({ tool }: { tool: ToolCall }) {
   return (
     <div className="mt-1 mb-2 ml-6 flex flex-col gap-1.5">
       {input}
-      {tool.result && tool.result.text.trim() && !INTERNAL_RESULT.test(tool.result.text) && (
+      {tool.result && !tool.denied && tool.result.text.trim() && !INTERNAL_RESULT.test(tool.result.text) && (
         <pre className={cn(block, tool.result.isError && "border-agent-failed/40 text-agent-failed")}>
           {tool.result.text.includes("\x1b") ? <AnsiText text={tool.result.text} /> : tool.result.text}
           {tool.result.truncated && "\n… (뒤는 잘렸어요)"}
@@ -1758,6 +1780,7 @@ function Composer({
   onError: (e: unknown) => void;
 }) {
   // 다른 탭 · 워크트리에 다녀오면 이 입력창은 없어졌다 다시 생긴다. 쓰던 것은 밖(chat-state)에 두고 이어 쓴다
+  const touch = usesTouch(compact);
   const [text, setText] = useState(() => loadDraft(draft).text);
   const [images, setImages] = useState<Attached[]>(() => loadDraft(draft).images);
   // 입력창 썸네일을 눌러 크게 보는 그림
@@ -2094,7 +2117,7 @@ function Composer({
             className={cn("min-h-7 min-w-0 flex-1 resize-none overflow-x-hidden bg-transparent px-1 py-1 outline-none placeholder:text-muted-foreground/70 thm-scroll", compact && "min-h-10 py-2 text-[16px]", text.startsWith("!") && "font-mono")}
             placeholder="메시지 입력"
             value={text}
-            enterKeyHint="send"
+            enterKeyHint={touch ? "enter" : "send"}
             data-chat-composer
             onChange={(e) => {
               recall.current = null;
@@ -2153,6 +2176,8 @@ function Composer({
                 return;
               }
               if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+                // 화면 키보드에는 ⇧ Enter 가 없다. Enter 는 줄을 바꾸고, 보내기는 단추로 한다
+                if (touch && !e.metaKey && !e.ctrlKey) return;
                 e.preventDefault();
                 recall.current = null;
                 submit(e.metaKey || e.ctrlKey);
@@ -2458,28 +2483,63 @@ function useTuiMenu(host: HostApi, session: SessionId, active: boolean): TuiMenu
  * claude 화면에 뜬 고르기 창을 카드로 그린다. 번호 창(권한 묻기 · 계획 승인 · 되감기 확인)은 누르면 그 번호를,
  * 되감기 목록은 그 줄로 옮겨 Enter 를 넣는다. 항목 글은 claude 가 띄운 그대로다
  */
-function TuiMenuCard({ menu, plan, onPick, onCancel, onTerminal }: { menu: TuiMenu; plan: React.ReactNode; onPick: (i: number) => void; onCancel: () => void; onTerminal: () => void }) {
+function TuiMenuCard({
+  menu,
+  tool,
+  plan,
+  onPick,
+  onCancel,
+  onTerminal,
+}: {
+  menu: TuiMenu;
+  /** 기록에서 아직 결과가 없는 도구 호출 */
+  tool: ToolCall | null;
+  plan: React.ReactNode;
+  onPick: (i: number) => void;
+  onCancel: () => void;
+  onTerminal: () => void;
+}) {
+  const permission = isPermissionMenu(menu);
+  // 화면이 묻는 그 호출이면 기록의 것(줄이 접히지 않은 명령)을, 아니면 화면 상자의 글을 그대로 보인다
+  const asked = permission && tool && sameAsBox(permissionDetail(tool.input), menu.body) ? tool : null;
+  const title = menu.kind === "rewind" ? "되감기" : asked ? `claude가 ${asked.name} 실행을 허용할지 물어요` : permission ? "claude가 실행을 허용할지 물어요" : menu.title || "claude가 묻고 있어요";
+  // [거절] 이 있으면 같은 일을 하는 [취소] 는 두지 않는다
+  const canDeny = permission && menu.options.some((o) => permissionLabel(o.label) === "거절");
   return (
     <div className="mb-2 flex flex-col gap-2 rounded-lg border border-agent-attention/50 bg-card p-3">
       {plan && <div className="thm-chat-md thm-scroll max-h-72 overflow-y-auto rounded border bg-background/60 px-3 py-2">{plan}</div>}
-      <p className="font-medium">{menu.kind === "rewind" ? "되감기" : menu.title || "claude가 묻고 있어요"}</p>
+      <p className="font-medium">{title}</p>
+      {asked ? (
+        <PermissionDetail input={asked.input} />
+      ) : (
+        permission && menu.body && <pre className="thm-scroll max-h-48 overflow-auto rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs break-words whitespace-pre-wrap text-foreground select-text">{menu.body}</pre>
+      )}
       <div className="flex flex-col gap-1">
-        {menu.options.map((o, i) => (
-          <button
-            key={`${i}:${o.label}`}
-            className={cn("thm-chat-option flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left hover:bg-accent active:bg-accent/70", i === menu.cursor && "border-ring")}
-            onClick={() => onPick(i)}
-          >
-            {o.key && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{o.key}</span>}
-            <span className="min-w-0 flex-1 break-words">{o.label}</span>
-            {o.detail && <span className="shrink-0 text-xs text-muted-foreground">{o.detail}</span>}
-          </button>
-        ))}
+        {menu.options.map((o, i) => {
+          const name = permission ? permissionLabel(o.label) : null;
+          return (
+            <button
+              key={`${i}:${o.label}`}
+              className={cn("thm-chat-option flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left hover:bg-accent active:bg-accent/70", i === menu.cursor && "border-ring")}
+              onClick={() => onPick(i)}
+            >
+              {o.key && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{o.key}</span>}
+              <span className="min-w-0 flex-1 break-words">
+                {name ?? o.label}
+                {/* 어디까지 허용하는지는 claude 가 쓴 글에만 있다 */}
+                {name && !/^(yes|no)$/i.test(o.label) && <span className="block text-xs text-muted-foreground">{o.label.replace(/^yes, and /i, "")}</span>}
+              </span>
+              {o.detail && <span className="shrink-0 text-xs text-muted-foreground">{o.detail}</span>}
+            </button>
+          );
+        })}
       </div>
       <div className="thm-chat-actions flex items-center gap-2">
-        <Button size="xs" variant="outline" onClick={onCancel}>
-          취소
-        </Button>
+        {!canDeny && (
+          <Button size="xs" variant="outline" onClick={onCancel}>
+            취소
+          </Button>
+        )}
         <button className="ml-auto text-xs text-muted-foreground hover:text-foreground" onClick={onTerminal}>
           원본
         </button>

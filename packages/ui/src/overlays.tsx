@@ -101,6 +101,11 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+/** 단추 옆 키 안내. 손가락으로 쓰는 화면에는 보이지 않는다 */
+function EnterHint() {
+  return <span className="pointer-coarse:hidden"> (Enter)</span>;
+}
+
 function NewWorktreeDialog({
   initialRepo,
   parent,
@@ -276,7 +281,7 @@ function NewWorktreeDialog({
             취소
           </Button>
           <Button disabled={!ok} onClick={submit}>
-            만들기 (Enter)
+            만들기<EnterHint />
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -333,7 +338,8 @@ function WorktreeGroupDialog({ repo, group, add, onClose }: { repo: string; grou
             취소
           </Button>
           <Button disabled={!ok} onClick={submit}>
-            {group ? "저장" : "만들기"} (Enter)
+            {group ? "저장" : "만들기"}
+            <EnterHint />
           </Button>
         </DialogFooter>
       </DialogContent>

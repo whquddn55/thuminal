@@ -20,6 +20,8 @@ export interface TuiMenu {
   kind: "numbered" | "rewind";
   /** 창 질문 ("Do you want to proceed?"). 모르면 빈 글 */
   title: string;
+  /** 질문 위 상자의 글: 무엇을 하려는지 (명령, 바뀌는 글). 상자를 못 찾으면 빈 글 */
+  body: string;
   options: TuiOption[];
   /** 커서가 있는 줄 */
   cursor: number;
@@ -72,23 +74,64 @@ function numberedMenu(lines: string[]): TuiMenu | null {
     if (options.length < 2 || cursor < 0) return null;
     // 질문은 창 바로 위 몇 줄 안의 `?` 로 끝나는 줄
     let title = "";
+    let top = start;
     for (let i = start - 1; i >= Math.max(0, start - 6); i--) {
       const t = lines[i].trim();
       if (t.endsWith("?") || t.endsWith(":")) {
         title = t;
+        top = i;
         break;
       }
     }
-    return { kind: "numbered", title, options, cursor };
+    return { kind: "numbered", title, body: boxAbove(lines, top), options, cursor };
   }
   return null;
+}
+
+/** 창 머리의 가로줄부터 질문 앞까지. 점선(명령을 두른 줄)은 뺀다 */
+function boxAbove(lines: string[], end: number): string {
+  for (let i = end - 1; i >= 0; i--) {
+    if (!/^\s*─{10,}\s*$/.test(lines[i])) continue;
+    const box = lines.slice(i + 1, end).filter((l) => !/^\s*╌{5,}\s*$/.test(l));
+    const indent = Math.min(...box.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+    return box
+      .map((l) => l.slice(Number.isFinite(indent) ? indent : 0))
+      .join("\n")
+      .replace(/\n{2,}/g, "\n")
+      .trim();
+  }
+  return "";
+}
+
+/** 도구를 써도 되는지 묻는 창인지 (계획 승인 · 되감기 확인과 가른다) */
+export const isPermissionMenu = (m: TuiMenu): boolean => m.kind === "numbered" && /^Do you want to (proceed|make|create|overwrite|allow)\b/i.test(m.title);
+
+/** 권한 창 항목을 우리말로. 모르는 글이면 null 이다 (claude 가 쓴 그대로 보인다) */
+export function permissionLabel(label: string): string | null {
+  if (/^yes$/i.test(label)) return "허용";
+  if (/^no$/i.test(label)) return "거절";
+  if (/^yes, and switch to auto mode\b/i.test(label)) return "허용하고 auto 모드로 바꾸기";
+  if (/^yes, and switch to accept edits\b/i.test(label)) return "허용하고 이 세션의 파일 편집은 묻지 않기";
+  if (/^yes, and don['’]t ask again\b/i.test(label)) return "허용하고 다음부터 묻지 않기";
+  if (/^yes, and always allow access to\b/i.test(label)) return "허용하고 이 경로는 늘 허용";
+  return null;
+}
+
+/**
+ * 기록의 도구 호출이 지금 화면이 묻는 그것인지. 도구를 한꺼번에 여럿 부르면 기록의 마지막 것과 화면이 묻는 것이 다를 수 있다.
+ * 화면은 폭에 맞춰 줄을 접으므로 빈칸을 빼고 견준다
+ */
+export function sameAsBox(detail: string, body: string): boolean {
+  const flat = (s: string) => s.replace(/\s+/g, "");
+  return !!flat(detail) && flat(body).includes(flat(detail));
 }
 
 function rewindMenu(lines: string[]): TuiMenu | null {
   let head = -1;
   for (let i = lines.length - 1; i >= 0 && head < 0; i--) if (lines[i].trim() === "Rewind") head = i;
   if (head < 0) return null;
-  const end = lines.findIndex((l, i) => i > head && /^\s*Enter to continue/.test(l));
+  // 안내 줄은 버전마다 다르다: "Enter to continue · Esc to cancel", 2.1.357 은 "↑/↓ to navigate · enter to continue · esc to cancel"
+  const end = lines.findIndex((l, i) => i > head && /\benter to continue\b/i.test(l));
   if (end < 0) return null;
   // 머리 다음 설명 줄("Restore the code and/or conversation …")까지 건너뛴다
   const rest = lines.slice(head + 1, end).filter((l) => l.trim());
@@ -112,7 +155,7 @@ function rewindMenu(lines: string[]): TuiMenu | null {
     if (detail !== undefined) i++;
   }
   if (!options.length || cursor < 0) return null;
-  return { kind: "rewind", title: "", options, cursor };
+  return { kind: "rewind", title: "", body: "", options, cursor };
 }
 
 /** 되감기 목록에서 target 줄로 가서 고르는 키 (위 · 아래 화살표 후 Enter) */

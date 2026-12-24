@@ -20,6 +20,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import rehypeSlug from "rehype-slug";
 
 import { useFilesSupported } from "./file-features";
+import { findLinks } from "./links";
 import { anchorCandidates, resolveImage, resolveLink } from "./markdown-links";
 import { remarkPlugins } from "./markdown-options";
 import { primaryMod } from "./platform";
@@ -83,6 +84,12 @@ function MarkdownPreview({ host, worktree, file, text, scroller, openFile, openU
         </a>
       ),
       img: ({ src, alt, title }) => <MdImage host={host} worktree={worktree} docFile={file} root={wtRoot} src={typeof src === "string" ? src : undefined} alt={alt} title={title} />,
+      // 글 전체가 파일 경로인 코드 조각. 손가락으로 쓰는 화면은 눌러 여는 것임을 밑줄로 알린다 (여는 것은 대화 보기가 한다)
+      code: ({ node: _node, children, ...rest }) => (
+        <code {...rest} data-path={(typeof children === "string" && isPathOnly(children)) || undefined}>
+          {children}
+        </code>
+      ),
       pre: ({ node, children, ...rest }) => {
         const code = node?.children.find((c): c is Element => c.type === "element" && c.tagName === "code");
         const cls = code?.properties.className;
@@ -106,6 +113,11 @@ function MarkdownPreview({ host, worktree, file, text, scroller, openFile, openU
       </Markdown>
     </div>
   );
+}
+
+function isPathOnly(text: string): boolean {
+  const [hit] = findLinks(text);
+  return !!hit && hit.target.kind === "path" && hit.start === 0 && hit.end === text.length;
 }
 
 export default memo(MarkdownPreview);

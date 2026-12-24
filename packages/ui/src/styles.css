@@ -299,6 +299,19 @@
 [data-chat-compact] .thm-chat-option {
   min-height: 2.75rem;
 }
+/* 폰에서 보는 diff · 파일: 긴 줄은 옆으로 밀지 않고 접어 보인다 */
+[data-phone-doc] td.whitespace-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 눌러서 열 수 있는 파일 경로 */
+@media (pointer: coarse) {
+  [data-chat-compact] .markdown-preview code[data-path] {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
+    text-underline-offset: 3px;
+  }
+}
 /* 손가락으로 쓰는 화면의 메뉴 줄 */
 @media (pointer: coarse) {
   [data-slot="dropdown-menu-item"],

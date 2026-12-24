@@ -15,6 +15,22 @@ describe("허용할지 묻는 카드", () => {
   });
 });
 
+describe("거절한 도구", () => {
+  const result = (text: string) => {
+    const t = buildTimeline([
+      { type: "tool_use", id: "t1", at: 1, name: "Bash", input: { command: "ls" } },
+      { type: "tool_result", id: "t1", at: 2, text, is_error: true },
+    ]);
+    const row = t.rows[0];
+    return row.kind === "tools" ? { denied: row.tools[0].denied, isError: row.tools[0].result?.isError } : null;
+  };
+  it("사용자가 거절한 것은 실패로 보이지 않는다", () => {
+    expect(result("The user doesn't want to proceed with this tool use. The tool use was rejected")).toEqual({ denied: true, isError: false });
+    expect(result("사용자가 거절했어요")).toEqual({ denied: true, isError: false });
+    expect(result("Exit code 1\nThe user doesn't want to proceed with this")).toEqual({ denied: false, isError: true });
+  });
+});
+
 describe("대화 차례 토큰 합", () => {
   it("한 줄의 첫 조각에 붙은 output_tokens 를 차례마다 한 번 센다", () => {
     const t = buildTimeline([

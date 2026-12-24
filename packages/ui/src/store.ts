@@ -908,6 +908,7 @@ export class AppModel {
         });
         return;
       case "session_removed": {
+        this.removed.add(e.session);
         this.set((s) => {
           const sessions = { ...s.sessions };
           delete sessions[e.session];
@@ -980,6 +981,8 @@ export class AppModel {
     for (const c of this.controllers.values()) void c.dispose();
     this.controllers.clear();
     this.teamDoneAt.clear();
+    // 데몬이 다시 뜨면 세션 번호를 처음부터 다시 쓴다
+    this.removed.clear();
     this.set((s) => ({ generation: s.generation + 1, sessions: {} }));
     const first = !this.loaded;
     this.loading = true;
@@ -1080,10 +1083,17 @@ export class AppModel {
       };
       c.isAgent = () => !!this.get().sessions[id]?.agent;
       this.controllers.set(id, c);
-      c.open().catch((e) => this.fail(`세션 ${id}에 연결하지 못했어요: ${e}`));
+      c.open().catch((e) => {
+        // 막 닫은 세션을 화면이 한 번 더 그리며 부른 것이다. 알릴 일이 아니다
+        if (this.removed.has(id)) return void this.controllers.delete(id);
+        this.fail(`세션 ${id}에 연결하지 못했어요: ${e instanceof Error ? e.message : e}`);
+      });
     }
     return c;
   }
+
+  /** 이 연결 동안 없어진 세션 */
+  private removed = new Set<SessionId>();
 
   private engineColors: Parameters<TerminalController["setColors"]>[0] = null;
 
@@ -1128,7 +1138,7 @@ export class AppModel {
     const remote = !!host.isRemote;
     if (mode === "system" && host.openPath && !remote) return void host.openPath(link.path).catch(fail);
     // thuminal 안: 폴더는 Finder, HTML 은 브라우저 칸, 워크트리 안 파일은 파일 칸 (줄까지)
-    if (link.isDir) return remote ? this.notice("원격 컴퓨터 폴더는 아직 열 수 없어요") : void host.reveal(link.path).catch(fail);
+    if (link.isDir) return this.phone ? this.notice("폴더는 폰에서 열 수 없어요") : remote ? this.notice("원격 컴퓨터 폴더는 아직 열 수 없어요") : void host.reveal(link.path).catch(fail);
     if (/\.html?$/i.test(link.path) && host.browser && !remote) return void this.newBrowserTab(this.workspaceOf(id) ?? undefined, `file://${encodeURI(link.path)}`);
     const line: Record<string, string> = link.line ? { line: String(link.line) } : {};
     const wt = this.worktreeOf(link.path);
@@ -1137,7 +1147,7 @@ export class AppModel {
       const doc = { kind: "file", file: link.path, ...line };
       void host.daemon().then(
         (d) => {
-          if ((d.protocol?.[1] ?? 0) >= OUTSIDE_FILES_PROTOCOL_MINOR) return this.openDoc(doc);
+          if ((d.protocol?.[1] ?? 0) >= OUTSIDE_FILES_PROTOCOL_MINOR) return this.openDoc(doc, this.workspaceOf(id) ?? undefined);
           if (host.openPath && !remote) {
             this.notice("데몬이 이전 버전이라 워크트리 밖 파일은 기본 앱으로 열었어요");
             return void host.openPath(link.path).catch(fail);
@@ -1148,8 +1158,8 @@ export class AppModel {
       );
       return;
     }
-    if (this.get().active !== wt.path) this.select(wt.path);
-    this.openDoc({ kind: "file", file: link.path.slice(wt.path.length + 1), ...line });
+    if (!this.phone && this.get().active !== wt.path) this.select(wt.path);
+    this.openDoc({ kind: "file", file: link.path.slice(wt.path.length + 1), ...line }, wt.path);
   };
 
   /** 절대 경로가 든 워크트리 (가장 깊은 것). Windows 경로(`\\`)도 본다 */
@@ -1874,8 +1884,12 @@ export class AppModel {
     if (tab) this.selectTab(tab.id);
   };
 
-  /** 문서(diff, 파일)를 새 탭으로 연다. 이미 열려 있으면 그 칸으로 간다 */
-  openDoc = (doc: Record<string, string>) => {
+  /** 폰 화면이 넣는다. 폰에서 연 문서는 데스크톱에 칸을 만들지 않고 폰 화면으로 보이고, 만든 워크트리도 폰에서 바로 연다 */
+  phone: { openDoc: (ws: WorkspaceId, doc: Record<string, string>) => void; worktreeReady: (ws: WorkspaceId) => void } | null = null;
+
+  /** 문서(diff, 파일)를 새 탭으로 연다. 이미 열려 있으면 그 칸으로 간다. from: 누른 화면의 워크스페이스 (폰은 고른 워크트리가 없다) */
+  openDoc = (doc: Record<string, string>, from?: WorkspaceId) => {
+    if (this.phone) return this.phone.openDoc(from ?? this.get().active, doc);
     const ws = this.get().active;
     for (const tab of this.get().layouts[ws]?.tabs ?? [])
       for (const p of panesOf(tab.root))
@@ -2258,6 +2272,7 @@ export class AppModel {
       this.select(w.path);
       if (req.start === "shell") await this.newTab(w.path);
       else if (req.start === "claude") await this.newTab(w.path, "claude");
+      this.phone?.worktreeReady(w.path);
     } catch (e) {
       this.fail(`워크트리를 만들지 못했어요: ${e}`);
     } finally {

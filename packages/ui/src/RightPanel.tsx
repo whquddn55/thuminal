@@ -29,7 +29,7 @@ import { keyLabel, primaryMod } from "./platform";
 import { type Panel, useApp, useModel } from "./store";
 import { shortcutLabel } from "./shortcuts";
 
-const LETTER: Record<ChangeKind, string> = {
+export const LETTER: Record<ChangeKind, string> = {
   added: "A",
   modified: "M",
   deleted: "D",
@@ -41,7 +41,7 @@ const LETTER: Record<ChangeKind, string> = {
 };
 
 /** 바뀐 종류의 글자색 */
-const TONE: Record<ChangeKind, string> = {
+export const TONE: Record<ChangeKind, string> = {
   added: "text-emerald-500",
   untracked: "text-emerald-500",
   modified: "text-amber-500",
@@ -325,7 +325,7 @@ function ChangesPanel({ worktree, status }: { worktree: string; status: GitStatu
 }
 
 /** +3 −1 (바이너리면 비운다) */
-function LineCountBadge({ count }: { count: LineCount | undefined }) {
+export function LineCountBadge({ count }: { count: LineCount | undefined }) {
   if (!count || count.added === null) return null;
   return (
     <span className="shrink-0 font-mono text-[10px] tabular-nums group-hover:hidden">

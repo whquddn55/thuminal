@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ansiPieces, parseTuiMenu, rewindKeys } from "../src/chat/tui-menu";
+import { ansiPieces, isPermissionMenu, parseTuiMenu, permissionLabel, rewindKeys, sameAsBox } from "../src/chat/tui-menu";
 
 // claude 2.1.332 터미널 화면에서 찍은 글 그대로다
 const PERMISSION = `  ⎿  $ touch b2.txt
@@ -71,6 +71,43 @@ describe("claude 고르기 창 읽기", () => {
     expect(m.options.map((o) => o.key)).toEqual(["1", "2", "3", "4"]);
     expect(m.options[1].label).toBe("Yes, and always allow access to /tmp/work from this project");
     expect(m.cursor).toBe(0);
+  });
+
+  it("권한 묻기 창: 무엇을 허용하는지 상자에서 읽는다", () => {
+    const m = parseTuiMenu(PERMISSION)!;
+    expect(isPermissionMenu(m)).toBe(true);
+    expect(m.body).toBe("Bash command\nCreate empty file b2.txt with touch\ntouch b2.txt");
+    expect(sameAsBox("touch b2.txt", m.body)).toBe(true);
+    // 한꺼번에 부른 다른 명령을 이 창의 것으로 보이면 엉뚱한 것을 허용하게 된다
+    expect(sameAsBox("rm -rf build", m.body)).toBe(false);
+    expect(sameAsBox("", m.body)).toBe(false);
+  });
+
+  it("좁은 화면에서 접힌 긴 명령도 같은 것으로 본다", () => {
+    const m = parseTuiMenu(`────────────────────\n Bash command\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n rm -rf dist && npm\n run build\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No`)!;
+    expect(m.body).toBe("Bash command\nrm -rf dist && npm\nrun build");
+    expect(sameAsBox("rm -rf dist && npm run build", m.body)).toBe(true);
+  });
+
+  it("되감기 목록: 안내 줄이 바뀐 새 버전도 읽는다", () => {
+    const m = parseTuiMenu(`▔▔▔▔▔▔▔▔▔▔
+  Rewind
+  Restore the code and/or conversation to the point before…
+    이 명령 허락 받고 돌려 줘…
+    No code changes
+  ❯ (current)
+  ↑/↓ to navigate · enter to continue · esc to cancel`)!;
+    expect(m.kind).toBe("rewind");
+    expect(m.options).toEqual([{ label: "이 명령 허락 받고 돌려 줘…", detail: "No code changes" }, { label: "(지금)" }]);
+    expect(m.cursor).toBe(1);
+  });
+
+  it("권한 항목은 우리말로, 모르는 항목은 그대로", () => {
+    expect(parseTuiMenu(PERMISSION)!.options.map((o) => permissionLabel(o.label))).toEqual(["허용", "허용하고 이 경로는 늘 허용", "허용하고 auto 모드로 바꾸기", "거절"]);
+    expect(permissionLabel("Yes, and don't ask again for npm run * commands in /tmp/work")).toBe("허용하고 다음부터 묻지 않기");
+    expect(permissionLabel("Yes, and do something new")).toBeNull();
+    expect(isPermissionMenu(parseTuiMenu(PLAN)!)).toBe(false);
+    expect(isPermissionMenu(parseTuiMenu(REWIND_CONFIRM)!)).toBe(false);
   });
 
   it("이어지는 줄은 앞 항목에 붙이고, 키 안내 줄은 뺀다", () => {

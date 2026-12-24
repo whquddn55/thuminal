@@ -6,6 +6,9 @@
 
 import type { ChatItem } from "@thuminal/term-core";
 
+/** 사용자가 허락하지 않은 도구 호출의 결과 글: claude 터미널이 쓰는 것과 구조화 세션 카드가 보낸 것 */
+const DENIED = /^\s*(The user doesn['’]t want to (proceed with|take) this|사용자가 (거절|취소)했어요)/;
+
 export interface ToolCall {
   id: string;
   at: number;
@@ -15,6 +18,8 @@ export interface ToolCall {
   tokens?: number;
   /** 결과가 아직 없으면 null (도는 중이거나 사용자 답을 기다린다) */
   result: { text: string; isError: boolean; truncated: boolean; images: string[] } | null;
+  /** 사용자가 거절 · 취소해 돌지 않았다 (실패가 아니다. result.isError 도 false 다) */
+  denied?: boolean;
 }
 
 export type Row =
@@ -79,7 +84,10 @@ export function buildTimeline(all: ChatItem[]): Timeline {
       }
       case "tool_result": {
         const call = calls.get(it.id);
-        if (call) call.result = { text: it.text, isError: !!it.is_error, truncated: !!it.truncated, images: it.images ?? [] };
+        if (call) {
+          call.denied = !!it.is_error && DENIED.test(it.text);
+          call.result = { text: it.text, isError: !!it.is_error && !call.denied, truncated: !!it.truncated, images: it.images ?? [] };
+        }
         break;
       }
       case "notice": {

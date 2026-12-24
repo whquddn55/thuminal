@@ -1,9 +1,11 @@
 // 폰 화면: 원격 접속(웹·안드로이드 앱)에서 화면이 좁을 때 띄운다.
 //
-// 데스크톱 화면과 같은 AppModel 을 쓰고 그리기만 폰에 맞춘다. 세 화면을 오간다 (뒤로 가기는 브라우저 기록과 같이 간다):
-// - 처음: 일하는 에이전트 목록 + 프로젝트별 워크트리
-// - 워크트리: 그 워크트리의 터미널 목록, 새 터미널·에이전트 띄우기
-// - 터미널: 터미널 하나 + 키 줄(Esc, Tab, Ctrl, 방향키 …) + 입력 줄(한 줄을 다 쓰고 보낸다. 한글·자동 완성이 편하다)
+// 데스크톱 화면과 같은 AppModel 을 쓰고 그리기만 폰에 맞춘다. 이 화면들을 오간다 (뒤로 가기는 브라우저 기록과 같이 간다):
+// - 처음: 에이전트를 봐야 할 차례(응답 대기 · 작업 중 · 끝남)로 묶은 목록 + 프로젝트별 워크트리. 새 작업(워크트리) 만들기
+// - 워크트리: 그 워크트리의 변경과 터미널 목록, 새 터미널·에이전트 띄우기
+// - 터미널: 대화 보기, 또는 터미널 하나 + 키 줄(Esc, Tab, Ctrl, 방향키 …) + 입력 줄(한 줄을 다 쓰고 보낸다. 한글·자동 완성이 편하다)
+//   제목을 누르면 다른 에이전트로 바로 옮기고, 다른 에이전트가 응답을 기다리면 머리 밑 띠로 알린다
+// - 변경 · 문서: 바뀐 파일 목록, diff · 파일 하나. 대화에서 누른 파일도 데스크톱에 칸을 만들지 않고 여기서 본다
 // 터미널을 누르면 폰 키보드로 바로 친다. 세션 크기는 마지막으로 입력한 화면을 따른다 (폰에서 치면 폰 크기, 데스크톱에서 치면 데스크톱 크기).
 
 import {
@@ -16,6 +18,7 @@ import {
   ChatTextIcon,
   ClipboardTextIcon,
   DotsThreeVerticalIcon,
+  GitDiffIcon,
   GitForkIcon,
   GlobeIcon,
   KeyboardIcon,
@@ -25,14 +28,14 @@ import {
   UsersThreeIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
-import { baseName, type Renderer, type SessionId, type SessionInfo, type WorkspaceId, type WorktreeInfo } from "@thuminal/term-core";
+import { baseName, type FileChange, isWorktreeWorkspace, type LineCount, type Renderer, type SessionId, type SessionInfo, type WorkspaceId, type WorktreeInfo } from "@thuminal/term-core";
 
 import { AgentIcon } from "./agent-icons";
 import { appBridge } from "./app-bridge";
-import { agentLabel, insideWorktree, plainLine, sameName } from "./agent-title";
+import { insideWorktree, plainLine, sameName } from "./agent-title";
 import { FramePane } from "./BrowserPane";
 import { AGENTS } from "./agents";
 import { setAgentView, useAgentView } from "./chat/chat-state";
@@ -51,6 +54,9 @@ import { agentStatus, type Status, StatusIndicator, statusOf } from "./Sidebar";
 import { AppModel, type AppState, FLOATING_WORKSPACE, ModelContext, OTHER_WORKSPACE, TEAM_LEADER_LABEL, TEAM_NAME_LABEL, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { SizeTakenOverlay, useSizeTaken } from "./size-overlay";
 import { createRenderer, NoRenderer } from "./Workspace";
+import { AGENT_GROUPS, agentGroup, agentNote, agentTask, agoText } from "./phone-list";
+import { LETTER, LineCountBadge, TONE } from "./RightPanel";
+import { type DocActions, type DocSpec, DocView } from "./viewers";
 import { Header } from "./mobile-parts";
 import { FONT_KEY, MOBILE_FONT_SIZE, SettingsScreen, type SettingsPage } from "./MobileSettings";
 import "./styles.css";
@@ -108,6 +114,8 @@ type Screen =
   | { kind: "ws"; ws: WorkspaceId }
   | { kind: "term"; ws: WorkspaceId; session: SessionId }
   | { kind: "web"; ws: WorkspaceId; pane: number }
+  | { kind: "changes"; ws: WorkspaceId }
+  | { kind: "doc"; ws: WorkspaceId; doc: DocSpec }
   | { kind: "settings"; page?: SettingsPage };
 
 /** 에이전트 줄 차례: 응답을 기다리는 것부터, 같은 상태면 최근에 바뀐 것부터 */
@@ -140,7 +148,7 @@ export function MobileApp({
 }
 
 /** 화면 이동. 브라우저 기록에 같이 쌓아 안드로이드 뒤로 가기가 앞 화면으로 간다 */
-function useNav(): [Screen, (s: Screen) => void, () => void] {
+function useNav(): [Screen, (s: Screen) => void, () => void, (s: Screen) => void] {
   const [screen, setScreen] = useState<Screen>(() => (history.state?.thm as Screen | undefined) ?? { kind: "home" });
   useEffect(() => {
     if (!history.state?.thm) history.replaceState({ thm: { kind: "home" } }, "");
@@ -153,7 +161,12 @@ function useNav(): [Screen, (s: Screen) => void, () => void] {
     setScreen(s);
   };
   const back = () => history.back();
-  return [screen, go, back];
+  /** 지금 화면 자리에서 바꾼다. 에이전트끼리 옮겨 다녀도 뒤로 가기 한 번이면 목록이다 */
+  const swap = (s: Screen) => {
+    history.replaceState({ thm: s }, "");
+    setScreen(s);
+  };
+  return [screen, go, back, swap];
 }
 
 /** 폰 화면 공통 메뉴. 터미널 메뉴는 앞에 자기 항목(before)을 둔다 */
@@ -202,7 +215,7 @@ function AppMenu({
 }
 
 function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForget: () => void; openSession?: SessionId }) {
-  const [screen, go, back] = useNav();
+  const [screen, go, back, swap] = useNav();
   useShareTheme();
   // 안드로이드 앱이 고른 세션: 시작할 때 주소로 받거나, 이미 열려 있으면 window.thuminalOpen 으로 받는다. 배치를 읽으면 그 터미널로 간다
   const [want, setWant] = useState<SessionId | null>(openSession ?? null);
@@ -217,10 +230,36 @@ function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForg
     if (screen.kind !== "term" || screen.session !== want) go({ kind: "term", ws: wantWs, session: want });
     setWant(null);
   }, [want, wantWs]); // eslint-disable-line react-hooks/exhaustive-deps
-  const error = useApp((s) => s.toasts.filter((t) => t.kind === "error").at(-1)?.text ?? null);
+  const toast = useApp((s) => s.toasts.filter((t) => t.kind === "error").at(-1) ?? s.toasts.at(-1) ?? null);
   const model = useModel();
-  // 지금 화면의 터미널이 사라지면 처음 화면으로
-  const gone = useApp((s) => screen.kind === "term" && !s.sessions[screen.session] && Object.keys(s.sessions).length > 0);
+  // 문서와 새 워크트리는 폰 화면으로 연다 (늘 지금 화면을 본다)
+  const latest = useRef({ screen, go });
+  latest.current = { screen, go };
+  useEffect(() => {
+    model.phone = {
+      openDoc: (ws, doc) => latest.current.go({ kind: "doc", ws, doc: doc as unknown as DocSpec }),
+      worktreeReady: (ws) => {
+        // 만드는 사이 다른 대화를 열었으면 끌고 가지 않는다
+        const session = terminalsOf(model.get().layouts[ws])[0];
+        const { screen, go } = latest.current;
+        if (screen.kind === "home" || screen.kind === "ws") go(session === undefined ? { kind: "ws", ws } : { kind: "term", ws, session });
+        else model.notice(`워크트리를 만들었어요: ${wsTitle(ws, model.get().worktrees)}`);
+      },
+    };
+    return () => void (model.phone = null);
+  }, [model]);
+  useEffect(() => {
+    if (toast?.kind !== "notice") return;
+    const t = window.setTimeout(() => model.dismissToast(toast.id), 5000);
+    return () => window.clearTimeout(t);
+  }, [model, toast]);
+  // 지금 화면의 터미널이 사라지면 앞 화면으로. 다시 연결하는 동안은 세션만 비고 배치에는 남아 있다
+  const gone = useApp(
+    (s) =>
+      screen.kind === "term" &&
+      !s.sessions[screen.session] &&
+      (Object.keys(s.sessions).length > 0 || (Object.keys(s.layouts).length > 0 && !paneOfSession(Object.values(s.layouts), screen.session))),
+  );
   useEffect(() => {
     if (gone) back();
   }, [gone]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -241,16 +280,22 @@ function Phone({ conn, onForget, openSession }: { conn: RemoteConnection; onForg
       }}
     >
       <ConnectionBand conn={conn} />
-      {error && (
-        <button className="flex min-h-10 shrink-0 items-center gap-2 bg-destructive/15 px-3 py-1.5 text-left text-[12px]" onClick={() => model.clearError()}>
-          <span className="min-w-0 flex-1">{error}</span>
+      {toast && (
+        <button
+          role={toast.kind === "error" ? "alert" : "status"}
+          className={cn("flex min-h-10 shrink-0 items-center gap-2 px-3 py-1.5 text-left text-[12px]", toast.kind === "error" ? "bg-destructive/15" : "bg-muted")}
+          onClick={() => model.clearError()}
+        >
+          <span className="min-w-0 flex-1">{toast.text}</span>
           <XIcon className="size-4 shrink-0" aria-label="닫기" />
         </button>
       )}
       {screen.kind === "home" && <Home go={go} menu={menu} />}
       {screen.kind === "ws" && <WorkspaceScreen ws={screen.ws} go={go} back={back} menu={menu} />}
-      {screen.kind === "term" && <TerminalScreen key={screen.session} ws={screen.ws} session={screen.session} go={go} back={back} onForget={onForget} />}
+      {screen.kind === "term" && <TerminalScreen key={screen.session} ws={screen.ws} session={screen.session} go={go} swap={swap} back={back} onForget={onForget} />}
       {screen.kind === "web" && <WebScreen key={screen.pane} ws={screen.ws} pane={screen.pane} back={back} menu={menu} />}
+      {screen.kind === "changes" && <ChangesScreen ws={screen.ws} go={go} back={back} menu={menu} />}
+      {screen.kind === "doc" && <DocScreen key={`${screen.ws}:${screen.doc.kind}:${screen.doc.file}`} ws={screen.ws} doc={screen.doc} go={go} swap={swap} back={back} menu={menu} />}
       {screen.kind === "settings" && <SettingsScreen page={screen.page} go={(page) => go({ kind: "settings", page })} back={back} />}
     </div>
   );
@@ -303,9 +348,94 @@ function placeBadges(ws: WorkspaceId, worktrees: WorktreeInfo[], repos: { id: st
   };
 }
 
-const BADGE = "inline-flex h-[18px] max-w-full min-w-0 items-center rounded px-1.5 text-[10px] leading-none";
-// 줄 높이를 이름표 높이에 맞춘다 (글자 높이로 두면 truncate 가 g · p · y 아래를 자른다)
-const BADGE_TEXT = "min-w-0 truncate leading-[18px]";
+/** 세션이 든 곳 한 줄 (`shop-api · main`) */
+function placeText(ws: WorkspaceId, worktrees: WorktreeInfo[], repos: { id: string; name: string }[]): string {
+  const p = placeBadges(ws, worktrees, repos);
+  return p.project ? `${p.project} · ${p.worktree}` : p.worktree;
+}
+
+interface AgentEntry {
+  s: SessionInfo;
+  mates: SessionInfo[];
+  status: Status;
+  ws: WorkspaceId;
+}
+
+/** 에이전트가 든 터미널: 급한 것부터, 같은 상태면 최근에 바뀐 것부터 (팀원은 리더 줄에 모은다) */
+function useAgents(): AgentEntry[] {
+  const model = useModel();
+  const sessions = useApp((s) => s.sessions);
+  const layouts = useApp((s) => s.layouts);
+  return useMemo(
+    () =>
+      Object.values(sessions)
+        .filter((s) => s.agent && !s.labels[TEAM_LEADER_LABEL])
+        .flatMap((s) => {
+          const mates = teammatesOf(sessions, s.id);
+          const ws = model.workspaceOf(s.id);
+          return ws === null ? [] : [{ s, mates, status: mates.length ? statusOf([s, ...mates]) : agentStatus(s.agent!), ws }];
+        })
+        .sort((a, b) => RANK.indexOf(a.status) - RANK.indexOf(b.status) || (b.s.agent?.updated_at ?? 0) - (a.s.agent?.updated_at ?? 0)),
+    [model, sessions, layouts],
+  );
+}
+
+/** 지난 때 글("3분 전")을 30초마다 새로 그린다 */
+function useNow(): number {
+  const [now, tick] = useReducer(() => Date.now(), 0, () => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+  return now;
+}
+
+/** 에이전트 한 줄: 하던 일, 있는 곳, 기다리는 것이나 마지막 답 */
+function AgentRow({ entry, now, onClick }: { entry: AgentEntry; now: number; onClick: () => void }) {
+  const { s, mates, status, ws } = entry;
+  const place = useApp((st) => placeText(ws, st.worktrees, st.repos));
+  const busy = mates.find((m) => m.agent && (m.agent.state === "working" || m.agent.state === "needs_attention"));
+  const task = agentTask(s);
+  const note = busy && status !== "attention" ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중` : agentNote(s, status);
+  return (
+    <Row className="items-start" onClick={onClick}>
+      <StatusIndicator status={status} className="mt-1" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <span className="min-w-0 flex-1 truncate text-[15px] font-medium">{task || place}</span>
+          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{agoText(s.agent?.updated_at, now)}</span>
+        </div>
+        <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+          {s.agent && s.agent.kind !== "claude" && <AgentIcon kind={s.agent.kind} className="size-3.5" />}
+          <span className="truncate">{task ? place : "아직 시킨 일이 없어요"}</span>
+        </div>
+        {note && (
+          <div
+            className={cn(
+              "mt-0.5 line-clamp-2 text-[13px] break-words",
+              status === "attention" ? "font-medium text-agent-attention" : status === "error" ? "text-agent-failed" : "text-foreground/75",
+            )}
+          >
+            {note}
+          </div>
+        )}
+      </div>
+    </Row>
+  );
+}
+
+/** 첫 화면으로 돌아왔을 때 보던 자리와 펼친 묶음 */
+const homeMemory = { top: 0, open: new Set<string>() };
+
+/** 접힌 것을 펼치는 줄 */
+function MoreRow({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
+  return (
+    <button className="mx-2 flex min-h-11 w-[calc(100%-1rem)] items-center gap-1.5 rounded-lg px-3 text-left text-[13px] text-muted-foreground active:bg-accent" onClick={onClick}>
+      <CaretDownIcon className="size-3.5" />
+      {children}
+    </button>
+  );
+}
 
 function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) {
   const repos = useApp((s) => s.repos);
@@ -314,69 +444,79 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
   const groups = useMemo(() => normalizeGroups(savedGroups, repos), [savedGroups, repos]);
   const worktrees = useApp((s) => s.worktrees);
   const layouts = useApp((s) => s.layouts);
-  const sessions = useApp((s) => s.sessions);
   const model = useModel();
   // 접은 하위 워크트리 (데스크톱 사이드바와 같은 모음에 남는다)
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   const toggle = (key: string) => setCollapsed(toggleCollapsed(collapsed, key));
 
-  // 에이전트가 든 터미널: 급한 것부터
-  const agents = Object.values(sessions)
-    .filter((s) => s.agent && !s.labels[TEAM_LEADER_LABEL])
-    .map((s) => {
-      const mates = teammatesOf(sessions, s.id);
-      return { s, mates, status: mates.length ? statusOf([s, ...mates]) : agentStatus(s.agent!), ws: model.workspaceOf(s.id) };
-    })
-    .filter((x) => x.ws !== null)
-    .sort((a, b) => RANK.indexOf(a.status) - RANK.indexOf(b.status) || (b.s.agent?.updated_at ?? 0) - (a.s.agent?.updated_at ?? 0));
+  const agents = useAgents();
+  const now = useNow();
+  const [opened, setOpened] = useState(homeMemory.open);
+  const openMore = (key: string) => setOpened((homeMemory.open = new Set([...opened, key])));
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = homeMemory.top;
+  }, []);
+  const creating = useApp((s) => s.creating);
+  // 새 작업은 가장 최근에 일한 프로젝트를 먼저 고른다
+  const newWork = () => {
+    const recent = [...agents].sort((a, b) => (b.s.agent?.updated_at ?? 0) - (a.s.agent?.updated_at ?? 0)).flatMap((x) => worktrees.find((w) => w.path === x.ws)?.repo ?? [])[0];
+    const repo = recent ?? repos[0]?.id;
+    if (repo) model.setDialog({ kind: "new-worktree", repo });
+  };
 
   // 플로팅 · 워크트리 밖: 탭이 하나라도 있으면 보인다 (브라우저 탭만 있어도)
   const extra = [FLOATING_WORKSPACE, OTHER_WORKSPACE].filter((ws) => (layouts[ws]?.tabs.length ?? 0) > 0);
 
   return (
     <>
-      <Header title="thuminal" right={menu} />
-      <div className="min-h-0 flex-1 overflow-y-auto pb-[var(--thm-safe-bottom)]">
-        {agents.length > 0 && (
-          <Section title="에이전트">
-            <p className="px-4 pb-0.5 text-[11px] text-muted-foreground">응답이 필요한 것부터, 같은 상태면 최근에 바뀐 순서로 보여 드려요.</p>
-            {agents.map(({ s, mates, status, ws }) => {
-              const place = placeBadges(ws!, worktrees, repos);
-              const busy = mates.find((m) => m.agent && (m.agent.state === "working" || m.agent.state === "needs_attention"));
-              return (
-                <Row key={s.id} onClick={() => go({ kind: "term", ws: ws!, session: s.id })}>
-                  <StatusIndicator status={status} />
-                  <AgentIcon kind={s.agent?.kind} className="size-4" />
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <div className="truncate text-[14px]">{agentLabel(s) || sessionLabel(s)}</div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-1">
-                      {place.project && (
-                        <span className={cn(BADGE, "bg-foreground/10 font-medium text-foreground")}>
-                          <span className={BADGE_TEXT}>{place.project}</span>
-                        </span>
-                      )}
-                      <span className={cn(BADGE, "bg-muted text-muted-foreground")}>
-                        <span className={BADGE_TEXT}>{place.worktree}</span>
-                      </span>
-                    </div>
-                    <div className="truncate text-[11px] text-muted-foreground">
-                      {status === "background"
-                        ? `백그라운드 작업 ${s.agent?.background_tasks}개`
-                        : busy
-                          ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중`
-                          : plainLine(s.agent?.last_assistant_message || s.agent?.prompt || "")}
-                    </div>
-                  </div>
-                </Row>
-              );
-            })}
-          </Section>
-        )}
+      <Header
+        title="thuminal"
+        right={
+          <>
+            {repos.length > 0 && (
+              <button className="flex h-9 shrink-0 items-center gap-1 rounded-md px-2.5 text-[13px] font-medium active:bg-accent" onClick={newWork}>
+                <PlusIcon className="size-4" /> 새 작업
+              </button>
+            )}
+            {menu}
+          </>
+        }
+      />
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto pb-[var(--thm-safe-bottom)]" onScroll={(e) => (homeMemory.top = e.currentTarget.scrollTop)}>
+        {creating.map((c) => (
+          <div key={`${c.repo}:${c.branch}`} role="status" className="mx-5 mt-3 flex items-center gap-2.5 text-[13px] text-muted-foreground">
+            <StatusIndicator status="working" />
+            <span className="min-w-0 truncate">{c.branch} 만드는 중</span>
+          </div>
+        ))}
+        {AGENT_GROUPS.map(({ key, title, limit }) => {
+          const list = agents.filter((x) => agentGroup(x.status) === key);
+          if (!list.length) return null;
+          // 한 줄만 남기고 접지는 않는다
+          const shown = opened.has(key) || list.length <= limit + 1 ? list : list.slice(0, limit);
+          return (
+            <Section key={key} title={title} count={list.length}>
+              {shown.map((x) => (
+                <AgentRow key={x.s.id} entry={x} now={now} onClick={() => go({ kind: "term", ws: x.ws, session: x.s.id })} />
+              ))}
+              {shown.length < list.length && <MoreRow onClick={() => openMore(key)}>{list.length - shown.length}개 더 보기</MoreRow>}
+            </Section>
+          );
+        })}
         {groups.map((g) => {
-          const projects = g.repos.flatMap((id) => {
+          // 열린 탭이 없는 프로젝트는 접어 둔다 (프로젝트가 많으면 쓰는 것을 찾으려고 한참 내려야 한다)
+          const has = (id: string) => worktrees.some((w) => w.repo === id && (layouts[w.path]?.tabs.length ?? 0) > 0);
+          const known = g.repos.filter((id) => repos.some((r) => r.id === id) && worktrees.some((w) => w.repo === id));
+          const busy = known.filter(has);
+          const quietKey = `quiet:${g.id}`;
+          const folded = busy.length > 0 && known.length - busy.length > 1 && !opened.has(quietKey);
+          const projects = (folded ? busy : known).flatMap((id) => {
             const r = repos.find((x) => x.id === id);
             const list = worktrees.filter((w) => w.repo === id);
             if (!r || !list.length) return [];
+            // 워크트리가 하나뿐이면 프로젝트 이름과 한 줄로 합친다
+            if (list.length === 1) return [<SoloProject key={r.id} w={list[0]} name={r.name} go={go} />];
             // 워크트리 그룹: main → 그룹들 → 그룹 밖 차례로, 그룹 앞에 이름표를 붙여 늘어놓는다
             const arranged = arrangeWorktrees([...list].sort((a, b) => Number(b.is_main) - Number(a.is_main)), list, r.groups ?? []);
             const tree = (l: WorktreeInfo[]) => {
@@ -415,6 +555,7 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
                 <span className="text-[11px] tabular-nums text-muted-foreground">{g.repos.length}</span>
               </button>
               {open && (projects.length ? projects : <p className="px-5 pt-2 pb-1 text-[12px] text-muted-foreground">워크트리가 있는 프로젝트가 없어요</p>)}
+              {open && folded && <MoreRow onClick={() => openMore(quietKey)}>터미널이 없는 프로젝트 {known.length - busy.length}개</MoreRow>}
             </div>
           );
         })}
@@ -434,6 +575,24 @@ function Home({ go, menu }: { go: (s: Screen) => void; menu: React.ReactNode }) 
         {!repos.length && !extra.length && <p className="p-6 text-center text-[13px] text-muted-foreground">데스크톱에 등록한 프로젝트가 없어요</p>}
       </div>
     </>
+  );
+}
+
+/** 워크트리가 하나뿐인 프로젝트 한 줄 */
+function SoloProject({ w, name, go }: { w: WorktreeInfo; name: string; go: (s: Screen) => void }) {
+  const { status, terminals } = useWorktreeStatus(w.path);
+  return (
+    <Row onClick={() => go({ kind: "ws", ws: w.path })}>
+      {/* 아이콘을 다른 프로젝트 머리와 같은 줄에 세운다 (상태 점을 앞에 두면 위 프로젝트의 워크트리처럼 보인다) */}
+      <RepoMark repo={w.repo} name={name} className="-ml-1 size-4" />
+      <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+        <span className="min-w-0 truncate text-[14px] font-semibold">{name}</span>
+        <span className="min-w-0 truncate text-[12px] text-muted-foreground">{worktreeTitle(w)}</span>
+      </div>
+      {terminals > 0 && <StatusIndicator status={status} />}
+      {terminals > 0 && <span className="text-[11px] text-muted-foreground">{terminals}</span>}
+      <CaretRightIcon className="size-4 text-muted-foreground" />
+    </Row>
   );
 }
 
@@ -531,12 +690,13 @@ function LineageToggle({ paths, count, open, onToggle, nested }: { paths: string
   );
 }
 
-function Section({ title, icon, children }: { title: string; icon?: React.ReactNode; children: React.ReactNode }) {
+function Section({ title, icon, count, children }: { title: string; icon?: React.ReactNode; count?: number; children: React.ReactNode }) {
   return (
     <section className="pt-3">
       <h2 className="flex items-center gap-2 px-4 pb-1 text-[14px] font-semibold text-foreground">
         {icon}
         {title}
+        {count !== undefined && <span className="text-[12px] font-normal tabular-nums text-muted-foreground">{count}</span>}
       </h2>
       <div className="flex flex-col">{children}</div>
     </section>
@@ -584,6 +744,7 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
     <>
       <Header title={wsTitle(ws, worktrees)} sub={sub} back={back} right={menu} />
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {w && <ChangesRow ws={ws} onClick={() => go({ kind: "changes", ws })} />}
         {ids.length === 0 && webs.length === 0 && <p className="p-6 text-center text-[13px] text-muted-foreground">열린 터미널이 없어요</p>}
         {ids.map((id) => {
           const s = sessions[id];
@@ -646,6 +807,104 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
             <AgentIcon kind={a.cmd} /> {a.cmd}
           </button>
         ))}
+      </div>
+    </>
+  );
+}
+
+/** 화면이 보이는 동안 그 워크트리의 git 상태를 읽는다 (폰 모델은 모든 워크트리를 주기로 읽지 않는다) */
+function useStatus(ws: WorkspaceId) {
+  const model = useModel();
+  useEffect(() => {
+    const read = () => document.visibilityState === "visible" && void model.refreshStatus(ws);
+    read();
+    const t = window.setInterval(read, 5000);
+    return () => window.clearInterval(t);
+  }, [model, ws]);
+  return useApp((s) => s.status[ws]);
+}
+
+/** 워크트리 화면 맨 위: 바뀐 파일 수. 누르면 변경 목록 */
+function ChangesRow({ ws, onClick }: { ws: WorkspaceId; onClick: () => void }) {
+  const status = useStatus(ws);
+  const n = status?.files.length ?? 0;
+  return (
+    <Row className="mt-1" onClick={onClick}>
+      <span className="size-3 shrink-0" />
+      <GitDiffIcon className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate text-[14px]">변경</span>
+      <span className="text-[12px] text-muted-foreground">{!status ? "" : n ? `파일 ${n}개` : "없음"}</span>
+      <CaretRightIcon className="size-4 text-muted-foreground" />
+    </Row>
+  );
+}
+
+/** 바뀐 파일 목록. 누르면 diff 를 본다. 커밋 · 되돌리기는 데스크톱에서 하거나 에이전트에게 시킨다 */
+function ChangesScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Screen) => void; back: () => void; menu: React.ReactNode }) {
+  const host = useModel().services.host;
+  const place = useApp((s) => placeText(ws, s.worktrees, s.repos));
+  const status = useStatus(ws);
+  const files = status?.files ?? [];
+  const [counts, setCounts] = useState<Map<string, LineCount>>(new Map());
+  useEffect(() => {
+    let alive = true;
+    void host.git.lineCounts(ws).then(
+      (list) => alive && setCounts(new Map(list.map((c) => [`${c.staged}:${c.path}`, c]))),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [host, ws, status]);
+  const list = (title: string, files: FileChange[], staged: boolean) =>
+    files.length > 0 && (
+      <Section title={title} count={files.length}>
+        {files.map((f) => {
+          const kind = (staged ? f.staged : f.unstaged)!;
+          const dir = f.path.slice(0, -baseName(f.path).length - 1);
+          return (
+            <Row key={f.path} onClick={() => go({ kind: "doc", ws, doc: { kind: "diff", file: f.path, staged: staged ? "1" : "0" } })}>
+              <span className={cn("w-4 shrink-0 text-center font-mono text-[12px]", TONE[kind])}>{LETTER[kind]}</span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[14px]">{baseName(f.path)}</div>
+                {dir && <div className="truncate text-[11px] text-muted-foreground">{dir}</div>}
+              </div>
+              <LineCountBadge count={counts.get(`${staged}:${f.path}`)} />
+              <CaretRightIcon className="size-4 shrink-0 text-muted-foreground" />
+            </Row>
+          );
+        })}
+      </Section>
+    );
+  return (
+    <>
+      <Header title="변경" sub={place} back={back} right={menu} />
+      <div className="min-h-0 flex-1 overflow-y-auto pb-[var(--thm-safe-bottom)]">
+        {!files.length && <p className="p-6 text-center text-[13px] text-muted-foreground">{status ? "바뀐 파일이 없어요" : "불러오는 중…"}</p>}
+        {list("스테이지됨", files.filter((f) => f.staged), true)}
+        {list("변경", files.filter((f) => f.unstaged && f.unstaged !== "untracked"), false)}
+        {list("새 파일", files.filter((f) => f.unstaged === "untracked"), false)}
+      </div>
+    </>
+  );
+}
+
+/** diff · 파일 하나 (데스크톱 문서 칸과 같은 화면). 데스크톱에는 칸을 만들지 않는다 */
+function DocScreen({ ws, doc, go, swap, back, menu }: { ws: WorkspaceId; doc: DocSpec; go: (s: Screen) => void; swap: (s: Screen) => void; back: () => void; menu: React.ReactNode }) {
+  const model = useModel();
+  const host = model.services.host;
+  const place = useApp((s) => placeText(ws, s.worktrees, s.repos));
+  const actions: DocActions = {
+    update: (next) => swap({ kind: "doc", ws, doc: next }),
+    openFile: (file, line) => go({ kind: "doc", ws, doc: line ? { kind: "file", file, line: String(line) } : { kind: "file", file } }),
+    openUrl: (url) => (host.openUrl ? void host.openUrl(url).catch(model.fail) : window.open(url, "_blank", "noopener")),
+    notice: model.notice,
+  };
+  return (
+    <>
+      <Header title={baseName(doc.file)} sub={place} back={back} right={menu} />
+      <div data-phone-doc className="relative mb-[var(--thm-safe-bottom)] min-h-0 flex-1">
+        <DocView host={host} worktree={ws} doc={doc} generation={0} actions={actions} />
       </div>
     </>
   );
@@ -735,12 +994,94 @@ function copyByCommand(text: string) {
   ta.remove();
 }
 
+/** 머리 제목을 누르면 펼치는 에이전트 목록. 첫 화면까지 돌아가지 않고 옮긴다 */
+function AgentPicker({ session, swap, home }: { session: SessionId; swap: (s: Screen) => void; home: () => void }) {
+  const agents = useAgents();
+  const worktrees = useApp((s) => s.worktrees);
+  const repos = useApp((s) => s.repos);
+  const now = useNow();
+  return (
+    <>
+      {agents.map(({ s, status, ws }) => {
+        const place = placeText(ws, worktrees, repos);
+        const task = agentTask(s);
+        return (
+          <DropdownMenuItem key={s.id} className={cn("items-start gap-2.5 py-2", s.id === session && "bg-accent")} onSelect={() => s.id !== session && swap({ kind: "term", ws, session: s.id })}>
+            <StatusIndicator status={status} className="mt-1" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[14px]">{task || place}</span>
+              <span className={cn("block truncate text-[11px]", status === "attention" ? "text-agent-attention" : "text-muted-foreground")}>
+                {status === "attention" ? `${agentNote(s, status)} · ${place}` : task ? place : "아직 시킨 일이 없어요"}
+              </span>
+            </span>
+            <span className="mt-0.5 shrink-0 text-[11px] text-muted-foreground">{agoText(s.agent?.updated_at, now)}</span>
+          </DropdownMenuItem>
+        );
+      })}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={home}>처음 화면</DropdownMenuItem>
+    </>
+  );
+}
+
+/** 다른 에이전트가 응답을 기다리면 머리 밑에 알린다. 누르면 그리로 옮긴다 */
+function WaitingBand({ session, swap }: { session: SessionId; swap: (s: Screen) => void }) {
+  const waiting = useAgents().filter((x) => x.s.id !== session && x.status === "attention");
+  const first = waiting[0];
+  const place = useApp((s) => (first ? placeText(first.ws, s.worktrees, s.repos) : ""));
+  if (!first) return null;
+  return (
+    <button
+      className="flex min-h-11 shrink-0 items-center gap-2 border-b bg-agent-attention/10 px-3 text-left text-[13px] active:bg-agent-attention/20"
+      onClick={() => swap({ kind: "term", ws: first.ws, session: first.s.id })}
+    >
+      <StatusIndicator status="attention" />
+      <span className="min-w-0 flex-1 truncate">
+        <span className="font-medium">{place}</span> {agentNote(first.s, "attention")}
+      </span>
+      {waiting.length > 1 && <span className="shrink-0 text-[12px] text-muted-foreground">외 {waiting.length - 1}개</span>}
+      <CaretRightIcon className="size-4 shrink-0 text-muted-foreground" />
+    </button>
+  );
+}
+
+/** 대화 · 원본 메뉴가 같이 쓰는 항목: 결과 보기, 새로 띄우기, 닫기 */
+function SessionItems({ ws, session, go }: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void }) {
+  const model = useModel();
+  const pane = useApp((s) => paneOfSession(Object.values(s.layouts), session)?.pane.id);
+  return (
+    <>
+      {isWorktreeWorkspace(ws) && <DropdownMenuItem onSelect={() => go({ kind: "changes", ws })}>변경 보기</DropdownMenuItem>}
+      <DropdownMenuItem onSelect={() => go({ kind: "ws", ws })}>이 워크트리의 터미널</DropdownMenuItem>
+      {pane !== undefined && (
+        <DropdownMenuItem className="text-destructive" onSelect={() => model.closePane(pane)}>
+          터미널 닫기
+        </DropdownMenuItem>
+      )}
+    </>
+  );
+}
+
+interface TerminalScreenProps {
+  ws: WorkspaceId;
+  session: SessionId;
+  go: (s: Screen) => void;
+  /** 뒤로 가기에 쌓지 않고 바꾼다 */
+  swap: (s: Screen) => void;
+  back: () => void;
+  onForget: () => void;
+}
+
 /** 터미널 화면. claude 세션은 기본으로 대화 보기로 그리고, 머리 줄 단추로 원본(터미널)과 오간다. 팀원은 원본이 기본이다 */
-function TerminalScreen(props: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void; onForget: () => void }) {
+function TerminalScreen(props: TerminalScreenProps) {
   const model = useModel();
   const s = useApp((st) => st.sessions[props.session]);
   const mate = !!s?.labels[TEAM_LEADER_LABEL];
-  const view = useAgentView(model.services.host, model.hostKey, s, mate ? "terminal" : undefined);
+  const now = useAgentView(model.services.host, model.hostKey, s, mate ? "terminal" : undefined);
+  // 닫히는 중이거나 다시 연결하는 동안은 세션 정보가 비어 있다. 보던 화면을 그대로 둔다 (대화를 보다가 터미널이 번쩍이지 않게)
+  const last = useRef(now);
+  if (s) last.current = now;
+  const view = last.current;
   return view === "chat" ? <ChatScreen {...props} /> : <RawTerminalScreen {...props} canChat={view !== null} />;
 }
 
@@ -750,10 +1091,11 @@ const viewButton = "flex h-9 items-center gap-1 rounded-md px-2 text-[13px] text
  * 대화 보기. 터미널에 붙지 않아 세션 크기를 가져오지 않는다 (데스크톱 칸이 폰 크기로 줄지 않는다).
  * 화면 키보드가 올라와도 입력 줄이 보이게 보이는 높이를 따르는 것은 바깥 틀이 한다 (`useKeyboardFrame`)
  */
-function ChatScreen({ ws, session, go, back, onForget }: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void; onForget: () => void }) {
+function ChatScreen({ ws, session, go, swap, back, onForget }: TerminalScreenProps) {
   const model = useModel();
   const s = useApp((st) => st.sessions[session]);
-  const worktrees = useApp((st) => st.worktrees);
+  const place = useApp((st) => placeText(ws, st.worktrees, st.repos));
+  const rewind = useRef<(() => void) | null>(null);
   const status = s?.agent ? agentStatus(s.agent) : null;
   const toTerminal = () => setAgentView(model.hostKey, session, "terminal");
   return (
@@ -762,11 +1104,13 @@ function ChatScreen({ ws, session, go, back, onForget }: { ws: WorkspaceId; sess
         title={
           <span className="flex items-center gap-1.5">
             {status && <StatusIndicator status={status} />}
-            <span className="truncate">{sessionLabel(s)}</span>
+            <span className="truncate">{(s?.agent && agentTask(s)) || sessionLabel(s)}</span>
           </span>
         }
-        sub={wsTitle(ws, worktrees)}
+        sub={place}
         back={back}
+        pick={<AgentPicker session={session} swap={swap} home={() => go({ kind: "home" })} />}
+        pickLabel="다른 에이전트로 옮기기"
         right={
           <>
             <TeamButton session={session} ws={ws} go={go} />
@@ -774,24 +1118,35 @@ function ChatScreen({ ws, session, go, back, onForget }: { ws: WorkspaceId; sess
               <TerminalWindowIcon className="size-5" />
               원본
             </button>
-            <AppMenu go={go} onForget={onForget} label="메뉴" />
+            <AppMenu
+              go={go}
+              onForget={onForget}
+              label="메뉴"
+              before={
+                <>
+                  {s?.agent?.kind !== "agy" && <DropdownMenuItem onSelect={() => rewind.current?.()}>되감기</DropdownMenuItem>}
+                  <SessionItems ws={ws} session={session} go={go} />
+                </>
+              }
+            />
           </>
         }
       />
+      <WaitingBand session={session} swap={swap} />
       {/* 대화 보기는 부모를 꽉 채우는 absolute 라 안전 영역 여백은 한 겹 바깥에 둔다 */}
       <div className="flex min-h-0 flex-1 flex-col pb-[var(--thm-safe-bottom)]">
         <div className="relative min-h-0 flex-1">
-          <ChatView key={session} ws={ws} session={session} keyboard={false} onTerminal={toTerminal} compact />
+          <ChatView key={session} ws={ws} session={session} keyboard={false} onTerminal={toTerminal} compact rewindRef={rewind} />
         </div>
       </div>
     </>
   );
 }
 
-function RawTerminalScreen({ ws, session, go, back, canChat, onForget }: { ws: WorkspaceId; session: SessionId; go: (s: Screen) => void; back: () => void; canChat: boolean; onForget: () => void }) {
+function RawTerminalScreen({ ws, session, go, swap, back, canChat, onForget }: TerminalScreenProps & { canChat: boolean }) {
   const model = useModel();
   const s = useApp((st) => st.sessions[session]);
-  const worktrees = useApp((st) => st.worktrees);
+  const place = useApp((st) => placeText(ws, st.worktrees, st.repos));
   const layout = useApp((st) => st.layouts[ws]);
   const generation = useApp((st) => st.generation);
   const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem(FONT_KEY)) || MOBILE_FONT_SIZE);
@@ -859,11 +1214,13 @@ function RawTerminalScreen({ ws, session, go, back, canChat, onForget }: { ws: W
         title={
           <span className="flex items-center gap-1.5">
             {status && <StatusIndicator status={status} />}
-            <span className="truncate">{sessionLabel(s)}</span>
+            <span className="truncate">{(s?.agent && agentTask(s)) || sessionLabel(s)}</span>
           </span>
         }
-        sub={wsTitle(ws, worktrees)}
+        sub={place}
         back={back}
+        pick={<AgentPicker session={session} swap={swap} home={() => go({ kind: "home" })} />}
+        pickLabel="다른 에이전트로 옮기기"
         right={
           <>
             <TeamButton session={session} ws={ws} go={go} />
@@ -890,12 +1247,15 @@ function RawTerminalScreen({ ws, session, go, back, canChat, onForget }: { ws: W
                         {sessionLabel(model.get().sessions[id])}
                       </DropdownMenuItem>
                     ))}
+                  <DropdownMenuSeparator />
+                  <SessionItems ws={ws} session={session} go={go} />
                 </>
               }
             />
           </>
         }
       />
+      <WaitingBand session={session} swap={swap} />
       <div ref={surfaceRef} className="relative min-h-0 flex-1" style={{ touchAction: "none" }}>
         <div ref={hostRef} className="absolute inset-x-1 inset-y-0.5" />
         {failed && <NoRenderer />}

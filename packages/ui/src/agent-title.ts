@@ -3,12 +3,12 @@
 import type { SessionInfo } from "@thuminal/term-core";
 
 /**
- * claude 가 터미널 제목으로 정한 주제. 앞의 상태 표시(✳, 점자 스피너)를 떼고, 주제를 아직 못 정한 기본 제목이면 null.
+ * claude 가 터미널 제목으로 정한 주제. 앞의 상태 표시(✳, 점자 스피너)를 떼고, 주제를 아직 못 정한 기본 제목이나 셸 이름이면 null.
  * claude 는 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 가 켜져 있으면 주제를 만들지 않아 기본 제목에 머문다
  */
 export function agentTopic(title: string): string | null {
   const t = title.replace(/^[⠀-⣿✳✻✽✶✢·*\s]+/, "").trim();
-  return t && !/^(claude code|claude)$/i.test(t) ? t : null;
+  return t && !/^(claude code|claude|agy|zsh|bash|fish|sh|pwsh|powershell)$/i.test(t) ? t : null;
 }
 
 /**
