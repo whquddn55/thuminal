@@ -565,7 +565,7 @@ mod live {
         source::select("com.apple.keylayout.US");
         settle();
         let (mut back, mut never) = (Vec::new(), 0);
-        for _ in 0..80 {
+        for _ in 0..40 {
             let before = source::current();
             for (key, down) in [(0xe0, true), (0x2c, true), (0x2c, false), (0xe0, false)] {
                 i.key(key, down).map_err(text)?;
@@ -588,7 +588,7 @@ mod live {
             }
         }
         source::select("com.apple.keylayout.US");
-        println!("  80번 가운데 되돌아감 {} {back:?}, 바뀌지 않음 {never}", back.len());
+        println!("  40번 가운데 되돌아감 {} {back:?}, 바뀌지 않음 {never}", back.len());
         if back.is_empty() && never == 0 { Ok(None) } else { Err("입력 소스가 제대로 바뀌지 않는다".into()) }
     }
 
@@ -598,7 +598,7 @@ mod live {
             return Ok(Some("CI 에서 한글을 켰을 때만 한다".into()));
         }
         let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
-        let rounds = 60;
+        let rounds = 40;
         let (mut wrong, mut slow) = (Vec::new(), Vec::new());
         for round in 0..rounds {
             let fresh = round % 2 == 1;

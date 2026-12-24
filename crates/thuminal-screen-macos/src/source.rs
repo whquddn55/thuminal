@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_graphics::CGEventFlags;
 use thuminal_screen_core::Result;
+use thuminal_screen_core::nap::nap;
 
 use crate::cf::{as_dict, as_int, dict, get, preference, refresh};
 use crate::app;
@@ -182,7 +183,7 @@ impl Switcher {
             let mut changed = false;
             keyboard.chord(s.flags, s.key, || match &before {
                 Some(b) => changed = wait_change(b),
-                None => std::thread::sleep(APART),
+                None => nap(APART),
             })?;
             let Some(before) = &before else { return Ok(()) };
             if changed {
@@ -206,7 +207,7 @@ impl Switcher {
         self.remember(&before);
         let mut ok = select(&target) && wait_change(&before);
         if misses < GIVE_UP && shortcut.is_some() {
-            std::thread::sleep(LATE);
+            nap(LATE);
             if current().as_ref() != Some(&target) {
                 ok = select(&target) && wait_change(&before);
             }
@@ -231,7 +232,7 @@ fn wait_change(before: &str) -> bool {
         if Instant::now() >= until {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(8));
+        nap(Duration::from_millis(8));
     }
 }
 

@@ -4,12 +4,12 @@
 //! 누르고 있어도 되풀이를 만들어 주지 않는다. 그래서 둘 다 여기서 한다.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::sleep as nap;
 use std::time::{Duration, Instant};
 
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType};
+use thuminal_screen_core::nap::nap;
 use thuminal_screen_core::{Result, ScreenError};
 
 use crate::cf::Carry;
