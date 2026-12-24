@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use other::{How, Other, alone, clear, eventually, format, opened, ps, raw, set, wide};
 use thuminal_clipboard::{ClipboardBackend, Content, Reading};
 use thuminal_clipboard_windows::Clipboard;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::DataExchange::{CountClipboardFormats, EmptyClipboard, IsClipboardFormatAvailable};
 use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE};
@@ -266,14 +267,17 @@ fn empty_clears_only_ours() {
     assert_eq!(ps("Get-Clipboard -Raw"), "남는 것");
 }
 
+/// 이 스레드의 창. 스레드가 끝나면 닫힌다. 창 없이 열면 비울 수는 있어도 넣지 못한다
+fn window() -> HWND {
+    // SAFETY: Windows 가 늘 갖고 있는 클래스다
+    unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }.unwrap()
+}
+
 /// 다른 스레드가 이만큼 클립보드를 쥔다. 쥔 뒤에 돌아오고, 놓기 전에 `f` 를 한다
 fn hold(time: Duration, f: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     let t = std::thread::spawn(move || {
-        // 창 없이 열면 비울 수는 있어도 넣지 못한다
-        // SAFETY: 이 스레드의 창이고, 스레드가 끝나면 닫힌다
-        let window = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }.unwrap();
-        opened(Some(window), || {
+        opened(Some(window()), || {
             tx.send(()).unwrap();
             std::thread::sleep(time);
             f();
@@ -306,6 +310,25 @@ fn waits_while_another_program_holds_it() {
     assert!(ours.board.write(text("늦은 것")).is_err());
     held.join().unwrap();
     assert_eq!(ours.content(), text("사용자의 새것"));
+
+    // 글을 먼저 넣고 비밀 표시를 나중에 넣어도, 다 넣고 닫을 때까지는 읽지 못한다
+    let (tx, rx) = std::sync::mpsc::channel();
+    let before = ours.told();
+    let t = std::thread::spawn(move || {
+        opened(Some(window()), || {
+            // SAFETY: 이 스레드가 열어 두었다
+            unsafe { EmptyClipboard() }.unwrap();
+            set(TEXT, &wide("hunter2"));
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            set(format("ExcludeClipboardContentFromMonitorProcessing"), &[0]);
+        });
+    });
+    rx.recv().unwrap();
+    assert_eq!(ours.board.read().unwrap(), Reading::Secret);
+    t.join().unwrap();
+    eventually("알림이 온다", || ours.told() > before);
+    let _o = Other::copy(&[(TEXT, &wide("사용자의 새것"))], How::Now);
 
     // 놓지 않으면 그만둔다
     let held = hold(Duration::from_secs(6), || {});
