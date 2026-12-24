@@ -7067,6 +7067,7 @@ name = "thuminal-screen-core"
 version = "0.3.4"
 dependencies = [
  "bytes",
+ "libc",
  "quinn",
  "rcgen",
  "ring",

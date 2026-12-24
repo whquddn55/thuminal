@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use thuminal_screen_core::host::{Host, Parts};
+use thuminal_screen_core::nap::nap;
 use thuminal_screen_core::net::Identity;
 use thuminal_screen_core::viewer::{Event, Viewer};
 use thuminal_screen_core::{Capture, Codec, Codecs, Cursor, Decoded, EncoderConfig, Monitor, Packet, Picture, Result, ScreenError, ScreenSource, VideoDecoder, VideoEncoder};
@@ -91,7 +92,7 @@ fn far(to: SocketAddr, late: Duration) -> SocketAddr {
         let (tx, rx) = mpsc::channel::<(Instant, Vec<u8>)>();
         std::thread::spawn(move || {
             for (when, data) in rx {
-                std::thread::sleep(when.saturating_duration_since(Instant::now()));
+                nap(when.saturating_duration_since(Instant::now()));
                 send(&data);
             }
         });

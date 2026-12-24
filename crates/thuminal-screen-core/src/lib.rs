@@ -13,6 +13,7 @@ pub mod convert;
 pub mod files;
 pub mod host;
 pub mod keys;
+pub mod nap;
 pub mod net;
 pub mod rate;
 pub mod sound;
