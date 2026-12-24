@@ -10,6 +10,8 @@ use std::sync::{Arc, OnceLock};
 
 use thuminal_screen_core::sound::AudioOutput;
 
+#[cfg(target_os = "linux")]
+pub use os::check_encoder;
 pub use os::{audio, codecs, input, screen};
 
 static HOME: OnceLock<PathBuf> = OnceLock::new();

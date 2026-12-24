@@ -41,6 +41,7 @@ crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬
       ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
       ├─ crates/thuminal-screen-wayland  (Wayland 어댑터: 포털 + PipeWire)
       ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
+      ├─ crates/thuminal-codec-vaapi     (Linux 그래픽 카드로 만드는 H.264. 안 되면 소프트웨어로)
       └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
 
 crates/thuminal-tailnet  (`tailscale status` 읽기. 데몬은 같은 계정인지, 보는 창은 직접 연결인지 본다)
@@ -59,7 +60,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 앱 껍데기 | `term-core` 의 `HostApi` | Tauri, 브라우저(`apps/web`) | Electron |
 | 버전 관리 | `thuminal_workspace::Vcs` | git 명령 | libgit2, jj |
 | 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), Wayland (포털 RemoteDesktop · ScreenCast + PipeWire) | Windows, macOS |
-| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264 | Media Foundation, VideoToolbox, VAAPI · NVENC |
+| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, VA-API (Linux 인코더) | Media Foundation, VideoToolbox, NVENC |
 | 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), Opus, cpal(보는 쪽 macOS · Windows) | WASAPI, ScreenCaptureKit |
 
 ## 데몬 (`thuminald`)
@@ -199,7 +200,8 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **잠든 컴퓨터 깨우기** (`daemon/src/wake.rs`): 데몬끼리 `/api/hello` 로 실물 랜카드의 MAC 주소 · 네트워크를 알려 `wake.json` 에 적어 둔다. `wake_host`(부 버전 30)를 받으면 이 컴퓨터와 켜져 있는 다른 컴퓨터들(`/api/wake`)이 함께 매직 패킷을 뿌린다. 신호는 같은 공유기 안에서만 닿으므로, 같은 네트워크로 보이는 컴퓨터가 없었으면 그렇게 알린다.
 - **연결 상태**: 보는 창이 제 컴퓨터의 Tailscale 에 물어 직접 연결인지 중계(DERP)인지 보이고, 중계면 막대에 알린다. 설정의 [진단 정보 복사]에는 컴퓨터 이름과 주소를 넣지 않는다.
 - **막대와 상대 화면의 마우스를 섞지 않는다**: 상대 화면에서 누른 것을 egui 에 넘기면 다음에 그릴 때 포인터가 가 있는 단추가 눌린 것이 된다 (`view/mod.rs` `pressed_ui`).
-- **CPU 로 인코딩한다**. 그래서 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
+- **인코딩**: 그래픽 카드로 할 수 있으면 그것으로, 아니면 CPU(OpenH264)로 한다. CPU 로 할 때를 위해 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
+- **Linux 그래픽 카드** (`thuminal-codec-vaapi`): libva 를 실행 중에 불러와 H.264 를 만든다 (인텔 · AMD). 드라이버가 틀린 그림을 내거나 프로그램째 죽기도 해서(옛 인텔 i965), 처음 쓸 때 `thuminal-screen check-encoder` 를 따로 띄워 만든 것이 제대로 풀리는지 보고, 지나지 못하면 CPU 로 한다. 도중에 실패해도 CPU 로 이어 간다. 비트레이트를 맞추지 못하는 드라이버가 있어 장마다의 화질(QP)은 직접 고른다 (`quality.rs`). 푸는 것은 아직 CPU 로 하고, NVIDIA(NVENC)와 HEVC 는 없다.
 - **Wayland** (`thuminal-screen-wayland`): 앱이 마음대로 화면을 읽지 못하므로, 누가 보러 올 때 데스크톱 포털에 청하고 그 컴퓨터에서 사람이 모니터를 골라 허용해야 보인다. 기다리는 동안 보는 창은 할 일을 알린다 (`ScreenError::Waiting` → 와이어 `no_monitors`). 포털 판 2(GNOME 43 쯤)부터는 한 번 허용하면 표를 `<데이터 폴더>/screen-portal` 에 적어 다음부터 묻지 않는다. Ubuntu 22.04 의 GNOME 42 는 기억하지 못해, 허용한 세션을 도우미가 도는 동안 열어 둔다 (위 막대에 공유 표시가 남고 거기서 끌 수 있다). 해상도 맞추기는 없다. PipeWire 는 실행 중에 불러와서 없는 컴퓨터에서도 X11 은 된다. Linux 어댑터는 X11 과 Wayland 를 함께 보고, Xwayland 는 뺀다 (`thuminal-screen/src/adapters/linux.rs`).
 - 지금 화면을 내보내는 것은 Linux 뿐이다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면은 아직 없다.
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.

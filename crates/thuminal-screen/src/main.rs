@@ -44,6 +44,10 @@ enum Command {
     },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
+    /// 그래픽 카드로 인코딩한 것이 제대로 풀리는지 본다. 도우미가 따로 띄운다
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    CheckEncoder,
 }
 
 fn main() {
@@ -61,6 +65,8 @@ fn main() {
             view::run(target, home.map(Paths::new).unwrap_or_else(Paths::default_home))
         }
         Command::Monitors => monitors(),
+        #[cfg(target_os = "linux")]
+        Command::CheckEncoder => adapters::check_encoder(),
     };
     if let Err(e) = done {
         eprintln!("{e}");

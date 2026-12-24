@@ -31,6 +31,7 @@ winit = "0.30"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 thuminal-audio-pulse.workspace = true
+thuminal-codec-vaapi.workspace = true
 thuminal-screen-wayland.workspace = true
 thuminal-screen-x11.workspace = true
 x11-dl = "2.21"

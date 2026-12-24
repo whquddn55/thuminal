@@ -41,7 +41,7 @@ apps/desktop (Tauri) ── packages/ui (React)        ← 화면. 데몬 것을
 crates/thuminal-client ── crates/thuminal-cli (thuminal 명령)
      ▼ 유닉스 소켓, 프레임 [길이 u32][종류 u8][내용]
 crates/thuminal-daemon (thuminald) ── thuminal-layout, thuminal-engine(-ghostty), thuminal-pty(-portable), thuminal-workspace(+vcs-git)
-crates/thuminal-screen (원격 제어: host 는 데몬이, view 창은 앱 · CLI 가 띄운다) ── thuminal-screen-core, -screen-x11, -screen-wayland, thuminal-codec-openh264, thuminal-audio-{opus,pulse,cpal}
+crates/thuminal-screen (원격 제어: host 는 데몬이, view 창은 앱 · CLI 가 띄운다) ── thuminal-screen-core, -screen-x11, -screen-wayland, thuminal-codec-{openh264,vaapi}, thuminal-audio-{opus,pulse,cpal}
 plugins/claude-code/thuminal  ← claude 훅 → `thuminal agent report` → 데몬
 ```
 
