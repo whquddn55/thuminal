@@ -1,27 +1,28 @@
-//! 데몬 → 도우미 → 보는 쪽을 실제 실행 파일로 이어 본다. Linux 의 화면은 Xvfb 이고, macOS 는 도우미 앱을 LaunchServices 로 띄운다.
-#![cfg(unix)]
+//! 데몬 → 도우미 → 보는 쪽을 실제 실행 파일로 이어 본다. Linux 의 화면은 Xvfb, Windows 는 이 컴퓨터의 진짜 데스크톱이고,
+//! macOS 는 도우미 앱을 LaunchServices 로 띄운다.
 
-#[cfg(target_os = "linux")]
-use std::io::Read;
 use std::path::PathBuf;
-use std::process::Command;
-#[cfg(target_os = "linux")]
-use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use thuminal_client::{Client, ClientError};
+use thuminal_client::Client;
+#[cfg(not(target_os = "macos"))]
+use thuminal_client::ClientError;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_daemon::{Daemon, DaemonConfig};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::Paths;
-use thuminal_protocol::{Event as DaemonEvent, Request, Response, ScreenStatus};
+#[cfg(not(target_os = "macos"))]
+use thuminal_protocol::Event as DaemonEvent;
+use thuminal_protocol::{Request, Response, ScreenStatus};
 use thuminal_pty_portable::PortablePty;
-use thuminal_screen_core::viewer::{Ended, Event, Viewer};
+#[cfg(not(target_os = "macos"))]
+use thuminal_screen_core::viewer::Ended;
+use thuminal_screen_core::viewer::{Event, Viewer};
 use thuminal_vcs_git::GitCli;
 
 #[cfg(target_os = "linux")]
-struct Xvfb(Child);
+struct Xvfb(std::process::Child);
 
 #[cfg(target_os = "linux")]
 impl Drop for Xvfb {
@@ -33,6 +34,9 @@ impl Drop for Xvfb {
 
 #[cfg(target_os = "linux")]
 fn xvfb() -> Option<(Xvfb, String)> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
     let spawned = Command::new("Xvfb").args(["-displayfd", "1", "-screen", "0", "640x480x24", "-nolisten", "tcp"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let mut child = match spawned {
         Ok(c) => c,
@@ -87,18 +91,24 @@ async fn screen(c: &Client, r: Request) -> ScreenStatus {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn daemon_hands_out_tickets_and_reports_watchers() {
-    let Some((_x, number)) = xvfb() else { return };
-    // SAFETY: 이 파일의 시험은 하나뿐이고 아직 다른 스레드가 환경을 읽지 않는다
-    unsafe { std::env::set_var("THUMINAL_X11_DISPLAYS", number) };
+    #[cfg(target_os = "linux")]
+    let _x = {
+        let Some((x, number)) = xvfb() else { return };
+        // SAFETY: 이 파일의 시험은 하나뿐이고 아직 다른 스레드가 환경을 읽지 않는다
+        unsafe { std::env::set_var("THUMINAL_X11_DISPLAYS", number) };
+        x
+    };
     tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(run());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 async fn run() {
-    let dir = tempfile::Builder::new().prefix("tm").tempdir_in("/tmp").unwrap();
+    // 유닉스 소켓 경로는 짧아야 한다
+    let short = if cfg!(unix) { "/tmp".into() } else { std::env::temp_dir() };
+    let dir = tempfile::Builder::new().prefix("tm").tempdir_in(short).unwrap();
     let paths = Paths::new(dir.path());
     let c = daemon(&paths, env!("CARGO_BIN_EXE_thuminal-screen").into()).await;
     let mut events = c.events();
@@ -118,10 +128,13 @@ async fn run() {
     // 화면이 온다
     let (v, rx) = connect().await;
     let Event::Welcome { monitors, .. } = next(&rx) else { panic!() };
+    #[cfg(target_os = "linux")]
     assert_eq!((monitors[0].width, monitors[0].height), (640, 480));
+    // 홀수 크기는 한 줄을 버린다
+    let width = monitors[0].width & !1;
     assert_eq!(watching(1).await[0].name, "시험 앱");
     v.open(monitors[0].id, 0);
-    while !matches!(next(&rx), Event::Frame(f) if f.picture.width == 640) {}
+    while !matches!(next(&rx), Event::Frame(f) if f.picture.width == width) {}
 
     // 둘째 창은 떠 있는 도우미를 그대로 쓴다
     let (second, _rx2) = connect().await;
@@ -143,7 +156,32 @@ async fn run() {
         r => panic!("{r:?}"),
     }
     assert!(screen(&c, Request::SetScreen { allowed: true }).await.allowed);
-    drop(connect().await);
+
+    // 도우미가 갑자기 죽어도(그래픽 드라이버가 끌고 가기도 한다) 보던 창이 알고, 다시 열면 새 도우미가 화면을 준다
+    let (_v, rx) = connect().await;
+    watching(1).await;
+    kill_helper();
+    while !matches!(next(&rx), Event::Disconnected(Some(Ended::Lost(_)))) {}
+    watching(0).await;
+    let (v, rx) = connect().await;
+    v.open(monitors[0].id, 0);
+    while !matches!(next(&rx), Event::Frame(_)) {}
+}
+
+/// 이 시험이 띄운 도우미만 죽인다. 이 컴퓨터에 도는 다른 도우미는 건드리지 않는다
+#[cfg(not(target_os = "macos"))]
+fn kill_helper() {
+    let me = std::process::id();
+    let mut kill = if cfg!(windows) {
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command", &format!("Get-CimInstance Win32_Process -Filter \"ParentProcessId={me} AND Name='thuminal-screen.exe'\" | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")]);
+        c
+    } else {
+        let mut c = std::process::Command::new("pkill");
+        c.args(["-KILL", "-P", &me.to_string(), "thuminal-screen"]);
+        c
+    };
+    assert!(kill.status().unwrap().success());
 }
 
 /// 도우미 앱이 LaunchServices 로 떠서 데몬에 붙고, 권한이 있으면 화면을, 없으면 무엇을 켜야 하는지를 보낸다.
@@ -156,7 +194,7 @@ async fn daemon_launches_the_helper_app() {
     }
     let dir = tempfile::Builder::new().prefix("tm").tempdir_in("/tmp").unwrap();
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/bundle-screen-app.sh");
-    let made = Command::new(script).arg(env!("CARGO_BIN_EXE_thuminal-screen")).arg(dir.path()).arg("debug").status().unwrap();
+    let made = std::process::Command::new(script).arg(env!("CARGO_BIN_EXE_thuminal-screen")).arg(dir.path()).arg("debug").status().unwrap();
     assert!(made.success());
     let paths = Paths::new(dir.path().join("home"));
     std::fs::create_dir_all(dir.path().join("home")).unwrap();

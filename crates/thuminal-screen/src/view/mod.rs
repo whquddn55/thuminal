@@ -16,6 +16,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowAttributes, WindowId};
 
@@ -68,6 +69,9 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     winit::platform::macos::EventLoopBuilderExtMacOS::with_activation_policy(&mut builder, winit::platform::macos::ActivationPolicy::Regular);
     let event_loop = builder.build().map_err(|e| text(&e))?;
+    // 창 라이브러리는 장치 이벤트를 주려고 raw input 을 등록하는데, 그러면 Windows 가 이 프로세스의 키보드 훅(`grab`)을 부르지 않는다
+    #[cfg(windows)]
+    event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
     let speaker = Arc::new(Speaker::new(adapters::speakers()));
     let link = Link::start(target.clone(), event_loop.create_proxy(), speaker.clone()).map_err(|e| text(&e))?;
     let store = Store::new(paths.home.join("screen-view.json"));
@@ -521,6 +525,14 @@ impl App {
     fn key(&mut self, events: &ActiveEventLoop, i: usize, event: &KeyEvent) {
         let Some(hid) = keys::hid(event.physical_key, &event.logical_key) else { return };
         let pressed = event.state == ElementState::Pressed;
+        // Windows 의 한국어 자판은 한/영 · 한자 키를 떼는 소식을 주지 않아, 다시 누르면 되풀이로 온다. 누를 때마다 눌렀다 뗀 것으로 한다
+        if cfg!(windows) && matches!(event.physical_key, PhysicalKey::Code(KeyCode::Lang1 | KeyCode::Lang2)) {
+            if let (true, Some(v)) = (pressed, &self.viewer) {
+                v.key(hid, true);
+                v.key(hid, false);
+            }
+            return;
+        }
         // 되풀이는 상대 컴퓨터가 한다
         if event.repeat {
             return;

@@ -4,6 +4,7 @@
 //! 누르고 있어도 되풀이를 만들어 주지 않는다. 그래서 둘 다 여기서 한다.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::sleep as nap;
 use std::time::{Duration, Instant};
 
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
@@ -23,6 +24,8 @@ pub const VK_COMMAND: u16 = 0x37;
 /// 단축키를 이루는 이벤트 사이의 틈. 몰아서 넣으면 ⌃Space 로 바뀐 입력 소스가 0.1초 안에 저절로 되돌아간다
 /// (틈이 없으면 80번에 7~29번, 10ms 면 1번, 20ms 면 0번)
 pub const APART: Duration = Duration::from_millis(20);
+/// 되풀이까지 이만큼 남으면 제때 깨는 기다림으로 바꾼다. 맥의 보통 기다림은 수십 ms 씩 늘어지기도 한다
+const NEAR: Duration = Duration::from_millis(100);
 
 /// HID 번호와 가상 키 코드. 맥 자판에 없는 키는 같은 자리의 키로 보낸다 (PrintScreen 은 F13, Insert 는 Help, NumLock 은 Clear)
 #[rustfmt::skip]
@@ -122,7 +125,7 @@ impl Held {
     fn space_out(&mut self, before: u8) {
         const SHIFTS: u8 = 1 << 1 | 1 << 5;
         if (before | self.modifiers) & !SHIFTS != 0 {
-            std::thread::sleep(APART.saturating_sub(self.last.elapsed()));
+            nap(APART.saturating_sub(self.last.elapsed()));
         }
         self.last = Instant::now();
     }
@@ -187,11 +190,11 @@ impl Keyboard {
             now |= m.1 | CGEventFlags::from_bits_retain(m.2);
             post(source, m.0, true, now, Kind::Modifier)?;
         }
-        std::thread::sleep(APART);
+        nap(APART);
         post(source, vk, true, now | key_flags(vk), Kind::Key)?;
         hold();
         post(source, vk, false, now | key_flags(vk), Kind::Key)?;
-        std::thread::sleep(APART);
+        nap(APART);
         for (i, m) in mods.iter().enumerate().rev() {
             let left = mods[..i].iter().fold(before, |f, m| f | m.1 | CGEventFlags::from_bits_retain(m.2));
             post(source, m.0, false, left, Kind::Modifier)?;
@@ -217,16 +220,28 @@ fn repeat(held: &Mutex<Held>, changed: &Condvar) {
             continue;
         };
         let turn = h.turn;
-        let mut wait = NSEvent::keyRepeatDelay();
+        // 되풀이를 끄면 아주 큰 값이 온다
+        let after = |seconds: f64| Duration::from_secs_f64(seconds.clamp(0.01, 3600.0));
+        let mut due = h.last + after(NSEvent::keyRepeatDelay());
         loop {
-            // 되풀이를 끄면 아주 큰 값이 온다
-            let (now, _) = changed.wait_timeout_while(h, Duration::from_secs_f64(wait.clamp(0.01, 3600.0)), |h| h.turn == turn && !h.closed).unwrap();
-            h = now;
+            // 멀면 떼자마자 깨는 쪽으로, 가까우면 제때 깨는 쪽으로 기다린다
+            let left = due.saturating_duration_since(Instant::now());
+            if left > NEAR {
+                h = changed.wait_timeout_while(h, left - NEAR, |h| h.turn == turn && !h.closed).unwrap().0;
+            } else {
+                drop(h);
+                nap(left);
+                h = held.lock().unwrap();
+            }
             if h.turn != turn || h.closed {
                 break;
             }
+            if Instant::now() < due {
+                continue;
+            }
             let _ = post(&h.source.0, vk, true, held_flags(h.modifiers) | caps_flag() | key_flags(vk), Kind::Repeat);
-            wait = NSEvent::keyRepeatInterval();
+            // 늦은 만큼 당겨, 화면에 보이는 빠르기를 설정과 같게 한다
+            due = (due + after(NSEvent::keyRepeatInterval())).max(Instant::now());
         }
     }
 }

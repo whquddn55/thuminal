@@ -35,6 +35,8 @@ const TICKET_LIFE: Duration = Duration::from_secs(30);
 /// 화면이 멈추면 이 간격으로 몇 번 더 보내 또렷하게 만든다 (움직이는 동안은 비트가 모자라 흐리다)
 const REFINE_EVERY: Duration = Duration::from_millis(120);
 const REFINE: u32 = 4;
+/// 인코더가 잇달아 이만큼 실패하면 화면을 닫는다. 그 전에는 새로 만들어 이어 간다 (GPU 가 다시 시작되면 하드웨어 인코더는 못 쓰게 된다)
+const ENCODER_TRIES: u32 = 3;
 /// 모니터를 꽂고 빼는 것을 보는 간격
 const MONITORS_EVERY: Duration = Duration::from_secs(2);
 
@@ -517,6 +519,7 @@ fn stream(
     let (mut cursor_seq, mut bitrate, mut limit) = (0u64, 0u32, 0u32);
     let mut last = Instant::now() - gap;
     let mut refined = REFINE;
+    let mut broken = 0;
 
     while shared.wait_room() {
         if let Some(c) = capture.cursor() {
@@ -545,12 +548,14 @@ fn stream(
         let at_us = started.elapsed().as_micros() as u64;
 
         if encoder.is_none() || size != (picture.width, picture.height) {
-            size = (picture.width, picture.height);
-            limit = shared.limit.load(Ordering::Relaxed);
-            let mut rate = Rate::for_size(size.0, size.1, fps);
-            bitrate = rate.set_limit(limit);
-            shared.bitrate.store(bitrate, Ordering::Relaxed);
-            *shared.rate.lock().unwrap() = Some(rate);
+            if size != (picture.width, picture.height) {
+                size = (picture.width, picture.height);
+                limit = shared.limit.load(Ordering::Relaxed);
+                let mut rate = Rate::for_size(size.0, size.1, fps);
+                bitrate = rate.set_limit(limit);
+                shared.bitrate.store(bitrate, Ordering::Relaxed);
+                *shared.rate.lock().unwrap() = Some(rate);
+            }
             let mut made = parts.codecs.encoder_for(&picture, accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
             if fps > USUAL_FPS && !made.1.fast() {
                 fps = USUAL_FPS;
@@ -571,14 +576,30 @@ fn stream(
             }
         }
         let to = shared.bitrate.load(Ordering::Relaxed);
-        if to != bitrate {
+        let changed = if to != bitrate {
             bitrate = to;
-            enc.set_bitrate(bitrate)?;
-        }
+            enc.set_bitrate(bitrate)
+        } else {
+            Ok(())
+        };
 
         let key = shared.key.swap(false, Ordering::Relaxed);
         last = Instant::now();
-        if let Some(Packet { key, data }) = enc.encode(&picture, key)? {
+        let packet = match changed.and_then(|()| enc.encode(&picture, key)) {
+            Ok(packet) => packet,
+            Err(e) => {
+                broken += 1;
+                warn!(event = "screen_encoder_failed", monitor, encoder = enc.name(), broken, error = %e);
+                if broken >= ENCODER_TRIES {
+                    return Err(e);
+                }
+                encoder = None;
+                shared.key.store(true, Ordering::Relaxed);
+                continue;
+            }
+        };
+        broken = 0;
+        if let Some(Packet { key, data }) = packet {
             let seq = shared.launch();
             let header = Header::Frame { key, codec: *codec, monitor, seq, at_us, width: size.0 as u16, height: size.1 as u16 };
             if out.send((header, data)).is_err() {

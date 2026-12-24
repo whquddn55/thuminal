@@ -7126,7 +7126,13 @@ dependencies = [
 name = "thuminal-screen-windows"
 version = "0.3.4"
 dependencies = [
+ "png",
+ "thuminal-codec-openh264",
  "thuminal-screen-core",
+ "tokio",
+ "tracing",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

@@ -62,7 +62,7 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 14] = [
+            let steps: [(&str, fn() -> Outcome); 13] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
@@ -72,7 +72,6 @@ mod live {
                 ("전환 단축키가 듣는 때", shortcut_timing),
                 ("한/영 되풀이", hangul_again),
                 ("뭉쳐 온 ⌃Space", bunched),
-                ("짧은 기다림", naps),
                 ("시스템 단축키 잡기", system_keys),
                 ("해상도", fit),
                 ("끝에서 끝까지", whole),
@@ -462,7 +461,8 @@ mod live {
         i.key(0x50, false).map_err(text)?;
         settle();
         let seen = take_seen();
-        println!("  왼쪽 화살표: {seen:?}");
+        let times = seen.iter().filter(|l| l.contains("되풀이 true")).count();
+        println!("  왼쪽 화살표: 되풀이 {times}번 (설정대로면 4~5번), {seen:?}");
         if !seen.iter().any(|l| l.contains("되풀이 true")) || !seen[0].ends_with("0xa00100") {
             return Err("되풀이나 플래그가 없다".into());
         }
@@ -590,30 +590,6 @@ mod live {
         source::select("com.apple.keylayout.US");
         println!("  80번 가운데 되돌아감 {} {back:?}, 바뀌지 않음 {never}", back.len());
         if back.is_empty() && never == 0 { Ok(None) } else { Err("입력 소스가 제대로 바뀌지 않는다".into()) }
-    }
-
-    /// (임시) 짧은 기다림이 얼마나 늘어지나
-    fn naps() -> Outcome {
-        let measure = |name: &str| {
-            let mut slept: Vec<_> = (0..60)
-                .map(|_| {
-                    let at = Instant::now();
-                    std::thread::sleep(Duration::from_millis(10));
-                    at.elapsed().as_micros()
-                })
-                .collect();
-            slept.sort();
-            println!("  {name}: sleep(10ms) 가운데값 {}us, 95% {}us", slept[30], slept[57]);
-        };
-        measure("그냥");
-        let awake = Screens.keep_awake();
-        measure("보는 사람이 있을 때 (LatencyCritical)");
-        // SAFETY: 이 스레드의 우선순위만 바꾼다
-        let done = unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
-        measure(&format!("거기에 스레드 QoS user-interactive ({done})"));
-        drop(awake);
-        measure("QoS 만");
-        Ok(None)
     }
 
     /// 한/영을 바꾸자마자 치기를 되풀이한다. 두 번에 한 번은 한글 입력기를 끝내 새로 뜨는 동안에도 맞는지 본다
