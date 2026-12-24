@@ -1054,6 +1054,8 @@ pub enum Request {
         #[serde(default)]
         refresh: bool,
     },
+    /// 잠든 컴퓨터를 깨우는 신호를 보낸다 (minor 30). `node` 는 `TailnetHost.wakeable` 인 것. 켜져 있는 다른 컴퓨터들에게도 보내 달라고 한다
+    WakeHost { node: String },
     /// 이 컴퓨터 화면을 볼 표를 달라 (minor 28). 원격 연결이 보내고, 답의 포트로 직접 붙는다 (`thuminal-screen view`)
     OpenScreen,
     /// 원격 제어 상태 (minor 28)
@@ -1275,6 +1277,8 @@ pub enum Response {
         #[serde(default)]
         error: Option<String>,
     },
+    /// 깨우는 신호를 보냈다. `by` 는 그 컴퓨터와 같은 네트워크로 보이는 켜진 컴퓨터 이름들. 비었으면 닿지 않았을 수 있다
+    HostWoken { by: Vec<String> },
     /// 화면을 내는 QUIC 포트(원격 접속과 같은 주소), 그 인증서의 SHA-256 지문, 30초 안에 한 번 쓰는 표
     ScreenOffer { port: u16, fingerprint: String, ticket: String },
     ScreenStatus { screen: ScreenStatus },
@@ -1487,6 +1491,9 @@ pub struct TailnetHost {
     pub version: Option<String>,
     #[serde(default)]
     pub protocol: Option<(u32, u32)>,
+    /// 랜카드 주소를 알아 깨울 수 있다 (`WakeHost`, minor 30)
+    #[serde(default)]
+    pub wakeable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

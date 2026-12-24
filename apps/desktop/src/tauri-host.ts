@@ -104,6 +104,11 @@ class TauriHosts implements RemoteHostsApi {
     return { hosts: r.hosts, error: r.error ?? null };
   }
 
+  async wake(node: string): Promise<{ by: string[] }> {
+    const { by } = await invoke<{ by: string[] }>("daemon_request", { host: null, request: { type: "wake_host", node } });
+    return { by };
+  }
+
   auto(on?: boolean): Promise<boolean> {
     return invoke("hosts_auto", { on: on ?? null });
   }
