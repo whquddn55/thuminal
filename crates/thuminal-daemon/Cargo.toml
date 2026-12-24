@@ -34,6 +34,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 memchr = "2"
 # 이 컴퓨터의 네트워크 주소 (원격 접속이 Tailscale 주소를 찾는다)
 if-addrs = "0.15"
+# 랜카드의 MAC 주소 (wake.rs)
+netdev = { version = "0.48", default-features = false }
 # 붙인 그림 썸네일 (claude 기록의 png · jpeg)
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # 웹 화면 파일 · 글꼴을 gzip 으로 줄여 보낸다 (폰은 Tailscale 너머라 받는 양이 시작 시간을 정한다)

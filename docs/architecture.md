@@ -39,7 +39,10 @@ crates/thuminal-daemon (thuminald)
 crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
       ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
       ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
-      └─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
+      ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
+      └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
+
+crates/thuminal-tailnet  (`tailscale status` 읽기. 데몬은 같은 계정인지, 보는 창은 직접 연결인지 본다)
 
 plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent report` → 데몬, thuminal 용 스킬 new-work · agenda-picker.
                                설치하지 않고 셸 통합의 `claude --plugin-dir` 로 thuminal 안의 실행에만 얹는다)
@@ -55,7 +58,8 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 앱 껍데기 | `term-core` 의 `HostApi` | Tauri, 브라우저(`apps/web`) | Electron |
 | 버전 관리 | `thuminal_workspace::Vcs` | git 명령 | libgit2, jj |
 | 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), macOS (ScreenCaptureKit · CGEvent) | Windows, Wayland |
-| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, macOS VideoToolbox (H.264 · HEVC) | Linux 하드웨어 |
+| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, macOS VideoToolbox (H.264 · HEVC) | Media Foundation, VAAPI · NVENC |
+| 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), ScreenCaptureKit, Opus, cpal(보는 쪽 macOS · Windows) | WASAPI |
 
 ## 데몬 (`thuminald`)
 
@@ -184,19 +188,24 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 
 - **데몬과 다른 프로세스**다. 화면 쪽이 죽어도 터미널은 산다. 데몬은 `open_screen` 을 처음 받을 때 옆의 `thuminal-screen host` 를 띄우고, 도우미는 데몬 소켓에 클라이언트로 붙어 `screen_host` 로 자기를 알린다 (`daemon/src/screen.rs`). 로그는 `logs/screen.log`, 보는 창은 `logs/screen-view.log`.
 - **누구를 받는가**: `open_screen` 은 원격 접속(`/ws`)으로만 오므로 이미 계정 확인을 지났다. 데몬이 준 표는 한 번만 통하고 그 상대 주소에서만 통한다. 보는 쪽은 받은 지문과 같은 인증서에만 붙는다. `get_screen` · `set_screen` · `kick_screen` · 도우미용 요청은 로컬 연결만 보낼 수 있다. 설정의 "원격 제어 허용"을 끄면 보고 있던 상대도 끊긴다.
-- **길을 셋으로 나눈다** (`screen-core/src/wire.rs`): 키 · 단추 · 모니터 목록은 순서가 지켜지는 스트림, 화면은 프레임마다 단방향 스트림(늦은 프레임이 다음 것을 막지 않는다), 마우스 이동은 데이터그램. 1.5초 동안 소식이 없으면 도우미가 눌린 키를 모두 뗀다.
+- **길을 셋으로 나눈다** (`screen-core/src/wire.rs`): 키 · 단추 · 모니터 목록은 순서가 지켜지는 스트림, 화면은 프레임마다 단방향 스트림(늦은 프레임이 다음 것을 막지 않는다), 마우스 이동과 소리는 데이터그램. 1.5초 동안 소식이 없으면 도우미가 눌린 키를 모두 뗀다.
 - **모니터마다 창 하나**, 연결은 창끼리 함께 쓴다. 마우스는 모니터 번호와 그 안의 비율로 보낸다. 상대 포인터는 그림에 굽지 않고 모양만 받아 내 포인터로 그린다.
 - **키보드**는 글자가 아니라 물리 키(HID)를 보내고 상대 입력기가 조합한다. 한/영 · 한자만 뜻으로 보낸다 (키보드마다 자리가 다르다). 창에 포커스가 있으면 X11 키보드를 통째로 잡아 Alt+Tab · Super 도 넘긴다. 한쪽만 맥이면 Ctrl 과 ⌘ 를 맞바꾼다 (끌 수 있다).
 - **끊기면** 창은 남아 저절로 다시 연결한다. 상대가 끊거나 막은 것이면 다시 붙지 않고 까닭과 [다시 연결]을 보인다.
 - **꺼진 화면을 깨운다**: 상대가 붙으면 모니터를 읽기 전에 화면을 켜고, 보고 있는 동안 화면 보호기와 절전을 막는다 (`ScreenSource::keep_awake`). 모두 나가면 되돌리고, 도우미가 죽어도 남지 않는다. 잠금은 풀지 않는다.
-- **CPU 로 인코딩한다**. 그래서 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
+- **소리**는 보는 쪽이 켜 달라고 한 때만 보낸다 (막대의 스피커 단추). 20ms 씩 잘라 Opus 로 보내고, 잃어버린 조각은 코덱이 메운다. 보는 쪽은 40ms 쯤 쌓아 두고 틀며, 끊길 때마다 조금씩 더 쌓는다 (`screen-core/src/sound.rs`).
+- **해상도 맞추기**: 상대 모니터를 내 모니터와 가장 닮은 해상도로 바꾼다 (`ScreenSource::fit`, 고르기는 `closest_mode`). 연결이 끝나거나 도우미가 종료 신호를 받으면 되돌린 뒤에 꺼진다. 가상 화면이 아니면 모니터가 알려 준 해상도에서만 고른다.
+- **잠든 컴퓨터 깨우기** (`daemon/src/wake.rs`): 데몬끼리 `/api/hello` 로 실물 랜카드의 MAC 주소 · 네트워크를 알려 `wake.json` 에 적어 둔다. `wake_host`(부 버전 30)를 받으면 이 컴퓨터와 켜져 있는 다른 컴퓨터들(`/api/wake`)이 함께 매직 패킷을 뿌린다. 신호는 같은 공유기 안에서만 닿으므로, 같은 네트워크로 보이는 컴퓨터가 없었으면 그렇게 알린다.
+- **연결 상태**: 보는 창이 제 컴퓨터의 Tailscale 에 물어 직접 연결인지 중계(DERP)인지 보이고, 중계면 막대에 알린다. 설정의 [진단 정보 복사]에는 컴퓨터 이름과 주소를 넣지 않는다.
+- **막대와 상대 화면의 마우스를 섞지 않는다**: 상대 화면에서 누른 것을 egui 에 넘기면 다음에 그릴 때 포인터가 가 있는 단추가 눌린 것이 된다 (`view/mod.rs` `pressed_ui`).
+- **하드웨어 인코더가 없으면 CPU 로 인코딩한다** (Linux 는 아직 늘 그렇다). 그래서 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
 - 화면을 내보내는 것은 Linux X11 과 macOS 다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면 · Wayland 는 아직 없다.
 - **macOS 는 도우미 앱으로 띄운다**. 화면 기록 · 손쉬운 사용 권한은 책임 프로세스의 번들 id 와 인증서에 붙는다. 그래서 `thuminal-screen` 을 고정 번들 id(`dev.thuminal.screen`, 개발 빌드는 `.dev`)의 `thuminal-screen.app` 에 넣어 thuminal.app 과 같은 인증서로 서명하고(`scripts/bundle-screen-app.sh`), 데몬이 `open -W -n -g` 로 띄워 도우미가 권한의 주인이 되게 한다. 앱을 업데이트하거나 `runtime/` 으로 복사해도 id 와 인증서가 같아 권한이 남는다. ad-hoc 서명이면 실행 파일이 바뀔 때마다 다시 묻는다. 보는 창은 앱이 바로 실행하므로 스스로 책임을 넘겨받아 다시 뜬다 (`screen-macos/src/app.rs` `own_permissions`).
 - **macOS 권한이 없으면** 처음 한 번 시스템 권한 창을 띄우고 보는 쪽 창에 어디서 켜는지 보인다. 이미 도는 프로세스는 화면 기록을 새로 허락받아도 모르므로, 도우미가 2초마다 자식 프로세스로 물어 허락됐으면 스스로 끝난다. 보는 창은 저절로 다시 붙는다. 앱이 업데이트돼 실행 파일이 바뀐 때도 보는 사람이 없으면 끝난다 (`access.rs`, `screen/src/host.rs`). `thuminal-screen permissions` 가 지금 상태를 찍는다.
 - **macOS 화면**은 ScreenCaptureKit(12.3 부터, 소리는 13 부터)으로 sRGB · BT.709 의 NV12 를 받아 그대로 VideoToolbox 에 넣는다. 하드웨어 인코더가 없으면 BGRA 로 받아 OpenH264 로 보낸다. ScreenCaptureKit 은 약하게 이어 그보다 낮은 macOS 에서도 보는 창은 뜬다 (`screen/build.rs`).
 - **macOS 한/영**: 받는 맥은 입력 소스를 억지로 고르지 않고 그 맥의 전환 단축키(`com.apple.symbolichotkeys` 60 · 61)를 읽어 그대로 누른 뒤 소스가 바뀔 때까지(200ms 까지) 다음 글자를 세워 둔다. 바뀌지 않을 때만 `TISSelectInputSource` 로 고른다. 보내는 맥은 전환이 키로 오지 않으므로(⌃Space 는 시스템이 먹고 CapsLock · 🌐 는 입력 소스만 바뀐다) 전환 단축키와 입력 소스 변경을 둘 다 보고 한/영 키로 바꿔 보낸다 (`screen-macos/src/source.rs`, `screen/src/view/hangul.rs`). 누르고 있는 키의 되풀이와 화살표 · F키의 장식 플래그도 받는 쪽이 만든다. macOS 는 넣은 이벤트에 붙여 주지 않는다 (`keys.rs`).
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
-- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키를 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다. `cargo test -p thuminal-screen-macos` 의 `live` 는 자기 창을 띄워 잡고 그 창에 키 · 한글을 넣어 본다. 포인터와 입력 소스를 움직이므로 CI 나 `THUMINAL_LIVE=1` 에서만 돈다. 브랜치 `feat/screen-macos*` · `feat/screen-windows*` 에 push 하면 `screen.yml` 이 그 OS 에서 이것들을 돌린다.
+- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다. `cargo test -p thuminal-screen-macos` 의 `live` 는 자기 창을 띄워 잡고 그 창에 키 · 한글을 넣어 본다. 포인터와 입력 소스를 움직이므로 CI 나 `THUMINAL_LIVE=1` 에서만 돈다. 브랜치 `feat/screen-macos*` · `feat/screen-windows*` 에 push 하면 `screen.yml` 이 그 OS 에서 이것들을 돌린다.
 
 ## 데이터 폴더
 
@@ -207,6 +216,8 @@ daemon-v1.sock      데몬 소켓
 daemon-v1.lock      한 개만 뜨게 하는 잠금 + pid
 logs/daemon.log     JSON 한 줄 로그
 logs/screen.log     원격 제어 도우미 로그 (`screen-view.log` 는 보는 창)
+wake.json           깨울 때 쓸 다른 컴퓨터들의 랜카드 주소
+screen-view.json    원격 제어 창에서 고른 화질 · 소리 · 단축키 설정
 workspace.json      등록한 저장소, 워크트리 이름·고정·부모·그룹, 사이드바 워크스페이스(groups), 워크트리 그룹(worktree_groups)
 sessions-v1.json    되살릴 세션 정보
 sessions/<번호>.vt  되살릴 화면 저장본

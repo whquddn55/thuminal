@@ -371,6 +371,13 @@ impl Server {
                 }
                 Ok(Response::TailnetHosts { hosts: self.remote.tailnet.hosts(), error: self.remote.tailnet.error() })
             }
+            Request::WakeHost { node } => self
+                .remote
+                .tailnet
+                .wake(&node, self.workspace.computer_name())
+                .await
+                .map(|by| Response::HostWoken { by })
+                .map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message }),
             Request::OpenScreen => {
                 let opened = if self.remote.screen_allowed() {
                     self.screens.open(remote, remote.map_or_else(|| client.to_string(), |p| self.remote.device_name(&p.device))).await
@@ -812,6 +819,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::RemoveRemoteDevice { .. } => "remove_remote_device",
         Request::RotateRemoteToken => "rotate_remote_token",
         Request::TailnetHosts { .. } => "tailnet_hosts",
+        Request::WakeHost { .. } => "wake_host",
         Request::OpenScreen => "open_screen",
         Request::GetScreen => "get_screen",
         Request::SetScreen { .. } => "set_screen",
@@ -870,6 +878,7 @@ fn is_slow(r: &Request) -> bool {
             | Request::StopProcess { .. }
             | Request::ScanOrca
             | Request::TailnetHosts { .. }
+            | Request::WakeHost { .. }
             | Request::OpenScreen
             | Request::AgentImages { .. }
             | Request::AgentImage { .. }

@@ -205,7 +205,7 @@ mod tests {
     }
 
     fn found(node: &str, address: &str, state: TailnetHostState) -> TailnetHost {
-        TailnetHost { node: node.into(), name: format!("{node} 컴퓨터"), address: address.into(), os: "macos".into(), state, device: String::new(), version: None, protocol: None }
+        TailnetHost { node: node.into(), name: format!("{node} 컴퓨터"), address: address.into(), os: "macos".into(), state, device: String::new(), version: None, protocol: None, wakeable: false }
     }
 
     #[test]

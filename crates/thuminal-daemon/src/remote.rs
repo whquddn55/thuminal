@@ -46,6 +46,7 @@ use crate::tailnet::{Directory, Tailnet};
 
 /// 원격 접속 기본 포트
 pub use thuminal_tailnet::DEFAULT_PORT;
+use thuminal_tailnet::is_tailnet;
 /// 웹소켓 메시지 하나를 이만큼 보내지 못하면 연결이 끊긴 것으로 친다 (느린 망에서 큰 저장본을 보내는 시간보다 넉넉히)
 const SEND_STALL: Duration = Duration::from_secs(60);
 
@@ -224,7 +225,7 @@ impl Remote {
             fonts: Mutex::new(None),
             proxies: Default::default(),
             push: crate::push::Push::load(home),
-            tailnet: Directory::new(tailnet),
+            tailnet: Directory::new(tailnet, crate::wake::Book::load(home)),
             web_ticket: random_hex(24),
         });
         if fresh {
@@ -614,6 +615,7 @@ fn router(server: Arc<Server>) -> Router {
         .route("/api/check", get(check))
         .route("/api/hello", get(hello))
         .route("/api/peers", get(peers))
+        .route("/api/wake", axum::routing::post(wake))
         .route("/api/fonts", get(fonts))
         .route("/api/font/{id}", get(font))
         .route("/api/file", get(worktree_file))
@@ -651,8 +653,10 @@ async fn hello(State(server): State<Arc<Server>>, caller: Result<Caller, Respons
         return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "app": "thuminal" }))).into_response();
     }
     let device = server.remote.state.lock().unwrap().device.clone();
+    let cards = tokio::task::spawn_blocking(crate::wake::cards).await.unwrap_or_default();
     axum::Json(serde_json::json!({
         "app": "thuminal",
+        "cards": cards,
         "device": device,
         "name": server.workspace.computer_name(),
         "os": std::env::consts::OS,
@@ -660,6 +664,23 @@ async fn hello(State(server): State<Arc<Server>>, caller: Result<Caller, Respons
         "protocol": [thuminal_protocol::PROTOCOL_MAJOR, thuminal_protocol::PROTOCOL_MINOR],
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct WakeBody {
+    macs: Vec<String>,
+}
+
+/// 같은 계정의 다른 컴퓨터가 잠든 컴퓨터를 대신 깨워 달라고 한다. 보내는 것은 정해진 깨우기 신호뿐이다
+async fn wake(caller: Caller, axum::Json(b): axum::Json<WakeBody>) -> Response {
+    if !caller.account {
+        return unauthorized();
+    }
+    let macs: Vec<_> = b.macs.iter().filter_map(|m| crate::wake::parse(m)).collect();
+    if macs.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    axum::Json(serde_json::json!({ "cards": crate::wake::send(&macs).await.len() })).into_response()
 }
 
 /// 폰 앱이 같은 계정의 다른 컴퓨터들을 받아 목록에 넣는다
@@ -1021,19 +1042,6 @@ pub(crate) fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).expect("OS 난수를 얻지 못했다");
     buf.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn is_tailnet(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            o[0] == 100 && (o[1] & 0xc0) == 64
-        }
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
-        }
-    }
 }
 
 /// 이 컴퓨터의 네트워크 주소들 (루프백·링크 로컬 빼고)
