@@ -633,22 +633,33 @@ async fn summary(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>)
     }
     let s = server.clone();
     let body = tokio::task::spawn_blocking(move || {
-        use crate::push::{place_of, status_of, workspace_title};
+        use crate::push::{Place, place_name, place_of, status_of};
         let layouts = s.layouts.get(None);
-        let mut titles: HashMap<String, String> = HashMap::new();
+        // 폰 앱이 5초마다 묻는다. 워크트리 목록은 git 을 띄우므로 세션마다가 아니라 한 번만 읽는다
+        let worktrees = s.workspace.worktrees(None).unwrap_or_default();
+        let repos = s.workspace.repos();
+        let mut places: HashMap<String, Place> = HashMap::new();
         let sessions: Vec<serde_json::Value> = s
             .manager
             .list()
             .into_iter()
             .filter_map(|x| {
                 let (ws, tab) = place_of(&layouts, x.id)?;
-                let wt = titles.entry(ws.clone()).or_insert_with(|| workspace_title(&s, &ws)).clone();
+                let place = places.entry(ws.clone()).or_insert_with(|| place_name(&worktrees, &repos, &ws)).clone();
                 let a = x.agent.as_ref();
                 Some(serde_json::json!({
                     "id": x.id,
                     "title": tab.unwrap_or_else(|| x.title.clone()),
                     "workspace": ws,
-                    "workspace_title": wt,
+                    // 옛 앱은 이것을 줄 제목으로 쓴다
+                    "workspace_title": place.title(),
+                    "project": place.project,
+                    "worktree": place.worktree,
+                    // 탭 이름과 따로 준다: claude 가 정한 주제는 터미널 제목에 있다
+                    "topic": x.title,
+                    "prompt": a.and_then(|a| a.prompt.clone()).map(|m| m.chars().take(160).collect::<String>()),
+                    "tool_name": a.and_then(|a| a.tool_name.clone()),
+                    "background_tasks": a.map(|a| a.background_tasks).unwrap_or(0),
                     "status": status_of(&x),
                     "agent": a.map(|a| a.kind.clone()),
                     "message": a.and_then(|a| a.last_assistant_message.clone().or(a.prompt.clone())).map(|m| m.chars().take(160).collect::<String>()),

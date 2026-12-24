@@ -16,7 +16,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use thuminal_protocol::layout::{FLOATING_WORKSPACE, OTHER_WORKSPACE, WorkspaceLayout};
-use thuminal_protocol::{AgentState, Event, SessionId, SessionInfo, SessionState};
+use thuminal_protocol::{AgentState, Event, RepoInfo, SessionId, SessionInfo, SessionState, WorktreeInfo};
 use tracing::{info, warn};
 
 use crate::server::Server;
@@ -437,27 +437,40 @@ pub fn place_of(
     None
 }
 
-/// 워크스페이스 이름 (데스크톱 알림 제목과 같다)
-pub fn workspace_title(server: &Server, ws: &str) -> String {
+/// 워크스페이스 이름표: 프로젝트와 워크트리
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// 등록한 프로젝트의 워크트리가 아니면 없다
+    pub project: Option<String>,
+    pub worktree: String,
+}
+
+impl Place {
+    /// 한 줄 이름 (데스크톱 알림 제목과 같다). 기본 워크트리는 프로젝트마다 `main` 이라 프로젝트를 앞에 붙여야 가려진다
+    pub fn title(&self) -> String {
+        match &self.project {
+            Some(p) => format!("{p} · {}", self.worktree),
+            None => self.worktree.clone(),
+        }
+    }
+}
+
+/// 워크스페이스의 이름표. 워크트리 목록은 프로젝트마다 git 을 띄우므로 부르는 쪽이 한 번 읽어 준다
+pub fn place_name(worktrees: &[WorktreeInfo], repos: &[RepoInfo], ws: &str) -> Place {
+    let alone = |name: &str| Place { project: None, worktree: name.into() };
     if ws == FLOATING_WORKSPACE {
-        return "플로팅 터미널".into();
+        return alone("플로팅 터미널");
     }
     if ws == OTHER_WORKSPACE {
-        return "워크트리 밖 터미널".into();
+        return alone("워크트리 밖 터미널");
     }
-    let base = || {
-        Path::new(ws)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| ws.to_string())
+    let base = Path::new(ws).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| ws.to_string());
+    let Some(w) = worktrees.iter().find(|w| w.path == ws) else {
+        return alone(&base);
     };
-    match server.workspace.worktrees(None) {
-        Ok(list) => list
-            .into_iter()
-            .find(|w| w.path == ws)
-            .map(|w| w.name.or(w.branch).unwrap_or_else(base))
-            .unwrap_or_else(base),
-        Err(_) => base(),
+    Place {
+        project: repos.iter().find(|r| r.id == w.repo).map(|r| r.name.clone()),
+        worktree: w.name.clone().or_else(|| w.branch.clone()).unwrap_or(base),
     }
 }
 
@@ -558,7 +571,8 @@ pub async fn watch(server: Arc<Server>) {
             // 워크트리 이름은 git 을 읽는다
             let s = server.clone();
             let (computer, title) = tokio::task::spawn_blocking(move || {
-                (s.workspace.computer_name(), workspace_title(&s, &ws))
+                let worktrees = s.workspace.worktrees(None).unwrap_or_default();
+                (s.workspace.computer_name(), place_name(&worktrees, &s.workspace.repos(), &ws).title())
             })
             .await
             .unwrap_or_default();
@@ -604,6 +618,22 @@ mod tests {
     /// 팀이 아닌 세션의 알림 (팀원 없음)
     fn notice(prev: Option<&SessionInfo>, next: &SessionInfo) -> Option<Notice> {
         notice_for(prev, next, &[], None, 10_000)
+    }
+
+    #[test]
+    fn places_carry_the_project_name() {
+        let repos: Vec<RepoInfo> = serde_json::from_value(serde_json::json!([{ "id": "r1", "name": "shop-api", "path": "/w/shop-api" }])).unwrap();
+        let worktrees: Vec<WorktreeInfo> = serde_json::from_value(serde_json::json!([
+            { "repo": "r1", "path": "/w/shop-api", "branch": "main", "head": "", "is_main": true, "name": null, "pinned": false },
+            { "repo": "r1", "path": "/w/shop-api-login", "branch": "fix/login", "head": "", "is_main": false, "name": "로그인", "pinned": false },
+        ]))
+        .unwrap();
+        let title = |ws: &str| place_name(&worktrees, &repos, ws).title();
+        assert_eq!(title("/w/shop-api"), "shop-api · main");
+        assert_eq!(title("/w/shop-api-login"), "shop-api · 로그인");
+        // 지워진 워크트리는 폴더 이름만
+        assert_eq!(title("/w/gone"), "gone");
+        assert_eq!(title(FLOATING_WORKSPACE), "플로팅 터미널");
     }
 
     #[test]
