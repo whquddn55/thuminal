@@ -6,6 +6,15 @@ set -eu
 cd "$(dirname "$0")/.."
 # mise 가 있으면 mise 로(Zig 버전을 맞춘다), 없으면(CI · 컨테이너) PATH 의 도구로
 if command -v mise >/dev/null 2>&1; then RUN="mise exec --"; else RUN=; fi
+# 업데이트해도 macOS 권한(TCC)이 이어지도록 자체 서명 인증서로 서명한다 (scripts/make-codesign-cert.sh).
+# 없으면 tauri.conf.json 의 ad-hoc(-) 서명으로 만든다. 그 설치본은 업데이트마다 권한을 다시 묻는다.
+# 원격 제어 도우미 앱(prepare-sidecars.sh)과 앱을 같은 인증서로 서명하도록 여기서 정한다
+if [ "$(uname -s)" = Darwin ]; then
+  if [ -z "${APPLE_SIGNING_IDENTITY-}" ] && security find-certificate -c "thuminal codesign" >/dev/null 2>&1; then
+    export APPLE_SIGNING_IDENTITY="thuminal codesign"
+  fi
+  [ -n "${APPLE_SIGNING_IDENTITY-}" ] || echo "서명 인증서가 없어 ad-hoc 으로 서명한다 (scripts/make-codesign-cert.sh)"
+fi
 scripts/prepare-sidecars.sh release
 pnpm install --frozen-lockfile
 # 원격 접속 웹 화면 (번들 Resources/web). Android SDK 가 있으면 안드로이드 앱도 같이 넣는다 (/download/thuminal.apk)
@@ -26,12 +35,6 @@ else
 fi
 case "$(uname -s)" in
   Darwin)
-    # 업데이트해도 macOS 권한(TCC)이 이어지도록 자체 서명 인증서로 서명한다 (scripts/make-codesign-cert.sh).
-    # 없으면 tauri.conf.json 의 ad-hoc(-) 서명으로 만든다. 그 설치본은 업데이트마다 권한을 다시 묻는다
-    if [ -z "${APPLE_SIGNING_IDENTITY-}" ] && security find-certificate -c "thuminal codesign" >/dev/null 2>&1; then
-      export APPLE_SIGNING_IDENTITY="thuminal codesign"
-    fi
-    [ -n "${APPLE_SIGNING_IDENTITY-}" ] || echo "서명 인증서가 없어 ad-hoc 으로 서명한다 (scripts/make-codesign-cert.sh)"
     (cd apps/desktop && $RUN pnpm tauri build --bundles app "$@")
     echo "만듦: target/release/bundle/macos/thuminal.app" ;;
   Linux)

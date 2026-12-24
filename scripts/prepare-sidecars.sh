@@ -26,4 +26,10 @@ mkdir -p "$OUT"
 for b in thuminald thuminal thuminal-screen; do
   cp "$TARGET_DIR/$PROFILE/$b$EXE" "$OUT/$b-$TRIPLE$EXE"
 done
+# macOS 는 원격 제어를 권한이 붙는 도우미 앱에 넣는다. 데몬 옆의 것은 개발 중에, $OUT 의 것은 설치본(tauri.macos.conf.json)에 쓴다
+case "$TRIPLE" in *apple-darwin*)
+  scripts/bundle-screen-app.sh "$TARGET_DIR/$PROFILE/thuminal-screen" "$TARGET_DIR/$PROFILE" "$PROFILE"
+  rm -rf "$OUT/thuminal-screen.app"
+  cp -R "$TARGET_DIR/$PROFILE/thuminal-screen.app" "$OUT/thuminal-screen.app" ;;
+esac
 echo "준비함: $OUT ($PROFILE, $TRIPLE)"

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
 use thuminal_client::Client;
 use thuminal_protocol::paths::Paths;
@@ -26,9 +27,15 @@ pub async fn run(paths: Paths) -> Result<(), String> {
 
     let mut doors: HashMap<IpAddr, u16> = HashMap::new();
     let mut watchers = host.watchers();
+    let mut check = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = client.closed() => break,
+            // 보는 쪽은 저절로 다시 붙고, 데몬은 그때 새 도우미를 띄운다
+            _ = check.tick() => if adapters::stale(!watchers.borrow().is_empty()) {
+                info!(event = "screen_host_restart");
+                break;
+            },
             changed = watchers.changed() => {
                 if changed.is_err() {
                     break;

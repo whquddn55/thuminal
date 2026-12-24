@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -25,6 +25,25 @@ use tracing::{info, warn};
 const START: Duration = Duration::from_secs(10);
 /// 도우미가 문을 열 때까지
 const LISTEN: Duration = Duration::from_secs(5);
+
+/// 도우미를 띄우는 명령.
+///
+/// macOS 의 화면 기록 · 손쉬운 사용 권한은 "책임 프로세스" 에 붙는다. 데몬이 바로 실행하면 그것이 데몬을 띄운 앱이나 셸이 되므로,
+/// 도우미 앱(`.app`)은 LaunchServices(`open`)로 띄워 도우미 자신이 권한의 주인이 되게 한다
+fn command(helper: &Path, home: &Path, log: &Path) -> tokio::process::Command {
+    if helper.extension().is_none_or(|e| e != "app") {
+        let mut c = tokio::process::Command::new(helper);
+        c.arg("host").arg("--home").arg(home);
+        return c;
+    }
+    // 띄운 앱의 작업 폴더는 `/` 다
+    let whole = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut c = tokio::process::Command::new("/usr/bin/open");
+    // -W 끝날 때까지 기다린다 (도우미가 꺼진 것을 안다), -n 보는 창이 같은 앱으로 떠 있어도 새로 띄운다, -g 앞으로 내지 않는다.
+    // 표준 출력은 이어지지 않아 로그 파일을 알려 준다
+    c.args(["-W", "-n", "-g"]).arg(helper).args(["--args", "host", "--home"]).arg(whole(home)).arg("--log").arg(whole(log));
+    c
+}
 
 /// 원격 연결의 상대. 이 컴퓨터 안의 연결에는 없다
 #[derive(Debug, Clone)]
@@ -110,13 +129,14 @@ impl Screens {
             return Ok(());
         }
         let helper = self.helper.as_ref().ok_or("그 컴퓨터의 thuminal에는 원격 제어가 들어 있지 않아요")?;
-        let log = std::fs::create_dir_all(self.home.join("logs")).and_then(|_| std::fs::File::create(self.home.join("logs/screen.log")));
-        let (out, err) = match log.and_then(|f| Ok((f.try_clone()?, f))) {
+        let log = self.home.join("logs/screen.log");
+        let file = std::fs::create_dir_all(self.home.join("logs")).and_then(|_| std::fs::File::create(&log));
+        let (out, err) = match file.and_then(|f| Ok((f.try_clone()?, f))) {
             Ok((a, b)) => (Stdio::from(a), Stdio::from(b)),
             Err(_) => (Stdio::null(), Stdio::null()),
         };
-        let mut cmd = tokio::process::Command::new(helper);
-        cmd.arg("host").arg("--home").arg(&self.home).stdin(Stdio::null()).stdout(out).stderr(err);
+        let mut cmd = command(helper, &self.home, &log);
+        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
         #[cfg(windows)]
         // 콘솔 창 없이 (CREATE_NO_WINDOW)
         cmd.creation_flags(0x0800_0000);

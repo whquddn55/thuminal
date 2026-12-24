@@ -31,6 +31,9 @@ enum Command {
         /// 데이터 폴더
         #[arg(long)]
         home: Option<PathBuf>,
+        /// 출력을 이어 쓸 파일. macOS 는 LaunchServices 로 띄워 출력이 데몬에 이어지지 않는다
+        #[arg(long)]
+        log: Option<PathBuf>,
     },
     /// 다른 컴퓨터의 화면을 창으로 본다. 예전 접속 토큰이 있으면 환경 변수 THUMINAL_SCREEN_TOKEN 으로 준다
     View {
@@ -43,6 +46,19 @@ enum Command {
     },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
+    /// 화면을 잡고 입력을 넣을 권한이 있는지 JSON 으로 찍는다 (`{"screen":true,"input":false}`). macOS 만 따로 허락을 받는다.
+    /// macOS 의 권한은 띄운 쪽에 붙으므로 도우미의 것을 보려면 `open -n -g thuminal-screen.app --args permissions --out <파일>` 로 띄운다
+    Permissions {
+        /// 없는 권한의 창을 띄운다
+        #[arg(long)]
+        ask: bool,
+        /// 찍는 대신 이 파일에 쓴다
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// 화면 기록 권한이 없으면 실패로 끝난다
+        #[arg(long)]
+        need_screen: bool,
+    },
     /// 화면 잡기 · 코덱 · 소리를 재어 글로 찍는다 (1분 안에 끝난다). 창을 띄우거나 입력을 넣지 않는다
     Probe {
         /// 모니터마다 잡은 첫 화면을 이 폴더에 PNG 로 남긴다. 화면에 뜬 것이 그대로 담긴다
@@ -56,18 +72,35 @@ enum Command {
 
 fn main() {
     let args = Args::parse();
+    if let Command::Host { log: Some(log), .. } = &args.command
+        && let Err(e) = adapters::log_to(log)
+    {
+        eprintln!("{e}");
+    }
     let filter = EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let done = match args.command {
-        Command::Host { home } => host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
+        // 창은 주 스레드에서 스스로 앱 루프를 돌린다
         Command::View { base, name } => view::run(view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() }),
-        Command::Monitors => monitors(),
-        Command::Probe { save, seconds } => probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0))),
+        Command::Permissions { ask, out, need_screen } => permissions(ask, out, need_screen),
+        Command::Host { home, .. } => adapters::run(|| host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home))),
+        Command::Monitors => adapters::run(monitors),
+        Command::Probe { save, seconds } => adapters::run(move || probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0)))),
     };
     if let Err(e) = done {
         eprintln!("{e}");
         std::process::exit(1);
     }
+}
+
+fn permissions(ask: bool, out: Option<PathBuf>, need_screen: bool) -> Result<(), String> {
+    let (screen, input) = adapters::permissions(ask);
+    let text = serde_json::json!({ "screen": screen, "input": input }).to_string();
+    match out {
+        Some(p) => std::fs::write(p, text).map_err(|e| format!("쓰지 못했다: {e}"))?,
+        None => println!("{text}"),
+    }
+    if need_screen && !screen { Err("화면 기록 권한이 없다".into()) } else { Ok(()) }
 }
 
 fn monitors() -> Result<(), String> {

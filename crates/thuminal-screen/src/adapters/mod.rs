@@ -6,3 +6,32 @@
 mod os;
 
 pub use os::{audio, codecs, input, screen};
+#[cfg(target_os = "macos")]
+pub use os::{log_to, permissions, run, stale};
+#[cfg(not(target_os = "macos"))]
+pub use plain::{log_to, permissions, run, stale};
+
+/// 주 스레드 · 권한에 까다롭지 않은 OS
+#[cfg(not(target_os = "macos"))]
+mod plain {
+    use std::path::Path;
+
+    pub fn run(work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        work()
+    }
+
+    /// 도우미가 스스로 끝나 데몬이 새로 띄우게 해야 하나
+    pub fn stale(_watching: bool) -> bool {
+        false
+    }
+
+    /// 데몬이 표준 출력을 로그 파일에 이어 준다
+    pub fn log_to(_: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// 화면을 잡고 입력을 넣는 데 따로 허락받을 것이 없다
+    pub fn permissions(_ask: bool) -> (bool, bool) {
+        (true, true)
+    }
+}

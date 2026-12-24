@@ -23,7 +23,7 @@ impl View {
     /// `base` 는 원격 접속 주소, `token` 은 예전 접속 토큰(없으면 빈 글)
     pub fn open(paths: &Paths, name: &str, base: &str, token: &str) -> std::io::Result<Self> {
         // 설치본이 아니라 복사본을 띄운다. 창을 열어 둔 채로도 앱을 업데이트할 수 있다
-        let bin = crate::runtime::prepare_daemon(paths).with_file_name(format!("thuminal-screen{}", std::env::consts::EXE_SUFFIX));
+        let bin = crate::runtime::screen_bin(&crate::runtime::prepare_daemon(paths));
         std::fs::create_dir_all(paths.logs())?;
         let log = paths.logs().join("screen-view.log");
         let fresh = std::fs::metadata(&log).is_ok_and(|m| m.len() > MAX_LOG);

@@ -18,6 +18,9 @@ use thuminal_protocol::paths::{Paths, RUNTIME_READY as READY};
 
 /// 데몬 옆에 두지만 데몬 빌드 id 에는 들지 않는 것: CLI 와 원격 제어
 const TOOLS: [&str; 2] = ["thuminal", "thuminal-screen"];
+/// macOS 의 원격 제어 도우미 앱. 화면 기록 · 손쉬운 사용 권한이 이 앱(번들 id + 인증서)에 붙는다 (scripts/bundle-screen-app.sh).
+/// 번들째 복사하므로 서명이 그대로라 복사본도 같은 권한을 쓴다
+const SCREEN_APP: &str = "thuminal-screen.app";
 /// `runtime/web` 을 채운 앱 버전
 const WEB_VERSION: &str = ".version";
 
@@ -29,6 +32,16 @@ fn exe(name: &str) -> String {
 /// macOS 는 `Contents/MacOS/../Resources`, Linux(deb · AppImage)는 `usr/bin/../lib/thuminal`, Windows 는 실행 파일 옆이다
 fn bundled_resource(exe_dir: &Path, name: &str, marker: &str) -> Option<PathBuf> {
     ["../Resources", "../lib/thuminal", "."].iter().map(|base| exe_dir.join(base).join(name)).find(|p| p.join(marker).is_file())
+}
+
+/// 도우미 앱 폴더. 설치본은 `Contents/Helpers` 에, 복사본과 개발 빌드는 데몬 옆에 있다. 없으면(다른 OS) `None`
+fn screen_app(dir: &Path) -> Option<PathBuf> {
+    [SCREEN_APP, "../Helpers/thuminal-screen.app"].iter().map(|p| dir.join(p)).find(|p| p.is_dir())
+}
+
+/// 이 데몬과 짝인 원격 제어 실행 파일. macOS 는 도우미 앱 안의 것이라야 Dock 에 이름과 아이콘이 보이고 권한을 함께 쓴다
+pub fn screen_bin(daemon: &Path) -> PathBuf {
+    daemon.parent().and_then(screen_app).map_or_else(|| daemon.with_file_name(exe("thuminal-screen")), |app| app.join("Contents/MacOS/thuminal-screen"))
 }
 
 /// 띄울 데몬 실행 파일. 릴리스 빌드면 설치본 데몬을 `runtime/<빌드 id>/` 로 복사해 그것을 돌려주고 웹 화면도 맞춘다.
@@ -74,6 +87,9 @@ fn stage(paths: &Paths, src: &Path) -> std::io::Result<PathBuf> {
                 unquarantine(&tmp.join(&name));
             }
         }
+        if let Some(app) = screen_app(src) {
+            copy_dir(&app, &tmp.join(SCREEN_APP))?;
+        }
         if let Some(plugin) = bundled_resource(src, "claude-plugin", ".claude-plugin/plugin.json") {
             copy_dir(&plugin, &tmp.join("claude-plugin"))?;
         }
@@ -104,7 +120,8 @@ fn refresh_tools(dir: &Path, src: &Path) {
     }
     // 하나라도 바꾸지 못했으면 버전을 적지 않아 다음에 다시 한다
     // 하나가 안 돼도 나머지는 바꾼다
-    if TOOLS.iter().filter(|t| !refresh_tool(dir, src, &exe(t))).count() == 0 {
+    let missed = TOOLS.iter().filter(|t| !refresh_tool(dir, src, &exe(t))).count();
+    if refresh_screen_app(dir, src) && missed == 0 {
         let _ = std::fs::write(dir.join(READY), version);
         tracing::info!(event = "tools_refreshed", dir = %dir.display(), version);
     }
@@ -144,6 +161,29 @@ fn refresh_tool(dir: &Path, src: &Path, name: &str) -> bool {
         }
     }
     true
+}
+
+/// 도우미 앱을 통째로 바꿔 끼운다. 떠 있는 도우미는 자기 앱이 바뀐 것을 보고 아무도 보지 않을 때 끝난다 (thuminal-screen `host.rs`)
+fn refresh_screen_app(dir: &Path, src: &Path) -> bool {
+    let Some(app) = screen_app(src) else { return true };
+    let dest = dir.join(SCREEN_APP);
+    let tmp = dir.join(format!(".{SCREEN_APP}-new-{}", std::process::id()));
+    let old = dir.join(format!(".{SCREEN_APP}-old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let swapped = copy_dir(&app, &tmp).and_then(|_| {
+        let had = dest.exists() && std::fs::rename(&dest, &old).is_ok();
+        std::fs::rename(&tmp, &dest).inspect_err(|_| {
+            if had {
+                let _ = std::fs::rename(&old, &dest);
+            }
+        })
+    });
+    let _ = std::fs::remove_dir_all(&old);
+    if let Err(e) = &swapped {
+        let _ = std::fs::remove_dir_all(&tmp);
+        tracing::warn!(event = "tool_refresh_failed", name = SCREEN_APP, error = %e);
+    }
+    swapped.is_ok()
 }
 
 /// 설치본 웹 화면을 `runtime/web` 으로 맞춘다. 앱 버전이 같으면 그대로 둔다.
@@ -186,6 +226,7 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
             copy_dir(&e.path(), &target)?;
         } else {
             std::fs::copy(e.path(), &target)?;
+            unquarantine(&target);
         }
     }
     Ok(())
@@ -226,5 +267,27 @@ mod tests {
         std::fs::write(src.join(exe("thuminal")), "newer").unwrap();
         refresh_tools(&dir, &src);
         assert_eq!(std::fs::read_to_string(dir.join(exe("thuminal"))).unwrap(), "new");
+    }
+
+    #[test]
+    fn swaps_the_whole_screen_app() {
+        let t = tempfile::tempdir().unwrap();
+        // 설치본 차림: Contents/MacOS 옆 Contents/Helpers
+        let (dir, src) = (t.path().join("build"), t.path().join("Contents/MacOS"));
+        let bin = "Contents/MacOS/thuminal-screen";
+        let write = |app: &Path, text: &str| {
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            std::fs::write(app.join(bin), text).unwrap();
+        };
+        std::fs::create_dir_all(&src).unwrap();
+        assert_eq!(screen_bin(&src.join("thuminald")), src.join(exe("thuminal-screen")));
+        write(&t.path().join("Contents/Helpers").join(SCREEN_APP), "new");
+        write(&dir.join(SCREEN_APP), "old");
+        // 옛 앱에만 있던 파일은 남지 않는다. 남으면 서명이 깨진다
+        std::fs::write(dir.join(SCREEN_APP).join("Contents/stale"), "x").unwrap();
+        refresh_tools(&dir, &src);
+        assert_eq!(std::fs::read_to_string(screen_bin(&dir.join("thuminald"))).unwrap(), "new");
+        assert!(!dir.join(SCREEN_APP).join("Contents/stale").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "임시 폴더가 남지 않는다");
     }
 }

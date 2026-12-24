@@ -87,15 +87,10 @@ jobs:
         with:
           name: android-apk
           path: apps/web/public/download
-      # 번들에 들어갈 데몬 · CLI 와 원격 접속 웹 화면 (안드로이드 앱이 dist/download 로 들어간다)
-      # 데몬에 폰 알림(FCM) 보내기 키를 넣는다 (push.rs). FCM 보내기 권한만 있는 서비스 계정이다
-      - run: scripts/prepare-sidecars.sh release
-        env:
-          THUMINAL_FCM_KEY: ${{ secrets.FCM_SERVICE_ACCOUNT }}
-      - run: pnpm -C apps/web build
       # macOS 앱 서명 (scripts/make-codesign-cert.sh 의 자체 서명 인증서). 같은 인증서여야 업데이트해도 권한이 이어진다.
       # APPLE_CERTIFICATE 로 tauri 에 맡기면 `find-identity -v`(신뢰된 것만)로 찾아 자체 서명 인증서를 못 찾으므로
-      # 직접 키체인에 넣고 이름만 넘긴다 (codesign 은 신뢰되지 않은 인증서로도 서명한다)
+      # 직접 키체인에 넣고 이름만 넘긴다 (codesign 은 신뢰되지 않은 인증서로도 서명한다).
+      # 다음 단계가 만드는 원격 제어 도우미 앱도 이 인증서로 서명하므로 그보다 먼저 한다
       - name: macOS 서명 인증서
         if: runner.os == 'macOS'
         env:
@@ -113,6 +108,13 @@ jobs:
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
           security find-identity -p codesigning "$kc"
+      # 번들에 들어갈 데몬 · CLI 와 원격 접속 웹 화면 (안드로이드 앱이 dist/download 로 들어간다)
+      # 데몬에 폰 알림(FCM) 보내기 키를 넣는다 (push.rs). FCM 보내기 권한만 있는 서비스 계정이다
+      - run: scripts/prepare-sidecars.sh release
+        env:
+          THUMINAL_FCM_KEY: ${{ secrets.FCM_SERVICE_ACCOUNT }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && 'thuminal codesign' || '' }}
+      - run: pnpm -C apps/web build
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

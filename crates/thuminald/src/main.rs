@@ -72,16 +72,21 @@ fn web_root(paths: &Paths) -> Option<PathBuf> {
     dir.ancestors().find(|a| a.join("apps/web/package.json").is_file()).map(|a| a.join("apps/web/dist"))
 }
 
-/// 화면 도우미. 1. `THUMINAL_SCREEN` 2. 이 데몬 옆의 `thuminal-screen`
+/// 화면 도우미. 1. `THUMINAL_SCREEN` 2. 이 데몬 옆의 `thuminal-screen`. macOS 는 권한이 붙는 도우미 앱(`.app`)을 먼저 찾는다
 fn screen_helper() -> Option<PathBuf> {
-    // 화면 잡기는 아직 Linux(X11)만 있다. 다른 OS 의 도우미는 띄워도 보낼 화면이 없다
-    if !cfg!(target_os = "linux") {
+    // 화면 잡기가 있는 OS 만. 다른 OS 의 도우미는 띄워도 보낼 화면이 없다
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return None;
     }
-    if let Some(p) = std::env::var_os("THUMINAL_SCREEN").map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(p) = std::env::var_os("THUMINAL_SCREEN").map(PathBuf::from).filter(|p| p.exists()) {
         return Some(p);
     }
-    let beside = std::env::current_exe().ok()?.with_file_name(format!("thuminal-screen{}", std::env::consts::EXE_SUFFIX));
+    let exe = std::env::current_exe().ok()?;
+    let app = ["thuminal-screen.app", "../Helpers/thuminal-screen.app"].iter().map(|p| exe.with_file_name(p)).find(|p| p.is_dir());
+    if let Some(app) = app {
+        return dunce::canonicalize(app).ok();
+    }
+    let beside = exe.with_file_name(format!("thuminal-screen{}", std::env::consts::EXE_SUFFIX));
     beside.is_file().then_some(beside)
 }
 
