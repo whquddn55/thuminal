@@ -12,6 +12,8 @@ import type {
   ClaudeModel,
   ClaudeProfile,
   ClaudeProfileModel,
+  Clip,
+  ClipboardStatus,
   AgentImage,
   AgentSettings,
   KeyStep,
@@ -30,6 +32,7 @@ import type {
   RemoteDevice,
   TailnetHost,
   RemoteStatus,
+  ScreenLock,
   ScreenStatus,
   RepoGroup,
   RepoIcon,
@@ -189,6 +192,10 @@ export interface RemoteApi {
   screen(): Promise<ScreenStatus>;
   /** 끄면 보고 있던 상대도 끊긴다 */
   allowScreen(allowed: boolean): Promise<ScreenStatus>;
+  /** 잠금 화면 · 관리자 승인 창까지 제어하기 (데몬 부 버전 `SCREEN_LOCK_PROTOCOL_MINOR` 부터) */
+  screenLock(): Promise<ScreenLock>;
+  /** 이 컴퓨터에 관리자 승인 창이 뜨고, 답할 때까지 기다린다 */
+  setScreenLock(on: boolean): Promise<ScreenLock>;
   /** 보고 있는 상대를 끊는다. id 를 비우면 모두 */
   kickScreen(id?: number): Promise<void>;
 }
@@ -212,6 +219,51 @@ export interface PermissionsApi {
   ask(id: PermissionId): Promise<void>;
   /** 그 권한을 켜는 시스템 설정을 연다 */
   openSettings(id: PermissionId): Promise<void>;
+}
+
+/**
+ * 컴퓨터끼리 클립보드 공유 (데몬 부 버전 `CLIPBOARD_PROTOCOL_MINOR` 부터). 같은 Tailscale 계정으로 확인된 연결만 된다
+ * (토큰으로 붙은 화면은 데몬이 거절한다). 기록이 바뀌면 `clipboard_changed` 가 온다
+ */
+export interface ClipboardApi {
+  status(): Promise<ClipboardStatus>;
+  /** 준 것만 바꾼다. 멈출 때 pauseMinutes 를 비우면 다시 켤 때까지. limit 은 바이트 */
+  set(change: { on?: boolean; paused?: boolean; pauseMinutes?: number; limit?: number }): Promise<ClipboardStatus>;
+  /** 다른 컴퓨터의 공유를 끄고 켠다 (`ClipDevice.id`) */
+  setDevice(device: string, on: boolean): Promise<ClipboardStatus>;
+  /** 최근 것부터. query 는 글 · 파일 이름에서 찾고, pinned 면 고정한 것만 */
+  list(query: string, pinned: boolean, skip: number, limit: number): Promise<{ clips: Clip[]; more: boolean }>;
+  /** 다시 복사한다. 공유하는 컴퓨터 모두의 클립보드에 들어간다 (잠시 멈췄으면 그 컴퓨터에만) */
+  copy(id: number): Promise<void>;
+  /** 모든 컴퓨터의 기록에서 지운다 */
+  remove(ids: number[]): Promise<void>;
+  /** 고정하지 않은 것을 모두 지운다 */
+  clear(): Promise<void>;
+  pin(id: number, pinned: boolean): Promise<void>;
+  /** 저절로 받지 않은 큰 파일을 받는다. stop 이면 받기를 멈춘다 */
+  fetch(id: number, stop?: boolean): Promise<void>;
+  /** 그림. thumb 이면 긴 변을 줄인 작은 그림. data 는 base64 */
+  image(id: number, thumb: boolean): Promise<{ mediaType: string; data: string }>;
+  /** 글 전체 */
+  text(id: number): Promise<string>;
+}
+
+/** 데몬 요청을 보내는 함수로 `ClipboardApi` 를 만든다 (껍데기마다 요청을 보내는 길만 다르다) */
+export function clipboardApi(req: <T>(request: Record<string, unknown>, pick?: (r: Record<string, unknown>) => unknown) => Promise<T>): ClipboardApi {
+  const status = (request: Record<string, unknown>) => req<ClipboardStatus>(request, (r) => r.clipboard);
+  return {
+    status: () => status({ type: "get_clipboard" }),
+    set: (c) => status({ type: "set_clipboard", on: c.on ?? null, paused: c.paused ?? null, pause_minutes: c.pauseMinutes ?? null, limit: c.limit ?? null }),
+    setDevice: (device, on) => status({ type: "set_clipboard_device", device, on }),
+    list: (query, pinned, skip, limit) => req({ type: "list_clips", query, pinned, skip, limit }, (r) => ({ clips: r.clips, more: r.more })),
+    copy: (id) => req({ type: "copy_clip", id }),
+    remove: (ids) => req({ type: "remove_clips", ids, all: false }),
+    clear: () => req({ type: "remove_clips", ids: [], all: true }),
+    pin: (id, pinned) => req({ type: "pin_clip", id, pinned }),
+    fetch: (id, stop = false) => req({ type: "fetch_clip", id, stop }),
+    image: (id, thumb) => req({ type: "clip_image", id, thumb }, (r) => ({ mediaType: String(r.media_type), data: String(r.data) })),
+    text: (id) => req({ type: "clip_text", id }, (r) => String(r.text)),
+  };
 }
 
 /** 원격 호스트 연결 상태 */
@@ -478,6 +530,8 @@ export interface HostApi {
   readonly remote?: RemoteApi;
   /** 이 컴퓨터의 OS 권한 (데스크톱 껍데기의 로컬 데몬만) */
   readonly permissions?: PermissionsApi;
+  /** 컴퓨터끼리 클립보드 공유 */
+  readonly clipboard?: ClipboardApi;
   /** 원격 호스트 관리 (데스크톱 껍데기의 로컬 HostApi 만) */
   readonly hosts?: RemoteHostsApi;
   /** 원격으로 붙은 껍데기(웹)나 원격 호스트 HostApi 인지. 화면이 운영체제 기능(폴더 고르기 등)을 대신할 때 본다 */

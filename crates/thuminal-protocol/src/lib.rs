@@ -4,6 +4,8 @@
 //! 데이터 폴더 위치만 정한다. 그래서 어떤 언어로 클라이언트를 만들어도 이 문서와
 //! 타입만 맞추면 데몬에 붙을 수 있다.
 
+pub mod clipboard;
+pub mod filename;
 pub mod frame;
 pub mod layout;
 pub mod media;
@@ -12,6 +14,7 @@ pub mod paths;
 pub mod screen_service;
 pub mod tickets;
 
+pub use clipboard::*;
 pub use frame::{Frame, FrameError, FrameKind};
 pub use layout::*;
 pub use message::*;
@@ -39,6 +42,8 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 ///     같은 계정 기기는 토큰 없이 붙는다. `BrowserProxy` 응답의 `ticket`, `RemoteStatus` 의 `tailnet_error` · `decided`
 /// 28: 원격 제어 (`OpenScreen` · `GetScreen` · `SetScreen` · `KickScreen` 요청, `ScreenWatchersChanged` 이벤트.
 ///     도우미와 데몬 사이: `ScreenHost` · `ScreenListening` · `ScreenWatchers` 요청, `ScreenAdmit` · `ScreenKick` 이벤트)
+/// 29: 컴퓨터끼리 클립보드 공유 ([`clipboard`]. `GetClipboard` · `ListClips` 등 요청, `ClipboardChanged` · `ClipProgress` 이벤트,
+///     데몬끼리 `SyncClips` · `/api/clip/<해시>`)
 /// 30: 잠든 컴퓨터 깨우기 (`WakeHost` 요청, `TailnetHost.wakeable`, `/api/hello` 의 `cards`, `/api/wake`)
 /// 31: 잠금 화면 · 관리자 승인 창까지 제어하기 (`GetScreenLock` · `SetScreenLock` 요청, `ScreenQuit` 이벤트)
 /// 32: 원격 제어에 필요한 OS 권한 (`ScreenAccess` 요청)
@@ -66,3 +71,5 @@ pub const CLIENT_HEADER: &str = "x-thuminal-client";
 pub const TAILNET_PROTOCOL_MINOR: u32 = 27;
 /// 원격 제어(`open_screen` 요청) 부터
 pub const SCREEN_PROTOCOL_MINOR: u32 = 28;
+/// 클립보드 공유 부터
+pub const CLIPBOARD_PROTOCOL_MINOR: u32 = 29;

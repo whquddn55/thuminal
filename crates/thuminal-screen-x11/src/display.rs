@@ -208,7 +208,7 @@ type Auth = (Vec<u8>, Vec<u8>);
 
 /// X 서버에 붙을 때 쓸 열쇠를 찾는다
 #[derive(Default)]
-pub(crate) struct Keys {
+pub struct Keys {
     /// 도는 프로세스가 쓰는 서버 번호와 열쇠 파일. 프로세스가 많으면 훑는 데 0.1초쯤 걸려, 필요할 때 한 번만 읽고 서버들이 함께 쓴다
     running: Option<Vec<(u32, PathBuf)>>,
 }

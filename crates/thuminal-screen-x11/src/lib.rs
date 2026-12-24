@@ -9,5 +9,5 @@ mod display;
 mod fit;
 mod input;
 
-pub use display::X11;
+pub use display::{Display, Keys, X11};
 pub use input::X11Input;

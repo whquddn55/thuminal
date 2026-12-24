@@ -9,6 +9,7 @@ pub mod browser_proxy;
 pub mod chat;
 pub mod claude_models;
 pub mod claude_stream;
+pub mod clipboard;
 pub mod exec;
 pub mod images;
 pub mod interrupt;
@@ -56,7 +57,7 @@ pub struct DaemonConfig {
     pub web_root: Option<std::path::PathBuf>,
     /// 같은 Tailscale 계정의 기기를 알아보는 길. 없으면 원격 접속은 토큰으로만 연다
     pub tailnet: Option<Arc<dyn tailnet::Tailnet>>,
-    /// 화면 도우미(`thuminal-screen host`)를 띄우는 길. 없으면 원격 제어를 받지 않는다
+    /// 화면 · 클립보드 도우미(`thuminal-screen`)를 띄우는 길. 없으면 원격 제어를 받지 않고, 이 컴퓨터의 클립보드를 읽고 쓰지 않는다
     pub screen_helper: Option<Arc<dyn screen_helper::ScreenHelper>>,
 }
 
@@ -97,8 +98,9 @@ impl Daemon {
         info!(event = "daemon_started", pid = std::process::id(), socket = %thuminal_ipc::display(&socket), engine = manager.engine_name());
         let teams = teams::Teams::new(manager.clone());
         let remote = remote::Remote::load(&paths.home, config.web_root, config.tailnet);
+        let clipboard = clipboard::Clipboard::new(paths.home.clone(), config.screen_helper.clone(), workspace.computer_name(), manager.events.clone());
         let screens = screen::Screens::new(paths.home.clone(), config.screen_helper, manager.events.clone());
-        Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote, screens), listener, paths, _lock: lock })
+        Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote, screens, clipboard), listener, paths, _lock: lock })
     }
 
     pub async fn run(self) {
@@ -112,6 +114,7 @@ impl Daemon {
         let remote = tokio::spawn(remote::watch(server.clone()));
         let tailnet = tokio::spawn(tailnet::watch(server.clone()));
         let push = tokio::spawn(push::watch(server.clone()));
+        let clipboard = tokio::spawn(clipboard::watch(server.clone()));
         let worktrees = tokio::spawn(worktree_watch::watch(server.clone()));
         let chats = tokio::spawn(chat_loop(server.manager.clone()));
         let saver = tokio::spawn(save_loop(server.manager.clone(), server.layouts.clone(), persist.clone()));
@@ -123,6 +126,7 @@ impl Daemon {
         remote.abort();
         tailnet.abort();
         push.abort();
+        clipboard.abort();
         worktrees.abort();
         // 저장 작업이 다른 스레드에서 쓰는 중일 수 있다. 끝난 뒤에 지우거나 남긴다
         let _ = saver.await;
@@ -156,6 +160,7 @@ async fn save_loop(manager: Arc<manager::Manager>, layouts: Arc<layout::Layouts>
         tokio::select! {
             e = events.recv() => match e {
                 // 대화 기록이 자란 것은 남길 세션 정보가 아니다
+                Ok(e) if clipboard::is_event(&e) => {}
                 Ok(thuminal_protocol::Event::AgentChatChanged { .. } | thuminal_protocol::Event::AgentChatPatch { .. } | thuminal_protocol::Event::ChatDraftChanged { .. }) => {}
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => dirty = true,
                 Err(_) => return,

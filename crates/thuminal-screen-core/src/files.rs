@@ -15,18 +15,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 use quinn::{Connection, RecvStream, SendStream, VarInt, WriteError};
 use serde::{Deserialize, Serialize};
+use thuminal_protocol::filename::{safe_file_name, split_extension};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tracing::{info, warn};
-use unicode_normalization::UnicodeNormalization;
 
 use crate::wire::{read_message, write_message};
 
 const CHUNK: usize = 256 * 1024;
 /// 왕복 시간이 가장 짧던 때보다 이만큼 늘면 길이 막힌 것이라 잠깐 쉰다. 그대로 밀어 넣으면 키와 마우스가 함께 늦는다
 const CROWDED: Duration = Duration::from_millis(40);
-/// 파일 이름의 한도 (바이트). Linux 는 255 인데 `(1)` 을 붙일 자리를 남긴다
-const LONGEST: usize = 240;
 const TEMP: &str = ".thuminal-drop-";
 const LOST: &str = "연결이 끊겨 다 보내지 못했어요";
 
@@ -314,7 +312,7 @@ fn take(on: &Handle, rx: &mut RecvStream, folders: &Folders) -> Outcome<Vec<Stri
         };
         let (name, parent) = path.split_last().ok_or("이름이 없는 파일이 왔어요")?;
         let parent = made.get(parent).ok_or("폴더보다 안에 든 파일이 먼저 왔어요")?;
-        let name = clean(name, cfg!(windows));
+        let name = safe_file_name(name, cfg!(windows));
         let at = free(parent, &name, is_folder);
         let failed = |e: io::Error| format!("그 컴퓨터에 ‘{name}’ 파일을 쓰지 못했어요: {}", reason(&e));
         if path.len() == 1 {
@@ -386,52 +384,12 @@ fn sweep(folder: &Path) {
 
 /// 이 폴더에 아직 없는 이름. 있으면 `이름 (1).png` 처럼 붙인다
 fn free(folder: &Path, name: &str, is_folder: bool) -> PathBuf {
-    let (stem, ext) = if is_folder { (name, "") } else { split(name) };
+    let (stem, ext) = if is_folder { (name, "") } else { split_extension(name) };
     std::iter::once(name.to_string())
         .chain((1..).map(|n| format!("{stem} ({n}){ext}")))
         .map(|n| folder.join(n))
         .find(|p| p.symlink_metadata().is_err())
         .unwrap()
-}
-
-/// 확장자(점까지)를 가른다. `.bashrc` 는 이름뿐이다
-fn split(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(i) if i > 0 => name.split_at(i),
-        _ => (name, ""),
-    }
-}
-
-/// 이 컴퓨터에서 쓸 수 있는 이름으로 고친다
-fn clean(name: &str, windows: bool) -> String {
-    // 맥은 한글을 자모로 풀어 적기도 한다. 그대로 두면 다른 OS 에서 ㅎㅏㄴㄱㅡㄹ 로 보인다
-    let mut s: String = name
-        .nfc()
-        // 글 방향을 뒤집는 글자는 확장자를 속여 보이게 한다
-        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        .map(|c| if c == '/' || c.is_control() || (windows && matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')) { '_' } else { c })
-        .collect();
-    if windows {
-        s.truncate(s.trim_end_matches(['.', ' ']).len());
-        let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-        let port = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
-        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || port("COM") || port("LPT") {
-            s.insert(0, '_');
-        }
-    }
-    if matches!(s.as_str(), "" | "." | "..") {
-        return "_".into();
-    }
-    if s.len() > LONGEST {
-        let (stem, ext) = split(&s);
-        let ext = if ext.len() < 32 { ext } else { "" };
-        let mut end = LONGEST - ext.len();
-        while !stem.is_char_boundary(end.min(stem.len())) {
-            end -= 1;
-        }
-        s = format!("{}{ext}", &stem[..end.min(stem.len())]);
-    }
-    s
 }
 
 /// OS 가 준 오류를 사람이 읽을 말로
@@ -625,27 +583,4 @@ mod tests {
         assert!(why.starts_with("그 컴퓨터에 폴더를 만들지 못했어요"), "{why}");
     }
 
-    #[test]
-    fn names_are_made_safe() {
-        for (from, unix, windows) in [
-            ("보고서.pdf", "보고서.pdf", "보고서.pdf"),
-            ("\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.txt", "한글.txt", "한글.txt"),
-            ("../../etc/passwd", ".._.._etc_passwd", ".._.._etc_passwd"),
-            ("..", "..", "_"),
-            ("a:b?.txt", "a:b?.txt", "a_b_.txt"),
-            ("con.txt", "con.txt", "_con.txt"),
-            ("com1", "com1", "_com1"),
-            ("common.txt", "common.txt", "common.txt"),
-            ("끝 점. ", "끝 점. ", "끝 점"),
-            ("fdp.\u{202e}exe", "fdp.exe", "fdp.exe"),
-        ] {
-            let unix = if unix == ".." { "_" } else { unix };
-            assert_eq!(clean(from, false), unix);
-            assert_eq!(clean(from, true), windows);
-        }
-        let long = clean(&format!("{}.png", "가".repeat(200)), false);
-        assert!(long.len() <= LONGEST && long.ends_with("가.png"), "{long}");
-        assert_eq!(split(".bashrc"), (".bashrc", ""));
-        assert_eq!(split("a.tar.gz"), ("a.tar", ".gz"));
-    }
 }

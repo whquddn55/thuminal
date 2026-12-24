@@ -36,13 +36,14 @@ crates/thuminal-daemon (thuminald)
       │    └─ crates/thuminal-vcs-git    (git 명령 어댑터)
       └─ crates/thuminal-protocol        (메시지, 프레이밍, 버전. 입출력 없음)
 
-crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
+crates/thuminal-screen (원격 제어 · 클립보드. host = 화면을 내는 도우미, clipboard = 클립보드 도우미. 둘 다 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
       ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
       ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
       ├─ crates/thuminal-screen-wayland  (Wayland 어댑터: 포털 + PipeWire)
       ├─ crates/thuminal-screen-service  (잠금 화면까지 보는 권한 높은 도우미. 권한을 다루는 코드는 여기만 둔다)
       ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
       ├─ crates/thuminal-codec-vaapi     (Linux 그래픽 카드로 만드는 H.264. 안 되면 소프트웨어로)
+      ├─ crates/thuminal-clipboard       (클립보드 인터페이스. 어댑터는 -x11, 뼈대만 있는 -windows · -macos)
       └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
 
 crates/thuminal-tailnet  (`tailscale status` 읽기. 데몬은 같은 계정인지, 보는 창은 직접 연결인지 본다)
@@ -63,6 +64,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), Wayland (포털 RemoteDesktop · ScreenCast + PipeWire), macOS (ScreenCaptureKit · CGEvent), Windows (WGC · DXGI · GDI, SendInput) | |
 | 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, VA-API (Linux 인코더), VideoToolbox (macOS, H.264 · HEVC), Media Foundation (Windows, H.264 · HEVC) | NVENC |
 | 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), ScreenCaptureKit, WASAPI(Windows 소리 잡기), Opus, cpal(보는 쪽 macOS · Windows) | |
+| 클립보드 | `thuminal_clipboard::ClipboardBackend` | X11 (XFixes · INCR) | Windows, macOS, Wayland |
 
 ## 데몬 (`thuminald`)
 
@@ -215,7 +217,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **Windows 코덱**은 Media Foundation 의 하드웨어 인코더를 먼저 쓴다 (`src/codec/`). 드라이버가 된다고 하는 것을 믿지 않고 진짜 화면 몇 장으로 써 본 뒤 고르며, 도중에 오류가 나면 새로 고른다. 화면이 있는 GPU → 다른 GPU → OpenH264 차례다. 디코더도 내장 견본이 풀린 것만 된다고 알린다. `THUMINAL_SCREEN_CODEC=cpu` 이면 하드웨어를 쓰지 않는다.
 - **Windows 키보드**: 보는 창에 포커스가 있으면 저수준 훅으로 키를 모두 받아 Alt+Tab · Win · Alt+F4 · Ctrl+Esc 도 넘긴다 (`src/keygrab.rs`). Win+L 과 Ctrl+Alt+Del 은 Windows 가 프로그램에 주지 않는다. 같은 프로세스가 raw input 을 등록하면 훅이 불리지 않아 winit 의 장치 이벤트를 끈다. 관리자 권한으로 뜬 창에는 사용자 권한 도우미가 입력을 넣지 못하고 까닭을 알린다.
 - **Windows 방화벽**: 묻지 않는다. Tailscale 이 제 주소로 오는 것을 모두 받는 규칙(`Tailscale-In`)을 넣어 두고, 도우미는 상대가 붙어 온 그 주소에서만 받는다. 이 규칙이 없으면(로컬 네트워크 접속) 처음 온 UDP 에 확인 창이 뜨고, 허용할 때까지 막힌다. 설치본이 사용자 권한으로 깔려 규칙을 대신 넣지 못한다.
-- **권한 확인** (`ui/src/Permissions.tsx`): 이 컴퓨터에서 사용자가 허용해야 하는 것을 첫 실행 때 창으로 한 번(`localStorage` `thuminal.permissions-seen`), 그 뒤에는 설정 → 권한에서 보인다. macOS 는 알림 · 화면 기록 · 손쉬운 사용, Windows 는 알림 · 방화벽이고, 허용할 것이 없는 OS(Linux)는 창을 띄우지 않는다. 첫 실행 창이 닫힌 뒤에야 원격 접속을 켤지 묻는다. 알림은 앱에 붙는 권한이라 껍데기가 읽고(`src-tauri/src/permissions.rs`), 나머지는 도우미에 붙어 데몬이 `thuminal-screen permissions` 를 새로 띄워 묻는다 (`screen_access` 요청, 부 버전 32. 묻는 창을 띄우는 `ask` 는 원격 연결에서 받지 않는다). 상태를 읽을 때는 창이 뜨지 않고, 사용자가 [허용하기]를 누를 때만 뜬다. macOS 는 화면 기록을 한 번만 물으므로 그 뒤에는 단추가 [설정 열기]로 바뀐다. Windows 방화벽은 켜진 규칙 가운데 Tailscale 주소로 오는 UDP 를 받는 것이 있는지 읽기만 한다 (`thuminal-screen-windows/src/firewall.rs`).
+- **권한 확인** (`ui/src/Permissions.tsx`): 이 컴퓨터에서 사용자가 허용해야 하는 것을 첫 실행 때 창으로 한 번(`localStorage` `thuminal.permissions-seen`), 그 뒤에는 설정 → 권한에서 보인다. macOS 는 알림 · 화면 기록 · 손쉬운 사용, Windows 는 알림 · 방화벽이고, 허용할 것이 없는 OS(Linux)와 아직 확인하지 못하는 때(Tailscale 이 꺼진 Windows 의 방화벽)는 창을 띄우지 않는다. 첫 실행 창이 닫힌 뒤에 원격 접속을 켤지, 그다음 클립보드를 나눌지 하나씩 묻는다 (`store.ts` `askNext`). 알림은 앱에 붙는 권한이라 껍데기가 읽고(`src-tauri/src/permissions.rs`), 나머지는 도우미에 붙어 데몬이 `thuminal-screen permissions` 를 새로 띄워 묻는다 (`screen_access` 요청, 부 버전 32. 묻는 창을 띄우는 `ask` 는 원격 연결에서 받지 않는다). 상태를 읽을 때는 창이 뜨지 않고, 사용자가 [허용하기]를 누를 때만 뜬다. macOS 는 화면 기록을 한 번만 물으므로 그 뒤에는 단추가 [설정 열기]로 바뀐다. Windows 방화벽은 켜진 규칙 가운데 Tailscale 주소로 오는 UDP 를 받는 것이 있는지 읽기만 한다 (`thuminal-screen-windows/src/firewall.rs`).
 - **잠금 화면 · 관리자 승인 창 (Windows)**: 처음엔 꺼져 있다. 사용자 권한 도우미는 볼 수 없어 까닭을 알린다. `set_screen_lock`(부 버전 31, 로컬 연결만)으로 켜면 관리자 승인을 한 번 받아 SYSTEM 서비스를 깔고, 끄면 바꾼 것을 모두 되돌린다. 데몬은 도우미가 필요할 때 서비스에 먼저 부탁하고, 없거나 거절하거나 금방 죽으면 사용자 권한 도우미를 띄운다 (`daemon/src/screen_helper.rs` 의 `ScreenHelper`, Windows 어댑터는 `thuminald/src/screen_service.rs`).
   ```
   thuminal-screen service run     서비스 (세션 0, SYSTEM). 화면은 만지지 않는다. 도우미를 띄우고 Ctrl+Alt+Del(SendSAS)을 보낸다
@@ -233,6 +235,25 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
 - **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. `-p thuminal-screen-wayland` 는 가짜 포털로 허용 · 거절 · 멈춤을 본다 (`dbus-daemon` 이 있어야 하고, 그림은 보지 않는다). 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있고, 비워 두면(`THUMINAL_X11_DISPLAYS=`) Wayland 만 본다. `cargo test -p thuminal-screen-macos` 의 `live` 는 자기 창을 띄워 잡고 그 창에 키 · 한글을 넣어 본다. 문서에 없는 `CGVirtualDisplay` 로 Retina 모니터를 하나 더 꽂아 배율 2 의 화소 · 자리 · 키와, 뺐다 꽂아도 이어지는지도 본다 (이 클래스는 시험에서만 쓴다). 포인터와 입력 소스를 움직이므로 CI 나 `THUMINAL_LIVE=1` 에서만 돈다. 브랜치 `feat/screen-macos*` · `feat/screen-windows*` 에 push 하면 `screen.yml` 이 그 OS 에서 이것들을 돌린다. 서비스를 실제로 까는 시험(`thuminal-screen-service/tests/installed`)은 사용자 암호와 정책까지 바꾸므로 CI 의 Windows 에서만 돈다. 컨테이너 하나를 tailnet 의 다른 기기로 삼아 잠금 화면을 풀고 승인 창에 답한다.
 
+### 클립보드 공유 (한 컴퓨터에서 복사, 다른 컴퓨터에서 붙여 넣기)
+
+```
+복사한 프로그램 → thuminal-screen clipboard → 데몬 ⇄ (/ws, 없는 것만 당기기) ⇄ 다른 데몬 → 도우미 → 붙여 넣는 프로그램
+                                               └ 그림 · 파일 내용은 뒤에서 /api/clip/<해시>
+```
+
+- **중앙 서버가 없다.** 데몬마다 기록 전체를 든다 (`daemon/src/clipboard/`, `clipboard.sqlite` + 해시 이름 파일). 변화(복사 · 지우기 · 고정)는 (기기 id, 순번)으로 가리키고, 데몬끼리 "기기마다 몇 번까지 봤는지"를 견줘 없는 것만 당겨 간다. 받은 것도 다시 넘겨주므로 복사한 컴퓨터가 꺼져 있어도 다른 컴퓨터에게서 받는다. 꺼져 있던 컴퓨터는 켜지면 같은 길로 따라잡는다.
+- **누구와 나누는가**: 같은 Tailscale 계정으로 확인한 컴퓨터뿐이다. 옛 토큰으로 붙은 상대는 요청 · 이벤트 · `/api/clip` 모두 받지 못한다 (`RemotePeer.account`).
+- **처음에는 꺼져 있고 화면이 한 번 묻는다.** 복사한 비밀번호 · 토큰이 모든 컴퓨터의 디스크에 남을 수 있어서다. 한 컴퓨터에서 켜면 아직 정하지 않은 컴퓨터도 함께 켜지고, 끈 적이 있는 컴퓨터는 그대로다. 컴퓨터마다 켜고 끈 것은 모든 컴퓨터에 퍼진다(마지막에 바꾼 것이 이긴다). 꺼진 컴퓨터에는 아무도 기록을 주지 않는다. 비밀번호 관리자가 비밀로 표시한 것은 읽지 않는다.
+- **"가장 최근"은 시계가 어긋나도 맞는다**: 시각 대신 "몇 ms 전"을 보내고 받는 쪽이 자기 시계로 바꾼다. 2초 안에 겹친 복사는 램포트 시계로 가려 모든 컴퓨터가 같은 답을 낸다. 클립보드에는 가장 최근 복사이면서 그 컴퓨터의 클립보드가 마지막으로 바뀐 뒤의 것만 넣는다 (비밀을 복사한 뒤 옛것이 덮지 않는다).
+- **되돌아오지 않게**: 어댑터는 자기가 넣은 것을 알리지 않고, 데몬은 내용의 지문(글자 · 화소 · 파일 해시)이 같으면 기록하지 않는다.
+- **파일 · 영상**: 목록에 이름과 크기를 먼저 싣는다. 합쳐서 200MB 까지는 보내는 쪽이 복사할 때 내용을 담아 두고 받는 쪽이 저절로 받는다. 더 크면 원래 자리에서 바로 내주고 [받기]를 눌러야 받는다 (그사이 파일이 바뀌면 주지 않는다). 4MB 씩 이어받고, 다 받으면 `clipboard/files/` 에 폴더 구조대로 펼쳐 파일로 넣는다. 다른 컴퓨터가 준 이름은 조각마다 걸러 그 폴더를 빠져나가지 못한다.
+- **한도**: 30일, 2GB(설정에서 바꾼다). 디스크 여유가 5GB 아래면 100MB. 고정하지 않은 것 가운데 오래된 것부터 그 컴퓨터에서만 지운다. 사용자가 지우면 모든 컴퓨터의 기록과, 우리가 넣어 둔 클립보드에서도 지운다.
+- **도우미**(`thuminal-screen clipboard`)는 공유가 켜진 동안만 돈다. X11 은 넣은 프로그램이 살아 있어야 붙여 넣을 수 있어, 데몬이 꺼지거나 업데이트되어도 넣은 것이 클립보드에 있는 동안 남아 있다. X 서버가 여럿이면 한 클립보드로 다룬다 (`THUMINAL_X11_DISPLAYS` 로 고를 수 있다).
+- 지금 클립보드를 읽고 쓰는 것은 Linux X11 뿐이다. 다른 OS 는 기록을 맞추고 보기만 한다. 어댑터가 지킬 것은 `thuminal-clipboard` 의 모듈 설명에 있다.
+- **화면** (`ui/src/clipboard/`): 기록 창(⌥⌘V, 사이드바 맨 아래 단추), 설정 → 클립보드, 폰 메뉴의 [클립보드 기록]. 상태는 root 모델 하나가 들고(`clipboard`), 데몬이 옛 버전이거나 토큰으로 붙은 화면이면 모두 감춘다. 데스크톱의 [복사]는 데몬이 넣고(다른 컴퓨터에도 들어간다), 폰 · 웹의 [복사]는 글을 그 기기에 넣는다. 켜는 물음은 나눌 컴퓨터가 있을 때 데스크톱에서 한 번만 뜬다.
+- **시험**: `cargo test -p thuminal-screen --test clipboard` 가 데몬과 Xvfb 를 여럿 띄워 끝에서 끝까지 본다.
+
 ## 데이터 폴더
 
 `~/Library/Application Support/thuminal/` (환경 변수 `THUMINAL_HOME` 으로 바꿀 수 있다. 시험은 임시 폴더를 쓴다).
@@ -242,6 +263,8 @@ daemon-v1.sock      데몬 소켓
 daemon-v1.lock      한 개만 뜨게 하는 잠금 + pid
 logs/daemon.log     JSON 한 줄 로그
 logs/screen.log     원격 제어 도우미 로그 (`screen-view.log` 는 보는 창)
+logs/clipboard.log  클립보드 도우미 로그
+clipboard.sqlite    클립보드 기록 (0600). 내용은 clipboard/ (0700): blobs/ 해시 이름 파일, part/ 받는 중, files/ 붙여 넣게 펼친 것, in/ 도우미가 넘기는 그림
 wake.json           깨울 때 쓸 다른 컴퓨터들의 랜카드 주소
 screen-view.json    원격 제어 창에서 고른 화질 · 소리 · 단축키 설정
 workspace.json      등록한 저장소, 워크트리 이름·고정·부모·그룹, 사이드바 워크스페이스(groups), 워크트리 그룹(worktree_groups)
@@ -273,6 +296,7 @@ shell/              셸 통합 파일, claude 실행기(claude-launch), 프로�
 - `ps [-a] [--json]`: 세션마다 셸 pid · CPU · 메모리 · 연 포트(`-a` 면 그 밑 프로세스까지), 데몬 자신, LISTEN 포트와 붙인 곳(세션 · 워크트리 · 근거). 요청 `list_processes` 하나와 제목을 찍을 세션 목록 하나
 - `remote status|on|off|url|rotate|rm <id>`: 원격 접속 켜기·끄기, 접속 주소 보기(`pair` 도 같다), 토큰 바꾸기, 예전 기기 토큰 지우기
 - `--host <컴퓨터> screen`: 그 컴퓨터의 화면을 보고 조작하는 창을 연다. `screen [on|off|kick]` 은 이 컴퓨터를 누가 보고 있는지, 허용 여부, 끊기
+- `clip ls|show|copy|fetch|pin|rm`: 컴퓨터끼리 함께 쓰는 클립보드 기록 보기 · 다시 복사 · 받기 · 고정 · 지우기. `clip pause [분]|resume|on|off|status` 는 이 컴퓨터의 공유 설정. 기록 번호는 데몬마다 다르다
 - `repo …`, `wt …`: 저장소 등록, 워크트리 만들기·지우기·상태. `wt rm --force` 는 워크트리만, `--delete-branch` 는 합친 브랜치만 지우고, 합치지 않은 브랜치는 `--force-branch` 를 줘야 지운다. `wt new --name` · `wt set --name/--pin/--unpin` 은 사이드바 이름·고정을 바꾼다 (`update_worktree`)
 
 ## 화면 (`packages/ui`)

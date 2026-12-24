@@ -2,12 +2,12 @@
 //!
 //! 앱 버전은 릴리스마다 바뀌지만 데몬 코드는 그대로일 때가 많다. 앱은 업데이트 뒤 떠 있는 데몬의 빌드 id 가
 //! 자기 것과 다를 때만 데몬을 다시 시작한다 (다시 시작하면 터미널에서 돌던 프로그램이 끝난다).
-//! 해시에 넣는 것: `crates/` (데몬이 쓰지 않는 CLI · 클라이언트와 시험 폴더 빼고), 데몬이 시작할 때 짜는 claude 플러그인 `plugins/`,
+//! 해시에 넣는 것: `crates/` (데몬이 쓰지 않는 CLI 와 시험 폴더 빼고. 클라이언트는 데몬끼리 붙을 때 쓴다), 데몬이 시작할 때 짜는 claude 플러그인 `plugins/`,
 //! 버전 줄을 뺀 `Cargo.toml` · `Cargo.lock`. 줄바꿈은 LF 로 맞춘다 (Windows checkout 의 CRLF).
 
 use std::path::{Path, PathBuf};
 
-/// 해시에서 빼는 폴더 · 파일 이름. 원격 제어(`thuminal-screen` 과 그 부품)는 데몬과 다른 프로세스라 바뀌어도 데몬을 다시 시작하지 않는다
+/// 해시에서 빼는 폴더 · 파일 이름
 const SKIP: &[&str] = &[
     "target",
     "tests",
@@ -18,10 +18,9 @@ const SKIP: &[&str] = &[
     ".git",
     ".DS_Store",
     "thuminal-cli",
-    "thuminal-client",
 ];
-/// 원격 제어 크레이트. 데몬에 들지 않아 바뀌어도 데몬을 다시 시작하지 않는다
-const SKIP_PREFIX: &[&str] = &["thuminal-screen", "thuminal-codec", "thuminal-audio"];
+/// 원격 제어와 클립보드 도우미 크레이트. 데몬에 들지 않아 바뀌어도 데몬을 다시 시작하지 않는다
+const SKIP_PREFIX: &[&str] = &["thuminal-screen", "thuminal-codec", "thuminal-audio", "thuminal-clipboard"];
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };

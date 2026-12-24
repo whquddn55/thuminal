@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use thuminal_clipboard::ClipboardBackend;
+use thuminal_clipboard_windows::Clipboard;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_protocol::{ScreenAccess, ScreenGrant};
 use thuminal_screen_core::host::InputFactory;
@@ -34,4 +36,8 @@ pub fn permissions(_ask: Option<ScreenGrant>) -> ScreenAccess {
         None
     });
     ScreenAccess { inbound, ..Default::default() }
+}
+
+pub fn clipboard() -> Arc<dyn ClipboardBackend> {
+    Arc::new(Clipboard)
 }

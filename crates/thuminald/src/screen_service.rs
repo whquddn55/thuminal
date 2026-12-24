@@ -60,6 +60,11 @@ impl ScreenHelper for ServiceHelper {
         self.user.access(home, ask)
     }
 
+    /// 클립보드는 로그인한 사용자의 것이라 늘 사용자 권한으로 다룬다
+    fn clipboard(&self, home: &Path) -> tokio::process::Command {
+        self.user.clipboard(home)
+    }
+
     fn fallback(&self) -> Option<Arc<dyn ScreenHelper>> {
         Some(self.user.clone())
     }

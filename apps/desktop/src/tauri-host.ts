@@ -12,7 +12,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { ACCESS_PROTOCOL_MINOR, FileConflictError, agentSettingsState } from "@thuminal/term-core";
+import { ACCESS_PROTOCOL_MINOR, FileConflictError, agentSettingsState, clipboardApi } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
@@ -58,6 +58,7 @@ import type {
   RemoteHostsApi,
   RemoteStatus,
   ScreenAccess,
+  ScreenLock,
   ScreenStatus,
   RepoGroup,
   RepoIcon,
@@ -204,6 +205,8 @@ export class TauriHostApi implements HostApi {
         removeDevice: (id) => this.req<RemoteStatus>({ type: "remove_remote_device", id }, (r) => r.remote),
         screen: () => this.req<ScreenStatus>({ type: "get_screen" }, (r) => r.screen),
         allowScreen: (allowed) => this.req<ScreenStatus>({ type: "set_screen", allowed }, (r) => r.screen),
+        screenLock: () => this.req<ScreenLock>({ type: "get_screen_lock" }, (r) => r.lock),
+        setScreenLock: (on) => this.req<ScreenLock>({ type: "set_screen_lock", on }, (r) => r.lock),
         kickScreen: (id) => this.req<void>({ type: "kick_screen", id: id ?? null }, () => undefined),
       };
     }
@@ -236,6 +239,8 @@ export class TauriHostApi implements HostApi {
     const { x, y, w, h } = this.at(r);
     return [x, y, w, h];
   };
+
+  readonly clipboard = clipboardApi((request, pick) => this.req(request, pick));
 
   readonly git: GitApi = {
     status: (worktree) => this.req<GitStatus>({ type: "git_status", worktree }, (r) => r.status),

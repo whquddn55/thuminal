@@ -118,6 +118,10 @@ function runAction(root: AppModel, model: AppModel, id: string, digit: number): 
       return void root.toggleFloating();
     case "floatingMax":
       return void root.toggleFloating(true);
+    case "clipboard":
+      // 데몬이 옛 버전이면 없는 기능이다
+      if (!s.clipboard) return false;
+      return root.setDialog({ kind: "clipboard" });
     case "settings":
       return root.setDialog({ kind: "settings" });
     case "tabN":

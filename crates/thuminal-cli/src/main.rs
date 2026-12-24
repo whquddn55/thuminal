@@ -6,6 +6,7 @@
 
 mod agy;
 mod attach;
+mod clip;
 mod guard;
 mod layout;
 mod profile;
@@ -65,6 +66,9 @@ enum Command {
         /// on · off: 다른 컴퓨터가 이 컴퓨터를 제어해도 되는지, kick: 지금 보고 있는 상대를 끊는다
         action: Option<ScreenAction>,
     },
+    /// 컴퓨터끼리 함께 쓰는 클립보드 기록 (예: thuminal clip ls, thuminal clip copy 12)
+    #[command(subcommand)]
+    Clip(clip::ClipCmd),
     /// 앱에 등록한 다른 컴퓨터 (`--host` 로 고른다)
     #[command(subcommand)]
     Host(HostCmd),
@@ -1055,6 +1059,7 @@ async fn run(cli: Cli) -> Res<ExitCode> {
         }
         Command::Remote(cmd) => remote_cmd(&connect().await?, cmd).await?,
         Command::Screen { action } => screen_cmd(action).await?,
+        Command::Clip(cmd) => clip::run(&connect().await?, cmd).await?,
         Command::Host(HostCmd::Ls { json }) => host_ls(json).await?,
         Command::Host(HostCmd::Wake { name }) => host_wake(&name).await?,
         Command::Run { cwd, timeout, stdin, json, command } => return run_command(cwd, timeout, stdin, json, command).await,

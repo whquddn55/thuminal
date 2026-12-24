@@ -12,7 +12,7 @@
 // - 잠깐 가려졌다 돌아오면 `status` 요청으로 살아 있는지 보고(`PROBE_MS` 안에 답이 없으면) 바로 새로 붙는다.
 // - 붙기(`CONNECT_MS`)와 기기 확인(`CHECK_MS`)에도 시간 한도를 둔다. 망이 끊긴 곳에서는 둘 다 한참 걸려 멈춘 것처럼 보였다.
 
-import { FileConflictError, agentSettingsState } from "@thuminal/term-core";
+import { FileConflictError, agentSettingsState, clipboardApi } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
@@ -316,6 +316,8 @@ export class WebHostApi implements HostApi {
     await this.connect();
     return pick(await this.send(request)) as T;
   }
+
+  readonly clipboard = clipboardApi((request, pick) => this.req(request, pick));
 
   readonly git: GitApi = {
     status: (worktree) => this.req<GitStatus>({ type: "git_status", worktree }, (r) => r.status),

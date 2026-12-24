@@ -2,6 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use thuminal_clipboard::ClipboardBackend;
+use thuminal_clipboard_macos::Clipboard;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_protocol::{ScreenAccess, ScreenGrant};
 use thuminal_screen_core::host::InputFactory;
@@ -36,7 +38,7 @@ pub fn run(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result
 }
 
 /// 보는 창을 시작하기 전에. 띄운 앱이 아니라 도우미 앱의 권한을 쓰게 한다. 스레드를 만들기 전에 부른다
-pub fn prepare_view() {
+pub fn own_permissions() {
     app::own_permissions();
 }
 
@@ -68,4 +70,8 @@ pub fn permissions(ask: Option<ScreenGrant>) -> ScreenAccess {
     }
     let now = access::now();
     ScreenAccess { screen: Some(now.screen), input: Some(now.input), inbound: None }
+}
+
+pub fn clipboard() -> Arc<dyn ClipboardBackend> {
+    Arc::new(Clipboard)
 }

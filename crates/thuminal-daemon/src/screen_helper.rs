@@ -1,4 +1,4 @@
-//! 화면 도우미(`thuminal-screen host`)를 띄우는 길.
+//! 도우미 `thuminal-screen` 을 띄우는 길.
 //!
 //! 보통은 데몬이 사용자 권한으로 바로 띄운다([`UserHelper`]). 잠금 화면까지 제어하도록 권한 높은 서비스를 깔았으면 그쪽에 부탁하고,
 //! 안 되면 [`ScreenHelper::fallback`] 으로 돌아간다. 어느 것을 쓸지는 실행 파일(`thuminald`)이 고른다.
@@ -24,6 +24,9 @@ pub trait ScreenHelper: Send + Sync + 'static {
 
     /// 화면을 내보내는 데 필요한 OS 권한을 묻는다. `ask` 를 주면 그 권한의 OS 창을 띄운다
     fn access<'a>(&'a self, home: &'a Path, ask: Option<ScreenGrant>) -> Accessing<'a>;
+
+    /// 클립보드 도우미(`thuminal-screen clipboard`)를 띄우는 명령. 표준 입력이 닫히면 끝나고, 종료 코드로 까닭을 알린다
+    fn clipboard(&self, home: &Path) -> tokio::process::Command;
 
     /// 이것으로 뜨지 않거나, 떠서 금방 죽으면 대신 쓸 것
     fn fallback(&self) -> Option<Arc<dyn ScreenHelper>> {
@@ -101,6 +104,14 @@ impl ScreenHelper for UserHelper {
             info!(event = "screen_helper_started", pid = child.id());
             Ok(Box::pin(async move { child.wait().await.map_or_else(|e| e.to_string(), |s| s.to_string()) }) as Running)
         })
+    }
+
+    /// `open` 으로 띄우면 표준 입력과 종료 코드가 이어지지 않는다. 앱 안의 실행 파일을 바로 띄우면 스스로 권한의 주인이 된다
+    fn clipboard(&self, home: &Path) -> tokio::process::Command {
+        let inside = self.0.join("Contents/MacOS/thuminal-screen");
+        let mut c = command(if is_app(&self.0) { &inside } else { &self.0 });
+        c.arg("clipboard").arg("--home").arg(home);
+        c
     }
 
     /// 권한은 도우미에 붙고, 도는 프로세스는 새로 허락받은 것을 모르므로 물을 때마다 새로 띄운다

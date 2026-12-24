@@ -1,0 +1,10 @@
+[package]
+name = "thuminal-clipboard"
+description = "클립보드를 읽고 쓰는 인터페이스. OS 마다 어댑터 크레이트가 채운다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true

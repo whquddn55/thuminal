@@ -1,6 +1,7 @@
 //! 원격 제어 실행 파일.
 //!
 //! - `host`: 데몬이 띄우는 도우미. 이 컴퓨터 화면을 내고 입력을 넣는다. 데몬이 꺼지면 함께 끝난다.
+//! - `clipboard`: 데몬이 띄우는 다른 도우미. 이 컴퓨터의 클립보드를 읽고 쓴다.
 //! - `view`: 다른 컴퓨터의 화면을 보는 창. 앱의 [원격 제어] 와 `thuminal --host <이름> screen` 이 띄운다.
 //! - `service`(Windows): 잠금 화면까지 보게 하는 SYSTEM 서비스를 깔고 지우고 돌린다.
 //! - `probe`: 이 컴퓨터에서 잡기 · 인코딩 · 풀기가 얼마나 빠른지 재어 글로 찍는다.
@@ -15,6 +16,7 @@ use thuminal_protocol::paths::Paths;
 use tracing_subscriber::EnvFilter;
 
 mod adapters;
+mod clipboard;
 mod host;
 mod probe;
 #[cfg(windows)]
@@ -38,6 +40,12 @@ enum Command {
         /// 출력을 이어 쓸 파일. macOS 는 LaunchServices 로 띄워 출력이 데몬에 이어지지 않는다
         #[arg(long)]
         log: Option<PathBuf>,
+    },
+    /// 이 컴퓨터의 클립보드를 다른 컴퓨터와 나눈다 (데몬이 띄운다)
+    Clipboard {
+        /// 데이터 폴더
+        #[arg(long)]
+        home: Option<PathBuf>,
     },
     /// 다른 컴퓨터의 화면을 창으로 본다. 예전 접속 토큰이 있으면 환경 변수 THUMINAL_SCREEN_TOKEN 으로 준다
     View {
@@ -94,8 +102,8 @@ enum Grant {
 
 fn main() {
     let args = Args::parse();
-    if matches!(args.command, Command::View { .. }) {
-        adapters::prepare_view();
+    if matches!(args.command, Command::View { .. } | Command::Clipboard { .. }) {
+        adapters::own_permissions();
     }
     if let Command::Host { log: Some(log), .. } = &args.command
         && let Err(e) = adapters::log_to(log)
@@ -119,6 +127,7 @@ fn main() {
             adapters::set_home(paths.home.clone());
             adapters::run(|| host::run(paths))
         }
+        Command::Clipboard { home } => clipboard::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
         Command::Monitors => adapters::run(monitors),
         Command::Probe { save, seconds } => adapters::run(move || probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0)))),
         #[cfg(target_os = "linux")]

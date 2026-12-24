@@ -3,6 +3,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use thuminal_audio_pulse::Pulse;
+use thuminal_clipboard::ClipboardBackend;
+use thuminal_clipboard_x11::X11Clipboard;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_codec_vaapi::Vaapi;
 use thuminal_protocol::{ScreenAccess, ScreenGrant};
@@ -173,4 +175,8 @@ pub fn input() -> InputFactory {
 pub fn audio() -> Option<Arc<dyn AudioSource>> {
     let pulse = Pulse::new();
     pulse.found().then(|| Arc::new(pulse) as _)
+}
+
+pub fn clipboard() -> Arc<dyn ClipboardBackend> {
+    Arc::new(X11Clipboard::new(x11()))
 }

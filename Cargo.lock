@@ -6869,6 +6869,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "thuminal-clipboard"
+version = "0.3.4"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "thuminal-clipboard-macos"
+version = "0.3.4"
+dependencies = [
+ "thuminal-clipboard",
+]
+
+[[package]]
+name = "thuminal-clipboard-windows"
+version = "0.3.4"
+dependencies = [
+ "thuminal-clipboard",
+]
+
+[[package]]
+name = "thuminal-clipboard-x11"
+version = "0.3.4"
+dependencies = [
+ "libc",
+ "thuminal-clipboard",
+ "thuminal-screen-x11",
+ "tracing",
+ "x11rb 0.14.0",
+]
+
+[[package]]
 name = "thuminal-codec-openh264"
 version = "0.3.4"
 dependencies = [
@@ -6916,6 +6948,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
+ "thuminal-client",
  "thuminal-engine",
  "thuminal-engine-ghostty",
  "thuminal-ipc",
@@ -7006,6 +7039,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -7034,6 +7068,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "fontdb",
+ "image",
  "png",
  "serde",
  "serde_json",
@@ -7042,6 +7077,10 @@ dependencies = [
  "thuminal-audio-opus",
  "thuminal-audio-pulse",
  "thuminal-client",
+ "thuminal-clipboard",
+ "thuminal-clipboard-macos",
+ "thuminal-clipboard-windows",
+ "thuminal-clipboard-x11",
  "thuminal-codec-openh264",
  "thuminal-codec-vaapi",
  "thuminal-daemon",
@@ -7062,6 +7101,7 @@ dependencies = [
  "wgpu",
  "winit",
  "x11-dl",
+ "x11rb 0.14.0",
 ]
 
 [[package]]
@@ -7078,9 +7118,9 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "thuminal-protocol",
  "tokio",
  "tracing",
- "unicode-normalization",
 ]
 
 [[package]]

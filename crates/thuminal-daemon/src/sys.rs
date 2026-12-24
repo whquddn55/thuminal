@@ -18,6 +18,39 @@ pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     }
 }
 
+/// 이 폴더가 있는 디스크의 남은 용량 (바이트). 알 수 없으면 None
+pub fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: statvfs 는 0 으로 채운 구조체에 값을 써 주고, 경로는 0 으로 끝난다
+        let s = unsafe {
+            let mut s: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(path.as_ptr(), &mut s) != 0 {
+                return None;
+            }
+            s
+        };
+        // OS 마다 필드의 크기가 다르다
+        #[allow(clippy::unnecessary_cast)]
+        Some(s.f_bavail as u64 * s.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        }
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: 경로는 0 으로 끝나고, 쓰지 않는 값에는 null 을 줄 수 있다
+        let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
+}
+
 /// 사용자 계정에 정해 둔 로그인 셸 (passwd). 데스크톱 세션이 물려준 `$SHELL` 이 계정 설정과 다를 수 있어
 /// (Linux 에서 `chsh` 뒤 다시 로그인하지 않았거나 원격 데스크톱 세션) 계정 설정을 먼저 본다
 #[cfg(unix)]

@@ -18,6 +18,7 @@ import {
   DotsThreeIcon,
   DownloadSimpleIcon,
   FolderPlusIcon,
+  ClipboardTextIcon,
   GearSixIcon,
   GitForkIcon,
   MagnifyingGlassIcon,
@@ -217,6 +218,7 @@ export function Sidebar() {
   const worktrees = useApp((s) => s.worktrees);
   const savedGroups = useApp((s) => s.groups);
   const update = useApp((s) => s.update);
+  const clipboard = useApp((s) => s.clipboard !== null);
   const groups = useMemo(() => normalizeGroups(savedGroups, repos), [savedGroups, repos]);
   const width = useApp((s) => s.sidebarWidth);
   const hasOther = useApp((s) => (s.layouts[OTHER_WORKSPACE]?.tabs.length ?? 0) > 0);
@@ -402,6 +404,16 @@ export function Sidebar() {
           </TooltipTrigger>
           <TooltipContent>설정 ({shortcutLabel("settings")})</TooltipContent>
         </Tooltip>
+        {clipboard && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label="클립보드 기록" onClick={() => model.root.setDialog({ kind: "clipboard" })}>
+                <ClipboardTextIcon className="size-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>클립보드 기록 ({shortcutLabel("clipboard")})</TooltipContent>
+          </Tooltip>
+        )}
         <ResourceButton />
         {update && (
           <Button variant="ghost" size="sm" className="ml-auto h-7 gap-1 px-2 text-xs text-primary" title={update.notes ?? undefined} onClick={() => model.confirmUpdate()}>

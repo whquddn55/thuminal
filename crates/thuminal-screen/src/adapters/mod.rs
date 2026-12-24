@@ -1,4 +1,4 @@
-//! 이 OS 의 화면 · 입력 · 소리 · 코덱 어댑터를 고른다. OS 마다 파일 하나다.
+//! 이 OS 의 화면 · 입력 · 소리 · 코덱 · 클립보드 어댑터를 고른다. OS 마다 파일 하나다.
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -13,11 +13,11 @@ use thuminal_screen_core::sound::AudioOutput;
 
 #[cfg(target_os = "linux")]
 pub use os::check_encoder;
-pub use os::{audio, codecs, input, permissions, screen};
+pub use os::{audio, clipboard, codecs, input, permissions, screen};
 #[cfg(target_os = "macos")]
-pub use os::{log_to, may_grab_keys, prepare_view, run, stale};
+pub use os::{log_to, may_grab_keys, own_permissions, run, stale};
 #[cfg(not(target_os = "macos"))]
-pub use plain::{log_to, may_grab_keys, prepare_view, run, stale};
+pub use plain::{log_to, may_grab_keys, own_permissions, run, stale};
 
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 
@@ -59,7 +59,7 @@ mod plain {
         work()
     }
 
-    pub fn prepare_view() {}
+    pub fn own_permissions() {}
 
     pub fn may_grab_keys(_ask: bool) -> bool {
         true

@@ -596,12 +596,13 @@ describe("호스트 모델", () => {
 
 describe("첫 실행 권한 확인", () => {
   /** 원격 접속을 켤지 정한 적이 없고, 같은 계정에 thuminal 컴퓨터가 있는 새 설치본 */
-  async function fresh(list: Permission[] | Promise<Permission[]>) {
+  async function fresh(list: Permission[] | Promise<Permission[]>, more: object = {}) {
     const local = fakeHost(undefined, { sessions: [], worktrees: [], layouts: [] });
     Object.assign(local.api, {
       permissions: { list: async () => list },
       remote: { status: async () => ({ enabled: false, decided: false }) },
       hosts: { onChange: () => () => undefined, found: async () => ({ hosts: [{ name: "집 맥", state: "ready" }], error: null }) },
+      ...more,
     });
     const root = new S.AppModel({ host: local.api, engines: {}, renderer: () => null, scrollback: 100 } as unknown as Store.AppModel["services"]);
     await root.start({ gitStatus: false });
@@ -618,6 +619,25 @@ describe("첫 실행 권한 확인", () => {
     expect((await fresh([{ id: "screen", state: "unasked" }])).root.get().dialog).toBeNull();
   });
 
+  it("권한 → 원격 접속 → 클립보드 차례로 하나씩 묻는다", async () => {
+    let enabled = false;
+    const { root } = await fresh([{ id: "notify", state: "unasked" }], {
+      remote: { status: async () => ({ enabled, decided: enabled }), set: async (c: { enabled: boolean }) => void (enabled = c.enabled) },
+      daemon: async () => ({ engine: "ghostty", version: "0.4.0", protocol: [1, 32] }),
+      clipboard: { status: async () => ({ available: true, on: null, days: 30, devices: [{ id: "a", name: "이 컴퓨터", me: true }, { id: "b", name: "집 맥", me: false, link: "on" }] }) },
+    });
+    expect(root.get().dialog).toEqual({ kind: "permissions" });
+    root.closePermissions();
+    await flush();
+    const asked = () => root.get().dialog as { title: string; run: () => void };
+    expect(asked().title).toContain("다른 컴퓨터에서도");
+    const { run } = asked();
+    root.setDialog(null);
+    run();
+    await flush();
+    expect(asked().title).toContain("복사한 것을");
+  });
+
   it("권한을 읽는 동안에는 다른 것을 묻지 않는다", async () => {
     let answer: (list: Permission[]) => void = () => undefined;
     const { root, local } = await fresh(new Promise((r) => (answer = r)));
@@ -629,8 +649,9 @@ describe("첫 실행 권한 확인", () => {
     expect(root.get().dialog).toEqual({ kind: "permissions" });
   });
 
-  it("허용할 것이 없는 컴퓨터와 읽지 못한 때는 띄우지 않는다. 읽지 못했으면 다음에 다시 본다", async () => {
+  it("허용할 것이 없는 컴퓨터와 읽지 못한 때, 확인하지 못한 것뿐인 때는 띄우지 않는다. 다음에 다시 본다", async () => {
     expect((await fresh([])).root.get().dialog).toBeNull();
+    expect((await fresh([{ id: "inbound", state: "unknown" }])).root.get().dialog).toBeNull();
     const failed = Promise.reject<Permission[]>(new Error("도우미가 없다"));
     failed.catch(() => undefined);
     expect((await fresh(failed)).root.get().dialog).toBeNull();
