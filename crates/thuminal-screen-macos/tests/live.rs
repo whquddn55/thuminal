@@ -62,7 +62,7 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 13] = [
+            let steps: [(&str, fn() -> Outcome); 14] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
@@ -76,6 +76,7 @@ mod live {
                 ("해상도", fit),
                 ("끝에서 끝까지", whole),
                 ("배율 2 인 둘째 모니터", second),
+                ("다른 앱에 한글", other_app),
             ];
             // 도우미가 무엇을 했는지 함께 본다
             let filter = tracing_subscriber::EnvFilter::new("info,thuminal_screen_core=debug,thuminal_screen_macos=debug");
@@ -650,7 +651,77 @@ mod live {
         }
         slow.sort();
         println!("  {rounds}번 가운데 틀린 것 {wrong:?}, 전환에 걸린 시간 가운데값 {}ms · 가장 길게 {}ms", slow[slow.len() / 2], slow[slow.len() - 1]);
+        // 틈을 두고 누르는 데만 60ms 가 든다. 그보다 빠르면 단축키를 포기하고 직접 고른 것이고, 300ms 를 넘으면 단축키가 듣지 않은 것이다
+        let usual = slow[slow.len() / 2];
+        if !(60..300).contains(&usual) {
+            return Err(format!("단축키로 바뀌지 않는다 ({usual}ms)"));
+        }
         if wrong.is_empty() { Ok(None) } else { Err(format!("{}번 틀렸다", wrong.len())) }
+    }
+
+    /// 다른 앱(TextEdit)이 앞에 있을 때. 실제 도우미는 늘 이렇다. 친 글은 ⌘A ⌘C 로 되읽는다
+    fn other_app() -> Outcome {
+        if std::env::var_os("CI").is_none() || !source::enabled(false).iter().any(|s| s == KOREAN) {
+            return Ok(Some("CI 에서 한글을 켰을 때만 한다".into()));
+        }
+        let Some((mut i, m)) = input()? else { return Ok(Some(DENIED.into())) };
+        let file = std::env::temp_dir().join("thuminal-live.txt");
+        std::fs::write(&file, "").map_err(text)?;
+        stage(|s, _| s.window.orderOut(None));
+        let opened = Command::new("open").args(["-a", "TextEdit"]).arg(&file).status().map_err(text)?;
+        std::thread::sleep(Duration::from_secs(4));
+        let done = opened.success().then(|| write_elsewhere(&mut i));
+        if let Ok(mut c) = Screens.open(m) {
+            let _ = shot(c.as_mut(), "mac-textedit.png");
+        }
+        let _ = Command::new("killall").arg("TextEdit").status();
+        stage(|s, _| s.window.makeKeyAndOrderFront(None));
+        done.unwrap_or(Err("TextEdit 를 열지 못했다".into()))
+    }
+
+    fn write_elsewhere(i: &mut MacInput) -> Outcome {
+        const COMMAND: u16 = 0xe3;
+        let with_command = |i: &mut MacInput, code: &str| -> Result<(), String> {
+            i.key(COMMAND, true).map_err(text)?;
+            tap(i, code)?;
+            i.key(COMMAND, false).map_err(text)
+        };
+        let mut bad = Vec::new();
+        for on in [true, false] {
+            set_shortcut(on);
+            let (mut wrong, mut slow) = (Vec::new(), Vec::new());
+            for _ in 0..15 {
+                source::select("com.apple.keylayout.US");
+                settle();
+                with_command(i, "KeyA")?;
+                tap(i, "Backspace")?;
+                letters(i, "ab")?;
+                for word in ["dkssud", "cd"] {
+                    let at = Instant::now();
+                    i.key(keys::HANGUL, true).map_err(text)?;
+                    i.key(keys::HANGUL, false).map_err(text)?;
+                    slow.push(at.elapsed().as_millis());
+                    letters(i, word)?;
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                with_command(i, "KeyA")?;
+                with_command(i, "KeyC")?;
+                settle();
+                let got = Command::new("pbpaste").env("LC_ALL", "en_US.UTF-8").output().map_err(text)?;
+                let got = String::from_utf8_lossy(&got.stdout).trim().to_string();
+                if got != "ab안녕cd" {
+                    wrong.push(got);
+                }
+            }
+            slow.sort();
+            println!("  단축키 {on}: 15번 가운데 틀린 것 {} {wrong:?}, 전환 가운데값 {}ms · 가장 길게 {}ms", wrong.len(), slow[slow.len() / 2], slow[slow.len() - 1]);
+            if !wrong.is_empty() {
+                bad.push(format!("단축키 {on}: {}번 틀렸다", wrong.len()));
+            }
+        }
+        set_shortcut(true);
+        source::select("com.apple.keylayout.US");
+        if bad.is_empty() { Ok(None) } else { Err(bad.join(", ")) }
     }
 
     /// ⌃Space(이전 소스) · ⌃⌥Space(다음 소스)를 눌러 몇 ms 만에 바뀌는지 잰다. 재기만 한다

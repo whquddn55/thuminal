@@ -23,7 +23,7 @@ pub const VK_COMMAND: u16 = 0x37;
 
 /// 단축키를 이루는 이벤트 사이의 틈. 몰아서 넣으면 ⌃Space 로 바뀐 입력 소스가 0.1초 안에 저절로 되돌아간다
 /// (틈이 없으면 80번에 7~29번, 10ms 면 1번, 20ms 면 0번)
-pub const APART: Duration = Duration::from_millis(20);
+const APART: Duration = Duration::from_millis(20);
 /// 되풀이까지 이만큼 남으면 제때 깨는 기다림으로 바꾼다. 맥의 보통 기다림은 수십 ms 씩 늘어지기도 한다
 const NEAR: Duration = Duration::from_millis(100);
 
@@ -179,8 +179,8 @@ impl Keyboard {
         post(&held.source.0, vk, down, held_flags(held.modifiers) | caps_flag() | key_flags(vk), Kind::Key)
     }
 
-    /// 눌러 둔 것과 상관없이 이 조합만 한 번 누르고, `hold` 가 끝나면 뗀다. 보조 키도 진짜로 눌렀다 뗀 것처럼 넣어야 시스템 단축키가 듣는다
-    pub fn chord(&self, flags: CGEventFlags, vk: u16, hold: impl FnOnce()) -> Result<()> {
+    /// 눌러 둔 것과 상관없이 이 조합만 한 번 누른다. 보조 키도 진짜로 눌렀다 뗀 것처럼 넣어야 시스템 단축키가 듣는다
+    pub fn chord(&self, flags: CGEventFlags, vk: u16) -> Result<()> {
         let mut held = self.lock();
         let source = &held.source.0;
         let mods: Vec<_> = MODIFIERS[..4].iter().filter(|m| flags.contains(m.1)).collect();
@@ -192,7 +192,7 @@ impl Keyboard {
         }
         nap(APART);
         post(source, vk, true, now | key_flags(vk), Kind::Key)?;
-        hold();
+        nap(APART);
         post(source, vk, false, now | key_flags(vk), Kind::Key)?;
         nap(APART);
         for (i, m) in mods.iter().enumerate().rev() {
