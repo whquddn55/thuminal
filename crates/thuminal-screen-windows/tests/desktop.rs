@@ -618,11 +618,17 @@ fn watches_while_the_gpu_goes_away() {
     if std::env::var_os(LOSE_GPU).is_none() {
         return;
     }
-    let (screens, main) = (Screens::only(Some(Way::Wgc)), main_size());
+    let (screens, main) = (Screens::only(Some(lab_way())), main_size());
     let id = screens.monitors().unwrap().into_iter().find(|m| m.primary).unwrap().id;
     let want = if main == (1280, 720) { (1920, 1080) } else { (1280, 720) };
     let mut c = screens.open(id).unwrap();
+    let start = Instant::now();
+    let idle = std::env::var("THUMINAL_LAB").is_ok_and(|l| l.contains("idle"));
     let mut watch = |ms: u64| {
+        eprintln!("[lab] 바꾼 뒤 {}ms", start.elapsed().as_millis());
+        if idle {
+            return std::thread::sleep(Duration::from_millis(ms));
+        }
         let from = Instant::now();
         while from.elapsed() < Duration::from_millis(ms) {
             let _ = c.next(Duration::from_millis(16));
@@ -647,5 +653,25 @@ fn losing_the_gpu_does_not_kill_the_process() {
     for n in 0..5 {
         let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["watches_while_the_gpu_goes_away", "--exact"]).env(LOSE_GPU, "1").output().unwrap();
         assert!(out.status.success(), "{n}번째: {} {}", out.status, String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+fn lab_way() -> Way {
+    if std::env::var("THUMINAL_LAB").is_ok_and(|l| l.contains("dxgi")) { Way::Dxgi } else { Way::Wgc }
+}
+
+/// (임시) 지킴이의 방식마다 열 번씩
+#[test]
+fn lab_guards() {
+    let _one = alone();
+    for lab in ["idle", "idle-poll", "watch", "watch-poll", "dxgi"] {
+        let mut dead = 0;
+        for n in 0..10 {
+            let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["watches_while_the_gpu_goes_away", "--exact", "--nocapture"]).env(LOSE_GPU, "1").env("THUMINAL_LAB", lab).output().unwrap();
+            dead += u32::from(!out.status.success());
+            let said: Vec<_> = String::from_utf8_lossy(&out.stderr).lines().filter_map(|l| l.strip_prefix("[lab] ").map(str::to_owned)).collect();
+            println!("[lab] {lab} {n}: {:x?} {}", out.status.code(), said.join(" / "));
+        }
+        println!("[lab] == {lab}: 열 번 가운데 {dead}번 죽음");
     }
 }

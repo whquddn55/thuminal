@@ -177,10 +177,33 @@ impl Guard {
         // SAFETY: 알림 개체는 이 값이 들고 있고, 버릴 때 알림부터 거둔다
         let cookie = unsafe { device.RegisterDeviceRemovedEvent(removed.raw()) }.ok()?;
         let (gone, ended, pool, arrived) = (removed.clone(), stop.clone(), pool.clone(), arrived.clone());
+        let lab = std::env::var("THUMINAL_LAB").unwrap_or_default();
+        let probe = gpu.device.clone();
+        let from = Instant::now();
         let thread = std::thread::Builder::new().name("screen-gpu".into()).spawn(move || {
+            if lab.contains("poll") {
+                loop {
+                    // SAFETY: 이 스레드가 든 손잡이들이다
+                    let r = unsafe { WaitForMultipleObjects(&[gone.raw(), ended.raw()], false, 1) };
+                    // SAFETY: 읽기만 한다
+                    let lost = unsafe { probe.GetDeviceRemovedReason() }.is_err();
+                    if r == WAIT_OBJECT_0 || lost {
+                        eprintln!("[lab] 지킴이 {}ms 알림 {} 물어봄 {lost}", from.elapsed().as_millis(), r == WAIT_OBJECT_0);
+                        let c = pool.Close();
+                        eprintln!("[lab] 닫음 {}ms {c:?}", from.elapsed().as_millis());
+                        arrived.set();
+                        return;
+                    }
+                    if r.0 == WAIT_OBJECT_0.0 + 1 {
+                        return;
+                    }
+                }
+            }
             // SAFETY: 이 스레드가 든 손잡이들이다. 0 번은 GPU 를 잃은 것, 나머지는 그만두라는 것이다
             if unsafe { WaitForMultipleObjects(&[gone.raw(), ended.raw()], false, INFINITE) } == WAIT_OBJECT_0 {
-                let _ = pool.Close();
+                eprintln!("[lab] 지킴이 {}ms 알림", from.elapsed().as_millis());
+                let c = pool.Close();
+                eprintln!("[lab] 닫음 {}ms {c:?}", from.elapsed().as_millis());
                 arrived.set();
             }
         });
