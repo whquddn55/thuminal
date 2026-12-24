@@ -535,6 +535,7 @@ async fn watches_and_controls_over_the_network() {
         codecs: codecs.clone(),
         audio: None,
         secure_attention: false,
+        folders: Arc::new(|_| None),
     });
     let id = Identity::generate().unwrap();
     let door = id.listen("127.0.0.1:0".parse().unwrap()).unwrap();

@@ -16,6 +16,7 @@ use quinn::{Connection, Endpoint, VarInt};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
+use crate::files::{self, Folders};
 use crate::rate::Rate;
 use crate::sound::{self, AudioCodec, Cutter};
 use crate::wire::{Can, Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
@@ -56,6 +57,8 @@ pub struct Parts {
     pub audio: Option<(Arc<dyn AudioSource>, Arc<dyn AudioCodec>)>,
     /// Ctrl+Alt+Del 을 보낼 수 있다
     pub secure_attention: bool,
+    /// 끌어 놓은 파일을 받을 폴더
+    pub folders: Folders,
 }
 
 /// 지금 보고 있는 상대
@@ -178,7 +181,7 @@ impl Host {
         let notice = monitors.as_ref().err().cloned();
         let mut told = notice.clone();
         let monitors = monitors.unwrap_or_default();
-        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention };
+        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention, files: true };
         write_message(
             &mut tx,
             &ToViewer::Welcome { version: VERSION, os: std::env::consts::OS.into(), monitors: monitors.clone(), can },
@@ -212,6 +215,7 @@ impl Host {
                 }
             }
         });
+        let receiving = tokio::spawn(files::serve(conn.clone(), self.parts.folders.clone()));
         let heard = Arc::new(Mutex::new(Instant::now()));
         let guard = tokio::spawn({
             let (heard, input) = (heard.clone(), input.clone());
@@ -341,6 +345,7 @@ impl Host {
             s.halt();
         }
         moves.abort();
+        receiving.abort();
         guard.abort();
         watch_monitors.abort();
         writer.abort();

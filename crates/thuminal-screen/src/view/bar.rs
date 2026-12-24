@@ -10,16 +10,16 @@ use super::prefs::{Prefs, Quality};
 /// 창 모드에서 막대 높이 (논리 픽셀)
 pub const HEIGHT: f32 = 38.0;
 
-const BACK: Color32 = Color32::from_rgb(0x1b, 0x1d, 0x21);
+pub(super) const BACK: Color32 = Color32::from_rgb(0x1b, 0x1d, 0x21);
 const RAISED: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x33);
-const LINE: Color32 = Color32::from_rgb(0x33, 0x36, 0x3d);
-const EDGE: Color32 = Color32::from_rgb(0x55, 0x5a, 0x64);
-const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
-const DIM: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xaa);
-const BLUE: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
-const GREEN: Color32 = Color32::from_rgb(0x34, 0xc7, 0x7b);
+pub(super) const LINE: Color32 = Color32::from_rgb(0x33, 0x36, 0x3d);
+pub(super) const EDGE: Color32 = Color32::from_rgb(0x55, 0x5a, 0x64);
+pub(super) const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
+pub(super) const DIM: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xaa);
+pub(super) const BLUE: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
+pub(super) const GREEN: Color32 = Color32::from_rgb(0x34, 0xc7, 0x7b);
 const AMBER: Color32 = Color32::from_rgb(0xe5, 0xa5, 0x3b);
-const RED: Color32 = Color32::from_rgb(0xf0, 0x6a, 0x6a);
+pub(super) const RED: Color32 = Color32::from_rgb(0xf0, 0x6a, 0x6a);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {

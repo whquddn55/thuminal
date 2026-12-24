@@ -102,6 +102,15 @@ mod tests {
             pump(&mut app, 2000, &|a| a.focused);
         }
         assert!(app.focused, "창이 포커스를 받지 못했다");
+
+        // 파일을 끌어 올 때 쓰는 포인터 자리(`view::pointer`)도 창 안의 화소와 맞나. 창 밖은 음수다
+        let window = app.window.as_ref().unwrap();
+        let (at, main) = (window.inner_position().unwrap(), Screens::default().monitors().unwrap().into_iter().find(|m| m.primary).unwrap());
+        for (x, y) in [(0, 0), (37, 53), (-3, 11)] {
+            input.move_to(main.id, ((at.x + x - main.x) as f32 + 0.5) / main.width as f32, ((at.y + y - main.y) as f32 + 0.5) / main.height as f32).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(crate::view::pointer::inside(window), Some((f64::from(x), f64::from(y))));
+        }
         let grabber = Grabber::new();
         assert!(grabber.grab(app.window.as_ref().unwrap()));
         std::thread::sleep(Duration::from_millis(200));
