@@ -573,14 +573,23 @@ mod live {
             }
             false
         };
+        let mut slept: Vec<_> = (0..50)
+            .map(|_| {
+                let at = Instant::now();
+                std::thread::sleep(Duration::from_millis(10));
+                at.elapsed().as_micros()
+            })
+            .collect();
+        slept.sort();
+        println!("  sleep(10ms) 이 실제로 잔 시간: 가운데값 {}us, 95% {}us", slept[25], slept[47]);
         // 틈 (ms): ⌃ 누름 뒤, Space 누름 뒤 (999 는 바뀔 때까지), Space 뗌 뒤
         for (name, gaps, typed) in [
-            ("틈 없음", [0, 0, 0], false),
+            ("모두 5ms", [5, 5, 5], false),
             ("모두 10ms", [10, 10, 10], false),
-            ("⌃ 를 뗄 때만 10ms", [0, 0, 10], false),
-            ("⌃ 를 뗄 때만 5ms", [0, 0, 5], false),
-            ("⌃ 를 뗄 때만 빼고 10ms", [10, 10, 0], false),
-            ("바뀔 때까지 누르고, ⌃ 를 뗄 때 10ms", [0, 999, 10], true),
+            ("모두 20ms", [20, 20, 20], false),
+            ("모두 30ms", [30, 30, 30], false),
+            ("바뀔 때까지 누르고, ⌃ 를 뗄 때 10ms", [0, 999, 10], false),
+            ("바뀔 때까지 누르고, ⌃ 를 뗄 때 20ms", [0, 999, 20], false),
         ] {
             source::select("com.apple.keylayout.US");
             settle();
@@ -591,7 +600,13 @@ mod live {
                 let gap = |i: usize| match gaps[i] {
                     0 => {}
                     999 => drop(changed(&before, 300)),
-                    ms => std::thread::sleep(Duration::from_millis(ms)),
+                    // 이 컴퓨터는 sleep 이 훨씬 오래 잔다. 틈을 바르게 재려고 돌면서 기다린다
+                    ms => {
+                        let at = Instant::now();
+                        while at.elapsed() < Duration::from_millis(ms) {
+                            std::hint::spin_loop();
+                        }
+                    }
                 };
                 for (n, (key, down)) in [(CTRL, true), (SPACE, true), (SPACE, false), (CTRL, false)].into_iter().enumerate() {
                     i.key(key, down).map_err(text)?;
