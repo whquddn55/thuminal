@@ -1,5 +1,5 @@
 // 설정 창: 왼쪽 칸 목록, 오른쪽 그 칸 내용. 칸은 테마, 글꼴, 단축키, 에이전트, 알림, 원격 접속(이 컴퓨터), 원격 컴퓨터(다른 컴퓨터 데몬 등록),
-// 정보(버전 · 업데이트 확인). 내용은 "이름 · 설명 | 조작" 줄(Row)을 묶음(Group)으로 늘어놓는다.
+// 권한(OS 권한 확인), 정보(버전 · 업데이트 확인). 내용은 "이름 · 설명 | 조작" 줄(Row)을 묶음(Group)으로 늘어놓는다.
 // 누르면 바로 적용된다 (따로 저장 단추가 없다).
 
 import {
@@ -14,6 +14,7 @@ import {
   MagnifyingGlassIcon,
   PaletteIcon,
   RobotIcon,
+  ShieldCheckIcon,
   TextAaIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
@@ -28,6 +29,7 @@ import { Switch } from "./components/ui/switch";
 import { normalizeGroups } from "./groups";
 import { previewIdleScreen } from "./gym/idle";
 import { clearLock, setLockPassword, useIdleLock } from "./gym/lock";
+import { PermissionsSection } from "./Permissions";
 import { setDefaultAgentView, useDefaultAgentView } from "./chat/chat-state";
 import { IDLE_MINUTES_MAX, IDLE_MINUTES_MIN, setIdleScreenSettings, useIdleScreenSettings } from "./gym/settings";
 import { cn } from "./lib/utils";
@@ -1346,6 +1348,7 @@ const SECTIONS: { id: Section; label: string; icon: React.ReactNode; desc: strin
   { id: "idle", label: "화면 보호기", icon: <BarbellIcon />, desc: "자리를 비우면 창을 덮는 화면이에요. 바꾸면 바로 적용되고 이 앱에 남아요." },
   { id: "remote", label: "원격 접속", icon: <BroadcastIcon />, desc: "폰이나 다른 컴퓨터에서 Tailscale로 이 컴퓨터에 연결해요. 설정은 데몬에 남아요." },
   { id: "hosts", label: "원격 컴퓨터", icon: <DesktopIcon />, desc: "다른 컴퓨터의 thuminal에 연결해요. 끊기면 알아서 다시 연결해요." },
+  { id: "permissions", label: "권한", icon: <ShieldCheckIcon />, desc: "이 컴퓨터에서 허용해야 하는 권한이에요. 켜면 여기에 바로 보여요." },
   { id: "about", label: "정보", icon: <InfoIcon />, desc: "버전과 업데이트" },
 ];
 
@@ -1359,8 +1362,8 @@ export function SettingsDialog() {
   useEffect(() => {
     if (open && want) setSection(want);
   }, [open, want]);
-  const { remote, hosts, updates } = model.services.host;
-  const shown = SECTIONS.filter((s) => (s.id === "remote" ? remote : s.id === "hosts" ? hosts : true));
+  const { remote, hosts, updates, permissions } = model.services.host;
+  const shown = SECTIONS.filter((s) => (s.id === "remote" ? remote : s.id === "hosts" ? hosts : s.id === "permissions" ? permissions : true));
   const cur = shown.find((s) => s.id === section) ?? shown[0];
 
   return (
@@ -1393,6 +1396,8 @@ export function SettingsDialog() {
               <RemoteSection remote={remote} />
             ) : cur.id === "hosts" && hosts ? (
               <HostsSection hosts={hosts} />
+            ) : cur.id === "permissions" && permissions ? (
+              <PermissionsSection api={permissions} />
             ) : cur.id === "font" ? (
               <FontSection />
             ) : cur.id === "keys" ? (

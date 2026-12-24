@@ -139,9 +139,10 @@ mod desktop {
 
 /// `UNUserNotificationCenter` 로 보내고, 누르면 세션 번호를 넘긴다
 #[cfg(target_os = "macos")]
-mod mac {
-    use std::sync::OnceLock;
+pub(crate) mod mac {
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
 
     use block2::RcBlock;
     use objc2::rc::Retained;
@@ -149,8 +150,8 @@ mod mac {
     use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
     use objc2_foundation::{NSBundle, NSError, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
-        UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+        UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
+        UNNotificationResponse, UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
 
     type OnClick = Box<dyn Fn(u64) + Send + Sync>;
@@ -207,6 +208,53 @@ mod mac {
         });
     }
 
+    fn options() -> UNAuthorizationOptions {
+        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge
+    }
+
+    /// 알림 허락 상태 (`permissions.rs`). 창을 띄우지 않는다. 번들 밖이면 알 수 없다
+    pub async fn permission() -> Option<&'static str> {
+        if !bundled() {
+            return None;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // 블록은 Send 가 아니라 기다리기 전에 넘기고 놓는다
+        {
+            let tx = Mutex::new(Some(tx));
+            let done = RcBlock::new(move |s: NonNull<UNNotificationSettings>| {
+                // SAFETY: 이 블록이 도는 동안 살아 있는 개체다
+                let status = unsafe { s.as_ref() }.authorizationStatus();
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(match status {
+                        UNAuthorizationStatus::NotDetermined => "unasked",
+                        UNAuthorizationStatus::Denied => "denied",
+                        _ => "granted",
+                    });
+                }
+            });
+            UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&done);
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.ok()?.ok()
+    }
+
+    /// 허락을 묻고 사용자가 답할 때까지 기다린다
+    pub async fn ask() {
+        if !bundled() {
+            return;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let tx = Mutex::new(Some(tx));
+            let done = RcBlock::new(move |_: Bool, _: *mut NSError| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            });
+            UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(options(), &done);
+        }
+        let _ = rx.await;
+    }
+
     /// 알림을 보낸다. 처음이면 허락을 묻고(이미 정했으면 바로 답이 온다) 허락됐을 때 보낸다
     pub fn post(title: &str, subtitle: Option<&str>, body: &str, session: u64, sound: bool) {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -230,6 +278,6 @@ mod mac {
             }
             UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, None);
         });
-        center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge, &done);
+        center.requestAuthorizationWithOptions_completionHandler(options(), &done);
     }
 }

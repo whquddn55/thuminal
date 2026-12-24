@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use thuminal_protocol::ScreenGrant;
 use thuminal_protocol::paths::Paths;
 use tracing_subscriber::EnvFilter;
 
@@ -49,12 +50,13 @@ enum Command {
     },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
-    /// 화면을 잡고 입력을 넣을 권한이 있는지 JSON 으로 찍는다 (`{"screen":true,"input":false}`). macOS 만 따로 허락을 받는다.
+    /// 화면을 내보내는 데 필요한 OS 권한이 있는지 JSON 으로 찍는다. macOS 는 화면 기록 · 손쉬운 사용(`{"input":false,"screen":true}`),
+    /// Windows 는 방화벽(`{"inbound":true}`)이고, 따로 허락받을 것이 없으면 `{}` 다.
     /// macOS 의 권한은 띄운 쪽에 붙으므로 도우미의 것을 보려면 `open -n -g thuminal-screen.app --args permissions --out <파일>` 로 띄운다
     Permissions {
-        /// 없는 권한의 창을 띄운다
+        /// 이 권한이 없으면 묻는 OS 창을 띄운다
         #[arg(long)]
-        ask: bool,
+        ask: Option<Grant>,
         /// 찍는 대신 이 파일에 쓴다
         #[arg(long)]
         out: Option<PathBuf>,
@@ -75,6 +77,12 @@ enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     CheckEncoder,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Grant {
+    Screen,
+    Input,
 }
 
 fn main() {
@@ -113,14 +121,18 @@ fn main() {
     }
 }
 
-fn permissions(ask: bool, out: Option<PathBuf>, need_screen: bool) -> Result<(), String> {
-    let (screen, input) = adapters::permissions(ask);
-    let text = serde_json::json!({ "screen": screen, "input": input }).to_string();
+fn permissions(ask: Option<Grant>, out: Option<PathBuf>, need_screen: bool) -> Result<(), String> {
+    let ask = ask.map(|g| match g {
+        Grant::Screen => ScreenGrant::Screen,
+        Grant::Input => ScreenGrant::Input,
+    });
+    let access = adapters::permissions(ask);
+    let text = serde_json::to_value(access).map_err(|e| e.to_string())?.to_string();
     match out {
         Some(p) => std::fs::write(p, text).map_err(|e| format!("쓰지 못했다: {e}"))?,
         None => println!("{text}"),
     }
-    if need_screen && !screen { Err("화면 기록 권한이 없다".into()) } else { Ok(()) }
+    if need_screen && access.screen == Some(false) { Err("화면 기록 권한이 없다".into()) } else { Ok(()) }
 }
 
 fn monitors() -> Result<(), String> {

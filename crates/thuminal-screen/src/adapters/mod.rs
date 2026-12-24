@@ -13,11 +13,11 @@ use thuminal_screen_core::sound::AudioOutput;
 
 #[cfg(target_os = "linux")]
 pub use os::check_encoder;
-pub use os::{audio, codecs, input, screen};
+pub use os::{audio, codecs, input, permissions, screen};
 #[cfg(target_os = "macos")]
-pub use os::{log_to, may_grab_keys, permissions, prepare_view, run, stale};
+pub use os::{log_to, may_grab_keys, prepare_view, run, stale};
 #[cfg(not(target_os = "macos"))]
-pub use plain::{log_to, may_grab_keys, permissions, prepare_view, run, stale};
+pub use plain::{log_to, may_grab_keys, prepare_view, run, stale};
 
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 
@@ -73,10 +73,5 @@ mod plain {
     /// 데몬이 표준 출력을 로그 파일에 이어 준다
     pub fn log_to(_: &Path) -> Result<(), String> {
         Ok(())
-    }
-
-    /// 화면을 잡고 입력을 넣는 데 따로 허락받을 것이 없다
-    pub fn permissions(_ask: bool) -> (bool, bool) {
-        (true, true)
     }
 }

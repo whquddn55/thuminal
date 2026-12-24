@@ -323,6 +323,8 @@ export const WATCHING_PROTOCOL_MINOR = 25;
 export const COMPARE_PROTOCOL_MINOR = 26;
 /** 데몬 프로토콜 부 버전이 이 값 이상이어야 원격 제어(`open_screen` · `get_screen` · `set_screen` · `kick_screen`)가 된다 */
 export const SCREEN_PROTOCOL_MINOR = 28;
+/** 데몬 프로토콜 부 버전이 이 값 이상이어야 원격 제어에 필요한 OS 권한을 보고 묻는다 (`screen_access`) */
+export const ACCESS_PROTOCOL_MINOR = 32;
 /** 데몬이 글 · 키를 틈을 두고 끝까지 넣어 주는(`send_keys`) 부 버전 */
 export const KEYS_PROTOCOL_MINOR = 26;
 
@@ -790,6 +792,16 @@ export interface ScreenStatus {
   /** 같은 계정의 다른 컴퓨터가 이 화면을 보고 조작해도 된다 */
   allowed: boolean;
   watchers: ScreenWatcher[];
+}
+
+/** 화면을 내보내는 데 필요한 OS 권한이 있는지 (`screen_access`, 부 버전 32). 이 OS 에 없는 것과 알 수 없는 것은 빠진다 */
+export interface ScreenAccess {
+  /** macOS 화면 기록 */
+  screen?: boolean;
+  /** macOS 손쉬운 사용 */
+  input?: boolean;
+  /** Windows 방화벽이 Tailscale 로 들어오는 연결을 받는다. Tailscale 이 꺼져 있으면 빠진다 */
+  inbound?: boolean;
 }
 
 /**

@@ -193,6 +193,27 @@ export interface RemoteApi {
   kickScreen(id?: number): Promise<void>;
 }
 
+/** notify: 알림 · screen: macOS 화면 기록 · input: macOS 손쉬운 사용 · inbound: Windows 방화벽 */
+export type PermissionId = "notify" | "screen" | "input" | "inbound";
+
+/** granted: 허용됨 · denied: 꺼져 있어 시스템 설정에서 켜야 한다 · unasked: 물어볼 수 있다 · unknown: 확인하지 못했다 */
+export type PermissionState = "granted" | "denied" | "unasked" | "unknown";
+
+export interface Permission {
+  id: PermissionId;
+  state: PermissionState;
+}
+
+/** 이 컴퓨터의 OS 권한 (데스크톱 껍데기만) */
+export interface PermissionsApi {
+  /** 이 OS 에서 사용자가 허용해야 하는 것만. 창을 띄우지 않는다 */
+  list(): Promise<Permission[]>;
+  /** 묻는 OS 창을 띄운다. macOS 는 화면 기록을 앱마다 한 번만 묻고, 그 뒤에는 설정에서 켜야 한다 */
+  ask(id: PermissionId): Promise<void>;
+  /** 그 권한을 켜는 시스템 설정을 연다 */
+  openSettings(id: PermissionId): Promise<void>;
+}
+
 /** 원격 호스트 연결 상태 */
 export type RemoteHostState = "connecting" | "connected" | "disconnected" | "unauthorized" | "version_mismatch";
 
@@ -455,6 +476,8 @@ export interface HostApi {
   onOpenFiles?(cb: (paths: string[]) => void): () => void;
   /** 원격 접속 설정 (데스크톱 껍데기만) */
   readonly remote?: RemoteApi;
+  /** 이 컴퓨터의 OS 권한 (데스크톱 껍데기의 로컬 데몬만) */
+  readonly permissions?: PermissionsApi;
   /** 원격 호스트 관리 (데스크톱 껍데기의 로컬 HostApi 만) */
   readonly hosts?: RemoteHostsApi;
   /** 원격으로 붙은 껍데기(웹)나 원격 호스트 HostApi 인지. 화면이 운영체제 기능(폴더 고르기 등)을 대신할 때 본다 */

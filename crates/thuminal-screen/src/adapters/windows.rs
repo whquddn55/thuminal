@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use thuminal_codec_openh264::OpenH264;
+use thuminal_protocol::{ScreenAccess, ScreenGrant};
 use thuminal_screen_core::host::InputFactory;
 use thuminal_screen_core::{AudioSource, Codecs, ScreenSource};
 use thuminal_screen_windows::{HardwareFirst, Loopback, Screens, Way, WindowsInput};
@@ -24,4 +25,13 @@ pub fn input() -> InputFactory {
 
 pub fn audio() -> Option<Arc<dyn AudioSource>> {
     Some(Arc::new(Loopback))
+}
+
+/// 화면 · 입력은 따로 허락받지 않고, 다른 컴퓨터의 연결을 방화벽이 받아 줘야 한다
+pub fn permissions(_ask: Option<ScreenGrant>) -> ScreenAccess {
+    let inbound = thuminal_screen_windows::lets_tailscale_in().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        None
+    });
+    ScreenAccess { inbound, ..Default::default() }
 }

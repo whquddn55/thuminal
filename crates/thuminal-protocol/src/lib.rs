@@ -39,7 +39,10 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 28: 원격 제어 (`OpenScreen` · `GetScreen` · `SetScreen` · `KickScreen` 요청, `ScreenWatchersChanged` 이벤트.
 ///     도우미와 데몬 사이: `ScreenHost` · `ScreenListening` · `ScreenWatchers` 요청, `ScreenAdmit` · `ScreenKick` 이벤트)
 /// 30: 잠든 컴퓨터 깨우기 (`WakeHost` 요청, `TailnetHost.wakeable`, `/api/hello` 의 `cards`, `/api/wake`)
-pub const PROTOCOL_MINOR: u32 = 30;
+/// 32: 원격 제어에 필요한 OS 권한 (`ScreenAccess` 요청)
+pub const PROTOCOL_MINOR: u32 = 32;
+/// 원격 제어에 필요한 OS 권한 보기 · 묻기(`screen_access` 요청) 부터
+pub const ACCESS_PROTOCOL_MINOR: u32 = 32;
 /// 잠든 컴퓨터 깨우기(`wake_host` 요청, `/api/wake`) 부터
 pub const WAKE_PROTOCOL_MINOR: u32 = 30;
 /// 구조화 claude 채팅 요청 부터 (`ChatSend` · `ChatAnswer` · `ChatControl` · `AgentChatPatch`)

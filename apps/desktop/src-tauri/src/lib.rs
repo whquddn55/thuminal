@@ -11,6 +11,7 @@ mod hosts;
 mod media;
 mod notify;
 mod open_files;
+mod permissions;
 mod screen;
 mod update;
 
@@ -851,6 +852,9 @@ pub fn run() {
             screen::screen_open,
             notify::notify,
             notify::set_badge,
+            permissions::notify_permission,
+            permissions::notify_ask,
+            permissions::open_permission_settings,
             open_files::take_opened_files,
             update::update_check,
             update::update_install,

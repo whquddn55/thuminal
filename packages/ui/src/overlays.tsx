@@ -13,6 +13,7 @@ import { Label } from "./components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "./components/ui/select";
 import { baseName, dirName, matchFiles } from "./file-match";
 import { typedFilePath } from "./markdown-links";
+import { PermissionsDialog } from "./Permissions";
 import { cn } from "./lib/utils";
 import { type AppModel, ModelContext, type NewWorktree, useApp, useModel, worktreeTitle } from "./store";
 import { GROUP_COLOR_LABEL, GROUP_COLORS, groupColorVar, nextGroupColor, repoGroups } from "./worktree-groups";
@@ -59,6 +60,10 @@ function HostDialogs() {
       return <MarkdownPalette onClose={close} />;
     case "import-orca":
       return <ImportOrcaDialog onClose={close} />;
+    case "permissions": {
+      const { permissions } = model.services.host;
+      return permissions ? <PermissionsDialog api={permissions} onClose={model.closePermissions} /> : null;
+    }
     case "confirm": {
       const back = () => model.setDialog(dialog.back ?? null);
       const cancel = () => {

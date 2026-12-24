@@ -1062,6 +1062,12 @@ pub enum Request {
     GetScreen,
     /// 원격 제어를 허용할지 정한다. 끄면 보고 있던 상대도 끊는다. 원격 연결에서는 받지 않는다 (minor 28)
     SetScreen { allowed: bool },
+    /// 이 컴퓨터 화면을 내보내는 데 필요한 OS 권한 (minor 32). `ask` 를 주면 그 권한을 묻는 OS 창을 먼저 띄운다.
+    /// 묻는 것은 원격 연결에서 받지 않는다
+    ScreenAccess {
+        #[serde(default)]
+        ask: Option<ScreenGrant>,
+    },
     /// 이 컴퓨터를 보고 있는 상대를 끊는다. `id` 가 없으면 모두. 원격 연결에서는 받지 않는다 (minor 28)
     KickScreen {
         #[serde(default)]
@@ -1282,6 +1288,7 @@ pub enum Response {
     /// 화면을 내는 QUIC 포트(원격 접속과 같은 주소), 그 인증서의 SHA-256 지문, 30초 안에 한 번 쓰는 표
     ScreenOffer { port: u16, fingerprint: String, ticket: String },
     ScreenStatus { screen: ScreenStatus },
+    ScreenAccess { access: ScreenAccess },
     /// 새로 등록한 기기와 그 기기가 열 주소들 (주소마다 토큰이 들어 있다. 이 응답에서만 보인다)
     RemotePaired { device: RemoteDevice, urls: Vec<String> },
     Ok,
@@ -1463,6 +1470,28 @@ pub struct ScreenStatus {
     /// 같은 계정의 다른 컴퓨터가 이 화면을 보고 조작해도 된다
     pub allowed: bool,
     pub watchers: Vec<ScreenWatcher>,
+}
+
+/// 묻는 창을 띄울 수 있는 OS 권한 (`Request::ScreenAccess`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenGrant {
+    Screen,
+    Input,
+}
+
+/// 화면을 내보내는 데 필요한 OS 권한이 있는지. 이 OS 에 없는 것과 알 수 없는 것은 비운다. `thuminal-screen permissions` 가 찍는 것도 이것이다
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenAccess {
+    /// macOS 화면 기록 (화면 · 소리 잡기)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<bool>,
+    /// macOS 손쉬운 사용 (입력 넣기)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<bool>,
+    /// Windows 방화벽이 Tailscale 로 들어오는 연결을 받는다. Tailscale 이 꺼져 있으면 비운다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound: Option<bool>,
 }
 
 /// 이 컴퓨터 화면을 보고 있는 상대

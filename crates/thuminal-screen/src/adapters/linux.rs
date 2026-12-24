@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use thuminal_audio_pulse::Pulse;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_codec_vaapi::Vaapi;
+use thuminal_protocol::{ScreenAccess, ScreenGrant};
 use thuminal_screen_core::host::InputFactory;
 use thuminal_screen_core::{AudioSource, Capture, Codecs, InputSink, Monitor, MouseButton, Result, ScreenError, ScreenSource};
 use thuminal_screen_wayland::{Wayland, WaylandInput};
@@ -29,6 +30,11 @@ fn only_x11() -> Option<String> {
 fn wayland() -> Option<&'static Wayland> {
     static WAYLAND: OnceLock<Wayland> = OnceLock::new();
     (only_x11().is_none_or(|l| l.is_empty()) && thuminal_screen_wayland::present()).then(|| WAYLAND.get_or_init(|| Wayland::new(super::home().join("screen-portal"))))
+}
+
+/// 미리 허락받을 것이 없다. Wayland 는 처음 연결할 때 데스크톱이 묻는다
+pub fn permissions(_ask: Option<ScreenGrant>) -> ScreenAccess {
+    ScreenAccess::default()
 }
 
 pub fn codecs() -> Arc<dyn Codecs> {

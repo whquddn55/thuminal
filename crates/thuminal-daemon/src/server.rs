@@ -396,6 +396,12 @@ impl Server {
                 }
                 Ok(Response::ScreenStatus { screen: self.screen_status() })
             }
+            Request::ScreenAccess { ask } => self
+                .screens
+                .access(ask)
+                .await
+                .map(|access| Response::ScreenAccess { access })
+                .map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message }),
             Request::KickScreen { id } => {
                 self.screens.kick(id);
                 Ok(Response::Ok)
@@ -823,6 +829,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::OpenScreen => "open_screen",
         Request::GetScreen => "get_screen",
         Request::SetScreen { .. } => "set_screen",
+        Request::ScreenAccess { .. } => "screen_access",
         Request::KickScreen { .. } => "kick_screen",
         Request::ScreenHost => "screen_host",
         Request::ScreenListening { .. } => "screen_listening",
@@ -843,6 +850,7 @@ fn local_only(r: &Request) -> bool {
             | Request::RotateRemoteToken
             | Request::RemoveRemoteDevice { .. }
             | Request::SetScreen { .. }
+            | Request::ScreenAccess { ask: Some(_) }
             | Request::KickScreen { .. }
             | Request::ScreenHost
             | Request::ScreenListening { .. }
@@ -880,6 +888,7 @@ fn is_slow(r: &Request) -> bool {
             | Request::TailnetHosts { .. }
             | Request::WakeHost { .. }
             | Request::OpenScreen
+            | Request::ScreenAccess { .. }
             | Request::AgentImages { .. }
             | Request::AgentImage { .. }
             | Request::AgentChat { .. }

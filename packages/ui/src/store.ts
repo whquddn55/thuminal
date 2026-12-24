@@ -113,7 +113,10 @@ export interface NewWorktree {
 }
 
 /** 설정창의 칸. remote 는 이 컴퓨터 원격 접속, hosts 는 내가 붙는 원격 컴퓨터 */
-export type SettingsSection = "theme" | "font" | "keys" | "agent" | "notify" | "idle" | "remote" | "hosts" | "about";
+/** 권한 확인 창을 이미 보였는지 (localStorage) */
+const PERMISSIONS_SEEN_KEY = "thuminal.permissions-seen";
+
+export type SettingsSection = "theme" | "font" | "keys" | "agent" | "notify" | "idle" | "remote" | "hosts" | "permissions" | "about";
 
 export type Dialog =
   | { kind: "new-worktree"; repo: string; parent?: string; ticketKey?: string; ticketTitle?: string }
@@ -126,6 +129,8 @@ export type Dialog =
   /** ⌘⇧O: 지금 워크트리의 Markdown 파일을 골라 연다 */
   | { kind: "open-markdown" }
   | { kind: "import-orca" }
+  /** 첫 실행 때 한 번 보이는 권한 확인 */
+  | { kind: "permissions" }
   /** 되돌릴 수 없는 일을 하기 전에 묻는 창 */
   /** back: 답한 뒤 돌아갈 창 (설정창에서 물었으면 설정창) */
   /** cancel: 취소 단추 글과 취소했을 때 할 일 · gentle: 잃는 것이 없는 물음 (붉은 단추를 쓰지 않는다) */
@@ -645,7 +650,12 @@ export class AppModel {
         offOpen?.();
       };
     }
-    if (this.isRoot) this.timers.push(window.setTimeout(() => void this.askRemoteAccess(), 4000));
+    if (this.isRoot) {
+      void this.showPermissions().finally(() => {
+        this.permissionsChecked = true;
+        this.timers.push(window.setTimeout(() => void this.askRemoteAccess(), 4000));
+      });
+    }
     void this.readWakeable();
     if (this.isRoot) void this.readScreenWatchers();
     if (this.isRoot && host.updates) {
@@ -907,6 +917,25 @@ export class AppModel {
     if (Object.keys(next).length) this.set((s) => ({ status: { ...s.status, ...next } }));
   }
 
+  /** 권한 확인 창을 띄울지 정했다. 그 전에는 다른 것을 묻지 않는다 */
+  private permissionsChecked = false;
+
+  /** 처음 실행했으면 이 컴퓨터에서 허용해야 하는 권한을 보인다. 허용할 것이 없는 OS 는 넘어간다 */
+  private async showPermissions() {
+    const { permissions } = this.services.host;
+    if (!permissions || localStorage.getItem(PERMISSIONS_SEEN_KEY)) return;
+    // 읽지 못하면 다음에 켤 때 다시 본다
+    const list = await permissions.list().catch(() => []);
+    if (list.length && !this.get().dialog) this.setDialog({ kind: "permissions" });
+  }
+
+  /** 권한 확인 창을 닫는다. 다시 뜨지 않고, 설정에서 볼 수 있다 */
+  closePermissions = () => {
+    localStorage.setItem(PERMISSIONS_SEEN_KEY, "1");
+    this.setDialog(null);
+    void this.askRemoteAccess();
+  };
+
   /** 켤지 물었다 (앱을 켠 동안 한 번) */
   private askedRemoteAccess = false;
 
@@ -916,7 +945,7 @@ export class AppModel {
    */
   private async askRemoteAccess() {
     const { remote, hosts } = this.services.host;
-    if (!this.isRoot || !remote || !hosts?.found || this.askedRemoteAccess || this.get().dialog) return;
+    if (!this.isRoot || !this.permissionsChecked || !remote || !hosts?.found || this.askedRemoteAccess || this.get().dialog) return;
     try {
       const st = await remote.status();
       if (st.enabled || st.decided !== false) return;

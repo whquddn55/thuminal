@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use thuminal_codec_openh264::OpenH264;
+use thuminal_protocol::{ScreenAccess, ScreenGrant};
 use thuminal_screen_core::host::InputFactory;
 use thuminal_screen_core::{AudioSource, Codecs, ScreenSource};
 use thuminal_screen_macos::{MacInput, Screens, Sounds, VideoToolbox, access, app};
@@ -52,12 +54,18 @@ pub fn log_to(path: &Path) -> Result<(), String> {
     app::log_to(path).map_err(|e| format!("로그 파일을 열지 못했다: {e}"))
 }
 
-/// 화면 기록 · 입력 권한이 있는지. `ask` 면 없는 것의 권한 창을 띄운다
-pub fn permissions(ask: bool) -> (bool, bool) {
-    let mut a = access::now();
-    if ask {
-        a.screen = a.screen || access::ask_screen();
-        a.input = a.input || access::ask_input();
+/// 화면 기록 · 입력 권한이 있는지. `ask` 를 주면 그 권한이 없을 때 묻는 창을 띄운다
+pub fn permissions(ask: Option<ScreenGrant>) -> ScreenAccess {
+    let now = access::now();
+    let asked = match ask {
+        Some(ScreenGrant::Screen) if !now.screen => !access::ask_screen(),
+        Some(ScreenGrant::Input) if !now.input => !access::ask_input(),
+        _ => false,
+    };
+    if asked {
+        // 창은 시스템이 띄운다. 물은 프로세스가 곧바로 끝나 창이 사라지지 않게 잠깐 있는다
+        std::thread::sleep(Duration::from_secs(1));
     }
-    (a.screen, a.input)
+    let now = access::now();
+    ScreenAccess { screen: Some(now.screen), input: Some(now.input), inbound: None }
 }

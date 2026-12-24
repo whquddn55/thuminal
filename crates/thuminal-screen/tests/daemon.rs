@@ -123,6 +123,12 @@ async fn run() {
     let status = screen(&c, Request::GetScreen).await;
     assert!(status.available && status.allowed && status.watchers.is_empty());
 
+    // 권한: 이 OS 에 있는 것만 답하고, 답을 받은 파일을 남기지 않는다
+    let Response::ScreenAccess { access } = c.request(Request::ScreenAccess { ask: None }).await.unwrap() else { panic!() };
+    println!("{access:?}");
+    assert_eq!((access.screen, access.input), (None, None));
+    assert!(!std::fs::read_dir(dir.path()).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().starts_with("screen-access")));
+
     let connect = async || open(&c).await;
 
     // 화면이 온다

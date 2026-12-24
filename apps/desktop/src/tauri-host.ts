@@ -12,7 +12,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { FileConflictError, agentSettingsState } from "@thuminal/term-core";
+import { ACCESS_PROTOCOL_MINOR, FileConflictError, agentSettingsState } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
@@ -47,6 +47,9 @@ import type {
   LayoutResult,
   LineCount,
   OrcaScan,
+  Permission,
+  PermissionsApi,
+  PermissionState,
   ProcessReport,
   RemoteApi,
   RemoteDevice,
@@ -54,6 +57,7 @@ import type {
   RemoteHost,
   RemoteHostsApi,
   RemoteStatus,
+  ScreenAccess,
   ScreenStatus,
   RepoGroup,
   RepoIcon,
@@ -157,6 +161,7 @@ export class TauriHostApi implements HostApi {
   readonly hosts?: RemoteHostsApi;
   readonly remote?: RemoteApi;
   readonly updates?: UpdatesApi;
+  readonly permissions?: PermissionsApi;
 
   /** hostId 를 비우면 로컬 데몬. 원격은 `hosts.forHost(id)` 로 만든다 */
   constructor(readonly hostId?: string) {
@@ -172,6 +177,24 @@ export class TauriHostApi implements HostApi {
           return invoke<void>("update_install", { progress });
         },
       };
+      // 알림은 앱에, 나머지는 원격 제어 도우미에 붙는 권한이라 데몬이 답한다
+      this.permissions = {
+        list: async () => {
+          const [notify, access] = await Promise.all([invoke<PermissionState | null>("notify_permission"), this.screenAccess()]);
+          const list: Permission[] = [];
+          if (notify) list.push({ id: "notify", state: notify });
+          for (const id of ["screen", "input"] as const) {
+            if (access?.[id] !== undefined) list.push({ id, state: access[id] ? "granted" : "unasked" });
+          }
+          if (access && IS_WINDOWS) list.push({ id: "inbound", state: access.inbound === undefined ? "unknown" : access.inbound ? "granted" : "denied" });
+          return list;
+        },
+        ask: async (id) => {
+          if (id === "notify") await invoke<void>("notify_ask");
+          else if (id !== "inbound") await this.req({ type: "screen_access", ask: id });
+        },
+        openSettings: (id) => invoke<void>("open_permission_settings", { id }),
+      };
       // 원격 접속 설정은 이 컴퓨터 데몬 것만 (원격 연결은 데몬이 받지 않는다)
       this.remote = {
         status: () => this.req<RemoteStatus>({ type: "get_remote" }, (r) => r.remote),
@@ -184,6 +207,12 @@ export class TauriHostApi implements HostApi {
         kickScreen: (id) => this.req<void>({ type: "kick_screen", id: id ?? null }, () => undefined),
       };
     }
+  }
+
+  /** 원격 제어에 필요한 OS 권한. 옛 데몬은 이 요청을 모르고, 화면을 내보내지 못하는 설치본에는 물을 것이 없다 */
+  private async screenAccess(): Promise<ScreenAccess | null> {
+    if (((await this.daemon()).protocol?.[1] ?? 0) < ACCESS_PROTOCOL_MINOR || !(await this.remote?.screen())?.available) return null;
+    return this.req<ScreenAccess>({ type: "screen_access", ask: null }, (r) => r.access);
   }
 
   /** 이 호스트 데몬으로 가는 Tauri 명령. `host` 가 undefined 면 JSON 에서 빠져 로컬이 된다 */

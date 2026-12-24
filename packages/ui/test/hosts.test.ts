@@ -1,7 +1,7 @@
 // 한 창에 로컬과 원격 호스트 모델을 같이 둘 때: 같은 세션 번호·같은 워크트리 경로가 겹쳐도 섞이지 않는지,
 // 고르기·⌘ 번호·방문 기록·알림 누르기가 호스트를 넘나드는지 본다. 화면 없이 AppModel 만 돌린다.
 
-import type { DaemonEvent, HostApi, RemoteHost, SessionInfo, WorkspaceLayout, WorktreeInfo } from "@thuminal/term-core";
+import type { DaemonEvent, HostApi, Permission, RemoteHost, SessionInfo, WorkspaceLayout, WorktreeInfo } from "@thuminal/term-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as Store from "../src/store";
@@ -591,6 +591,50 @@ describe("호스트 모델", () => {
     await root.toggleFloating();
     expect(root.focusedModel()).toBe(root);
     expect(child.currentWorkspace()).toBe(WT);
+  });
+});
+
+describe("첫 실행 권한 확인", () => {
+  /** 원격 접속을 켤지 정한 적이 없고, 같은 계정에 thuminal 컴퓨터가 있는 새 설치본 */
+  async function fresh(list: Permission[] | Promise<Permission[]>) {
+    const local = fakeHost(undefined, { sessions: [], worktrees: [], layouts: [] });
+    Object.assign(local.api, {
+      permissions: { list: async () => list },
+      remote: { status: async () => ({ enabled: false, decided: false }) },
+      hosts: { onChange: () => () => undefined, found: async () => ({ hosts: [{ name: "집 맥", state: "ready" }], error: null }) },
+    });
+    const root = new S.AppModel({ host: local.api, engines: {}, renderer: () => null, scrollback: 100 } as unknown as Store.AppModel["services"]);
+    await root.start({ gitStatus: false });
+    await flush();
+    return { root, local };
+  }
+
+  it("한 번만 보이고, 닫으면 원격 접속을 켤지 묻는다", async () => {
+    const { root } = await fresh([{ id: "screen", state: "unasked" }]);
+    expect(root.get().dialog).toEqual({ kind: "permissions" });
+    root.closePermissions();
+    await flush();
+    expect(root.get().dialog).toMatchObject({ kind: "confirm", action: "켜기" });
+    expect((await fresh([{ id: "screen", state: "unasked" }])).root.get().dialog).toBeNull();
+  });
+
+  it("권한을 읽는 동안에는 다른 것을 묻지 않는다", async () => {
+    let answer: (list: Permission[]) => void = () => undefined;
+    const { root, local } = await fresh(new Promise((r) => (answer = r)));
+    local.emit({ type: "tailnet_hosts_changed" });
+    await flush();
+    expect(root.get().dialog).toBeNull();
+    answer([{ id: "notify", state: "granted" }]);
+    await flush();
+    expect(root.get().dialog).toEqual({ kind: "permissions" });
+  });
+
+  it("허용할 것이 없는 컴퓨터와 읽지 못한 때는 띄우지 않는다. 읽지 못했으면 다음에 다시 본다", async () => {
+    expect((await fresh([])).root.get().dialog).toBeNull();
+    const failed = Promise.reject<Permission[]>(new Error("도우미가 없다"));
+    failed.catch(() => undefined);
+    expect((await fresh(failed)).root.get().dialog).toBeNull();
+    expect((await fresh([{ id: "notify", state: "denied" }])).root.get().dialog).toEqual({ kind: "permissions" });
   });
 });
 
