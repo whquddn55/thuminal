@@ -19,6 +19,7 @@ fn config(home: &std::path::Path) -> DaemonConfig {
         vcs: Arc::new(thuminal_vcs_git::GitCli),
         claude_plugin: None,
         web_root: None,
+        tailnet: None,
     }
 }
 
@@ -90,8 +91,8 @@ async fn proxies_local_dev_server_for_paired_devices() {
 
     // 원격 접속이 꺼져 있으면 대리하지 않는다
     let ask = |url: String| Request::BrowserProxy { url };
-    let Response::BrowserProxy { port } = c.request(ask(format!("http://localhost:{dev}/"))).await.unwrap() else { panic!() };
-    assert_eq!(port, None);
+    let Response::BrowserProxy { port, ticket } = c.request(ask(format!("http://localhost:{dev}/"))).await.unwrap() else { panic!() };
+    assert_eq!((port, ticket), (None, None));
 
     let remote_port = free_port();
     c.request(Request::SetRemote { enabled: Some(true), port: Some(remote_port), lan: None }).await.unwrap();
@@ -99,30 +100,38 @@ async fn proxies_local_dev_server_for_paired_devices() {
     let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("remote.json")).unwrap()).unwrap();
     let token = stored["token"].as_str().unwrap().to_string();
 
-    let Response::BrowserProxy { port } = c.request(ask(format!("http://localhost:{dev}/app?x=1"))).await.unwrap() else { panic!() };
+    let Response::BrowserProxy { port, ticket } = c.request(ask(format!("http://localhost:{dev}/app?x=1"))).await.unwrap() else { panic!() };
     let p = port.expect("대리 포트");
+    let ticket = ticket.expect("대리 표");
+    assert_ne!(ticket, token);
     assert!(p > remote_port, "원격 접속 포트 다음부터 쓴다");
     // 같은 대상은 같은 포트, 공개 주소는 대리하지 않는다
-    let Response::BrowserProxy { port: again } = c.request(ask(format!("http://localhost:{dev}/other"))).await.unwrap() else { panic!() };
-    assert_eq!(again, Some(p));
-    let Response::BrowserProxy { port: public } = c.request(ask("https://example.com/".into())).await.unwrap() else { panic!() };
+    let Response::BrowserProxy { port: again, ticket: same } = c.request(ask(format!("http://localhost:{dev}/other"))).await.unwrap() else { panic!() };
+    assert_eq!((again, same.as_ref()), (Some(p), Some(&ticket)));
+    let Response::BrowserProxy { port: public, .. } = c.request(ask("https://example.com/".into())).await.unwrap() else { panic!() };
     assert_eq!(public, None);
 
-    // 토큰 없이 오면 막는다
+    // 표 없이 오면 막는다
     let (head, _) = http(p, "/app", "").await;
     assert!(head.starts_with("HTTP/1.1 401"), "{head}");
-    // 틀린 토큰도
+    // 틀린 표도
     let (head, _) = http(p, "/app?thuminal_proxy=nope", "").await;
     assert!(head.starts_with("HTTP/1.1 401"), "{head}");
-    // 맞는 토큰은 쿠키로 바꿔 토큰 없는 주소로 다시 보낸다
-    let (head, _) = http(p, &format!("/app?x=1&thuminal_proxy={token}"), "").await;
-    assert!(head.starts_with("HTTP/1.1 302"), "{head}");
-    let lower = head.to_ascii_lowercase();
-    assert!(lower.contains("location: /app?x=1"), "{head}");
-    assert!(lower.contains(&format!("set-cookie: thuminal_proxy={token}")), "{head}");
+    // 맞는 표는 쿠키로 바꿔 표 없는 주소로 다시 보낸다. 옛 앱은 표 대신 접속 토큰을 싣는데, 쿠키에는 그때도 표만 남긴다
+    for given in [&ticket, &token] {
+        let (head, _) = http(p, &format!("/app?x=1&thuminal_proxy={given}"), "").await;
+        assert!(head.starts_with("HTTP/1.1 302"), "{head}");
+        let lower = head.to_ascii_lowercase();
+        assert!(lower.contains("location: /app?x=1"), "{head}");
+        assert!(lower.contains(&format!("set-cookie: thuminal_proxy_{p}={ticket}")), "{head}");
+        assert!(!head.contains(&token), "{head}");
+    }
+    // 접속 토큰은 쿠키로는 통하지 않는다
+    let (head, _) = http(p, "/app", &format!("Cookie: thuminal_proxy_{p}={token}\r\n")).await;
+    assert!(head.starts_with("HTTP/1.1 401"), "{head}");
 
     // 쿠키가 있으면 넘긴다: Host · Origin 은 원래 주소로, 우리 쿠키는 빼고 다른 쿠키는 남긴다
-    let cookie = format!("Cookie: a=1; thuminal_proxy={token}\r\nOrigin: http://127.0.0.1:{p}\r\n");
+    let cookie = format!("Cookie: a=1; thuminal_proxy_{p}={ticket}; thuminal_proxy_1=x\r\nOrigin: http://127.0.0.1:{p}\r\n");
     let (head, body) = http(p, "/app?x=1", &cookie).await;
     assert!(head.starts_with("HTTP/1.1 200"), "{head}\n{body}");
     assert!(body.starts_with("GET /app?x=1 HTTP/1.1"), "{body}");
@@ -136,7 +145,7 @@ async fn proxies_local_dev_server_for_paired_devices() {
 
     // 웹소켓 업그레이드: 101 뒤로 바이트를 그대로 잇는다
     let mut s = tokio::net::TcpStream::connect(("127.0.0.1", p)).await.unwrap();
-    s.write_all(format!("GET /hmr HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nCookie: thuminal_proxy={token}\r\n\r\n").as_bytes())
+    s.write_all(format!("GET /hmr HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nCookie: thuminal_proxy_{p}={ticket}\r\n\r\n").as_bytes())
         .await
         .unwrap();
     let mut buf = Vec::new();
@@ -154,7 +163,8 @@ async fn proxies_local_dev_server_for_paired_devices() {
 
     // 개발 서버가 없으면 502
     let gone = free_port();
-    let Response::BrowserProxy { port: Some(gp) } = c.request(ask(format!("http://localhost:{gone}/"))).await.unwrap() else { panic!() };
-    let (head, body) = http(gp, "/", &format!("Cookie: thuminal_proxy={token}\r\n")).await;
+    let Response::BrowserProxy { port: Some(gp), ticket: Some(gt) } = c.request(ask(format!("http://localhost:{gone}/"))).await.unwrap() else { panic!() };
+    let (head, body) = http(gp, "/", &format!("Cookie: thuminal_proxy_{gp}={gt}\r\n")).await;
+    assert_ne!(gt, ticket, "대리마다 표가 다르다");
     assert!(head.starts_with("HTTP/1.1 502") && body.contains(&format!("localhost:{gone}")), "{head}\n{body}");
 }

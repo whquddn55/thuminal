@@ -19,7 +19,7 @@ export function ConnectionBand({ conn, className }: { conn: RemoteConnection; cl
   return (
     <button className={cn("shrink-0 bg-agent-attention/15 px-3 py-1.5 text-left text-[12px] text-foreground", className)} role="status" onClick={() => conn.reconnectNow()}>
       {state === "unauthorized"
-        ? "이 기기의 토큰이 더는 맞지 않아요. 데스크톱 설정 → 원격 접속에서 다시 등록해 주세요."
+        ? "데스크톱이 이 기기를 확인하지 못했어요. 두 기기가 같은 Tailscale 계정으로 로그인돼 있는지 확인하고, 여기를 눌러 다시 연결해 주세요."
         : state === "connecting"
           ? "데스크톱에 연결하는 중…"
           : "데스크톱과 연결이 끊겼어요. 다시 연결하는 중이에요. 누르면 바로 연결해요."}

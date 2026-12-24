@@ -64,6 +64,10 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         Hosts.migrate(this);
         startPush();
+        // 한 대만 등록했으면 첫 화면을 거치지 않으므로 여기서도 나머지 컴퓨터를 받아 둔다 (다음에 켤 때 목록으로 뜬다)
+        new Thread(() -> {
+            for (Hosts.Host h : Hosts.list(this)) Hosts.syncPeers(this, h.url);
+        }).start();
         if (handle(getIntent())) return;
         if (Hosts.list(this).size() == 1) showWeb(Hosts.list(this).get(0).url, 0);
         else showHome(null, null);
@@ -387,6 +391,8 @@ public class MainActivity extends Activity {
                 Hosts.syncName(MainActivity.this, url, r);
                 if (r.code == 200 && fcm != null) Hosts.registerPush(MainActivity.this, url, fcm, false);
                 runOnUiThread(() -> homeCall("onSummary", Hosts.originOf(url), String.valueOf(r.code), r.body));
+                // 그 컴퓨터가 아는 같은 계정 컴퓨터가 더 있으면 목록에 넣고 첫 화면이 다시 읽게 한다
+                if (r.code == 200 && Hosts.syncPeers(MainActivity.this, url)) runOnUiThread(() -> homeCall("onHosts"));
             }).start();
         }
 
@@ -422,7 +428,7 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 Hosts.Reply r = Hosts.summary(u);
                 if (r.code == 401) {
-                    runOnUiThread(() -> homeCall("onAdded", "접속 주소의 토큰이 맞지 않아요. 그 컴퓨터의 설정 → 원격 접속에서 주소를 다시 확인해 주세요"));
+                    runOnUiThread(() -> homeCall("onAdded", Hosts.DENIED));
                     return;
                 }
                 Hosts.Host old = Hosts.find(MainActivity.this, Hosts.originOf(u));

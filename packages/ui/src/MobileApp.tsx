@@ -241,8 +241,8 @@ function AppMenu({
           onSelect={() =>
             confirm(
               inApp
-                ? "이 컴퓨터를 목록에서 지울까요? 다시 쓰려면 그 컴퓨터 설정 → 원격 접속의 접속 주소로 다시 넣어야 해요."
-                : "이 브라우저의 접속 정보를 지울까요? 다시 쓰려면 데스크톱 설정 → 원격 접속의 접속 주소로 다시 열어야 해요.",
+                ? "이 컴퓨터를 목록에서 지울까요? 다시 쓰려면 컴퓨터 추가에서 주소를 다시 넣어야 해요."
+                : "이 브라우저에 남은 예전 접속 정보를 지울까요? 같은 Tailscale 계정이면 지워도 계속 연결돼요.",
             ) && onForget()
           }
         >
@@ -1606,7 +1606,7 @@ function Key({ children, onPress, active, label }: { children: React.ReactNode; 
   );
 }
 
-/** 토큰 없이 열었을 때: 데스크톱에서 등록하는 법을 알리고 주소·토큰을 붙여 넣게 한다 */
+/** 데몬이 이 기기를 확인하지 못했을 때: 계정을 맞추고 다시 확인하게 한다. 예전 접속 주소(토큰)도 받는다 */
 export function PairScreen({ onToken }: { onToken: (token: string) => void }) {
   const [text, setText] = useState("");
   const token = text.match(/token=([0-9a-f]{16,})/)?.[1] ?? (/^[0-9a-f]{16,}$/.test(text.trim()) ? text.trim() : null);
@@ -1614,21 +1614,26 @@ export function PairScreen({ onToken }: { onToken: (token: string) => void }) {
     <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background p-6 text-foreground">
       <h1 className="text-xl font-semibold">thuminal</h1>
       <p className="max-w-sm text-center text-[14px] leading-6 text-muted-foreground">
-        아직 연결할 컴퓨터를 넣지 않았어요. 데스크톱 thuminal의 설정 → 원격 접속에 있는 접속 주소의 QR을 찍거나 주소를 붙여 넣어 주세요.
+        이 컴퓨터가 지금 쓰는 기기를 확인하지 못했어요. 두 기기가 같은 Tailscale 계정으로 로그인돼 있는지 확인해 주세요.
       </p>
-      <input
-        className="h-11 w-full max-w-sm rounded-lg border bg-card px-3 text-[14px] outline-none focus:border-ring"
-        placeholder="http://100.x.y.z:6780/#token=…"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-      />
-      <button
-        disabled={!token}
-        className="h-11 w-full max-w-sm rounded-lg bg-primary text-[14px] font-medium text-primary-foreground disabled:opacity-40"
-        onClick={() => token && onToken(token)}
-      >
-        연결
+      <button className="h-11 w-full max-w-sm rounded-lg bg-primary text-[14px] font-medium text-primary-foreground" onClick={() => location.reload()}>
+        다시 확인
       </button>
+      <details className="w-full max-w-sm text-[13px] text-muted-foreground">
+        <summary className="flex min-h-11 cursor-pointer items-center justify-center">예전 접속 주소로 연결</summary>
+        <div className="flex flex-col gap-2 pt-1">
+          <input
+            className="h-11 w-full rounded-lg border bg-card px-3 text-[14px] text-foreground outline-none focus:border-ring"
+            placeholder="http://100.x.y.z:6780/#token=…"
+            aria-label="예전 접속 주소"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <button disabled={!token} className="h-11 w-full rounded-lg border text-[14px] font-medium text-foreground disabled:opacity-40" onClick={() => token && onToken(token)}>
+            연결
+          </button>
+        </div>
+      </details>
     </div>
   );
 }

@@ -20,7 +20,7 @@ import { useEffect, useState } from "react";
 import { renderSVG } from "uqr";
 
 import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR } from "@thuminal/term-core";
-import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, UpdatesApi } from "@thuminal/term-core";
+import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, TailnetHost, UpdatesApi } from "@thuminal/term-core";
 import { type TerminalTheme, themes } from "@thuminal/themes";
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./components/ui/dialog";
@@ -819,9 +819,12 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
   // 예전 데몬(부 버전 8 전)은 상태에 주소가 없다 (앱과 데몬은 함께 업데이트된다)
   const urls = st.urls ?? [];
   const host = st.tailnet.find((a) => !a.includes(":")) ?? st.tailnet[0];
-  const apkUrl = host && st.apk && st.enabled ? `http://${host.includes(":") ? `[${host}]` : host}:${st.port}/download/thuminal.apk` : null;
+  const address = host ? `http://${host.includes(":") ? `[${host}]` : host}:${st.port}` : null;
+  const apkUrl = address && st.apk && st.enabled ? `${address}/download/thuminal.apk` : null;
   const problems = [
     !st.tailnet.length && "Tailscale 주소를 찾지 못했어요. Tailscale을 켜면 15초 안에 그 주소에서도 받아요.",
+    // 주소가 있는데 계정을 읽지 못한 것 (주소도 없으면 위 줄로 충분하다)
+    st.tailnet.length > 0 && st.tailnet_error && `Tailscale 계정을 읽지 못해 다른 기기가 토큰 없이 연결할 수 없어요. ${st.tailnet_error}`,
     st.error,
     !st.web && "웹 화면 파일이 없어 브라우저로 열면 빈 화면이 나와요. 개발 중이면 pnpm -C apps/web build를 실행해 주세요.",
   ].filter(Boolean);
@@ -833,7 +836,7 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
       </Group>
       <Group title="원격 접속">
         <Toggle checked={st.enabled} onChange={(v) => change({ enabled: v })} title="원격 접속">
-          같은 Tailscale 망의 폰 · 다른 컴퓨터에서 이 컴퓨터의 터미널과 에이전트를 써요. 앱을 꺼도 데몬이 받아요.
+          같은 Tailscale 계정으로 로그인한 폰 · 다른 컴퓨터에서 이 컴퓨터의 터미널과 에이전트를 써요. 앱을 꺼도 데몬이 받아요.
         </Toggle>
         <Row title="포트" desc={st.listening.length ? `받는 주소 ${st.listening.join(", ")}` : "지금 받고 있지 않아요"}>
           <input
@@ -845,9 +848,6 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
             onBlur={() => Number(port) && Number(port) !== st.port && change({ port: Number(port) })}
           />
         </Row>
-        <Toggle checked={st.lan} onChange={(v) => change({ lan: v })} title="같은 Wi‑Fi에서도 받기">
-          Tailscale 밖 연결이라 암호화되지 않아요.
-        </Toggle>
         {problems.map((p) => (
           <div key={String(p)} className="py-2 text-xs whitespace-pre-wrap text-agent-attention">
             {p}
@@ -855,38 +855,19 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
         ))}
       </Group>
 
-      <Group title="접속 주소" note="폰은 카메라나 thuminal 앱의 [QR 찍기]로 찍고, 다른 컴퓨터는 설정 → 원격 컴퓨터에 주소를 붙여 넣어요.">
-        {urls.length ? (
+      <Group title="폰에서 열기" note="같은 Tailscale 계정으로 로그인한 폰이면 돼요. 카메라나 thuminal 앱의 [QR 찍기]로 찍으면 바로 연결돼요. 다른 컴퓨터는 저절로 등록돼서 주소가 필요 없어요.">
+        {address ? (
           <div className="flex gap-4 py-3">
-            {qr(urls[0])}
+            {qr(address)}
             <div className="flex min-w-0 flex-1 flex-col gap-1.5 text-xs">
               {!st.enabled && <div className="text-agent-attention">원격 접속이 꺼져 있어요. 켜야 이 주소로 연결할 수 있어요.</div>}
-              {urls.map((u) => (
-                <Address key={u} text={u} />
-              ))}
+              <Address text={address} />
               <div className="text-muted-foreground">{st.connected ? `지금 연결 ${st.connected}` : st.last_seen ? `마지막 연결 ${ago(st.last_seen)}` : "아직 연결한 기기가 없어요"}</div>
             </div>
           </div>
         ) : (
-          <div className="py-2 text-xs text-agent-attention">폰이 닿을 주소가 없어요. Tailscale을 켜거나 같은 Wi‑Fi에서도 받기를 켜 주세요.</div>
+          <div className="py-2 text-xs text-agent-attention">폰이 닿을 주소가 없어요. Tailscale을 켜 주세요.</div>
         )}
-        <Row title="토큰 바꾸기" desc="지금 주소로 연결된 폰 · 컴퓨터가 모두 끊기고, 새 주소로 다시 연결해야 해요.">
-          <button
-            className={cn(button, "text-destructive hover:bg-destructive/10")}
-            onClick={() =>
-              model.setDialog({
-                kind: "confirm",
-                title: "토큰을 바꿀까요?",
-                body: "지금 주소로 연결된 폰 · 다른 컴퓨터가 모두 끊겨요. 다시 쓰려면 새 주소(QR)로 다시 연결해야 해요. 예전에 기기마다 만든 토큰도 함께 지워져요.",
-                action: "토큰 바꾸기",
-                run: () => void remote.rotate().then(setSt, model.fail),
-                back: { kind: "settings", section: "remote" },
-              })
-            }
-          >
-            토큰 바꾸기
-          </button>
-        </Row>
       </Group>
 
       {apkUrl && (
@@ -901,38 +882,75 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
         </Group>
       )}
 
-      {st.devices.length > 0 && (
-        <Group title="예전 기기 토큰" note="토큰을 하나로 바꾸기 전에 기기마다 만든 토큰이에요. 계속 연결할 수 있고, [토큰 바꾸기]를 누르면 함께 지워져요.">
-          {st.devices.map((d) => (
-            <Row
-              key={d.id}
-              title={
-                <span className="flex items-center gap-2">
-                  <span className={cn("size-2 rounded-full", d.connected ? "bg-agent-done" : "bg-muted-foreground/40")} />
-                  {d.name}
-                </span>
-              }
-              desc={d.connected ? `연결 ${d.connected}` : ago(d.last_seen)}
-            >
+      <details className="group">
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">예전 방식 (토큰)</summary>
+        <div className="pt-3">
+          <Group note="0.3.4 이하 버전의 앱은 토큰이 든 주소로 연결해요. 모든 기기를 업데이트하면 쓸 일이 없고, 다음 버전에서 없어질 기능이에요.">
+            {urls.length > 0 && (
+              <div className="flex gap-4 py-3">
+                {qr(urls[0])}
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5 text-xs">
+                  {urls.map((u) => (
+                    <Address key={u} text={u} />
+                  ))}
+                </div>
+              </div>
+            )}
+            <Toggle checked={st.lan} onChange={(v) => change({ lan: v })} title="같은 Wi‑Fi에서도 받기">
+              Tailscale 밖 연결이라 암호화되지 않고, 토큰이 있어야 연결돼요.
+            </Toggle>
+            <Row title="토큰 바꾸기" desc="지금 연결된 폰 · 컴퓨터가 모두 끊겨요. 같은 Tailscale 계정이면 곧 다시 연결되고, 토큰으로 쓰던 기기는 새 주소로 다시 연결해야 해요.">
               <button
                 className={cn(button, "text-destructive hover:bg-destructive/10")}
                 onClick={() =>
                   model.setDialog({
                     kind: "confirm",
-                    title: "기기 토큰을 지울까요?",
-                    body: `${d.name} 기기가 연결돼 있으면 바로 끊겨요.`,
-                    action: "지우기",
-                    run: () => void remote.removeDevice(d.id).then(setSt, model.fail),
+                    title: "토큰을 바꿀까요?",
+                    body: "지금 연결된 폰 · 다른 컴퓨터가 모두 끊겨요. 같은 Tailscale 계정이면 곧 다시 연결되고, 토큰으로 쓰던 기기는 새 주소(QR)로 다시 연결해야 해요. 예전에 기기마다 만든 토큰도 함께 지워져요.",
+                    action: "토큰 바꾸기",
+                    run: () => void remote.rotate().then(setSt, model.fail),
                     back: { kind: "settings", section: "remote" },
                   })
                 }
               >
-                지우기
+                토큰 바꾸기
               </button>
             </Row>
-          ))}
-        </Group>
-      )}
+          {st.devices.length > 0 && (
+            <>
+              {st.devices.map((d) => (
+                <Row
+                  key={d.id}
+                  title={
+                    <span className="flex items-center gap-2">
+                      <span className={cn("size-2 rounded-full", d.connected ? "bg-agent-done" : "bg-muted-foreground/40")} />
+                      {d.name}
+                    </span>
+                  }
+                  desc={`예전 기기 토큰 · ${d.connected ? `연결 ${d.connected}` : ago(d.last_seen)}`}
+                >
+                  <button
+                    className={cn(button, "text-destructive hover:bg-destructive/10")}
+                    onClick={() =>
+                      model.setDialog({
+                        kind: "confirm",
+                        title: "기기 토큰을 지울까요?",
+                        body: `${d.name} 기기가 연결돼 있으면 바로 끊겨요.`,
+                        action: "지우기",
+                        run: () => void remote.removeDevice(d.id).then(setSt, model.fail),
+                        back: { kind: "settings", section: "remote" },
+                      })
+                    }
+                  >
+                    지우기
+                  </button>
+                </Row>
+              ))}
+            </>
+          )}
+          </Group>
+        </div>
+      </details>
     </>
   );
 }
@@ -941,23 +959,65 @@ const HOST_STATE: Record<RemoteHost["state"], string> = {
   connecting: "연결 중",
   connected: "연결됨",
   disconnected: "끊김",
-  unauthorized: "토큰이 맞지 않음",
+  unauthorized: "확인 안 됨",
   version_mismatch: "버전이 다름",
 };
 
-/** 원격 컴퓨터: 다른 컴퓨터의 thuminal 데몬을 등록한다. 목록은 이 앱(hosts.json)에 남고, 끊기면 스스로 다시 붙는다 */
+/** 찾았지만 등록하지 않은 컴퓨터: 상태 이름과 설명 */
+const FOUND_STATE: Record<TailnetHost["state"], [string, string]> = {
+  ready: ["등록 안 함", "추가하면 바로 연결돼요."],
+  outdated: ["업데이트 필요", "그 컴퓨터의 thuminal을 업데이트하면 저절로 등록돼요."],
+  denied: ["확인 안 됨", "그 컴퓨터가 이 컴퓨터를 확인하지 못했어요. 그 컴퓨터에서 Tailscale 로그인을 확인해 주세요."],
+  silent: ["응답 없음", "thuminal이 없거나 설정 → 원격 접속이 꺼져 있어요."],
+  offline: ["꺼짐", "켜지고 Tailscale에 연결되면 다시 찾아요."],
+};
+
+/** 찾은 컴퓨터 목록과 자동 등록 스위치. 목록이 바뀌면 데몬이 알려 다시 읽는다 */
+function useFoundHosts(hosts: RemoteHostsApi) {
+  const model = useModel();
+  const [found, setFound] = useState<{ hosts: TailnetHost[]; error: string | null } | null>(null);
+  const [auto, setAuto] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const refresh = async (now: boolean) => {
+    setBusy(now);
+    try {
+      setFound((await hosts.found?.(now)) ?? null);
+    } catch (e) {
+      setFound({ hosts: [], error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    void refresh(true);
+    void hosts.auto?.().then(setAuto, () => undefined);
+    return model.root.services.host.onEvent((e) => e.type === "tailnet_hosts_changed" && void refresh(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hosts, model]);
+  const changeAuto = (on: boolean) => void hosts.auto?.(on).then(setAuto, model.fail);
+  return { found, auto, changeAuto, busy, refresh };
+}
+
+/**
+ * 원격 컴퓨터: 같은 Tailscale 계정에서 thuminal 원격 접속을 켠 컴퓨터가 저절로 들어온다. 아직 들어오지 못한 컴퓨터는 까닭과 함께 보인다.
+ * 목록은 이 앱(hosts.json)에 남고, 끊기면 스스로 다시 붙는다
+ */
 function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
   const model = useModel();
   const [list, setList] = useState<RemoteHost[]>([]);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { found, auto, changeAuto, busy: finding, refresh } = useFoundHosts(hosts);
   useEffect(() => hosts.onChange(setList), [hosts]);
-  const add = async () => {
+  const registered = (f: TailnetHost) => list.some((h) => h.node === f.node || h.address === f.address);
+  const others = (found?.hosts ?? []).filter((f) => !registered(f));
+  const stateOf = (h: RemoteHost) => found?.hosts.find((f) => f.node === h.node || f.address === h.address)?.state;
+  const add = async (address: string) => {
     setBusy(true);
     setError(null);
     try {
-      await hosts.add(url);
+      await hosts.add(address);
       setUrl("");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -968,36 +1028,21 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
 
   return (
     <>
-      <Group
-        title="추가"
-        note={
-          <>
-            그 컴퓨터의 설정 → 원격 접속에 있는 접속 주소나 <Code>thuminal remote url</Code>이 찍는 주소를 붙여 넣어요. Tailscale 주소(100.x.y.z)만 돼요. 이름은 그 컴퓨터에서
-            정한 이름으로 보여요.
-          </>
-        }
-      >
-        <div className="flex items-center gap-2 py-2.5">
-          <input
-            className={cn(input, "h-8 min-w-0 flex-1 font-mono")}
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && url.trim() && !busy && void add()}
-            placeholder="http://100.x.y.z:6780/#token=…"
-          />
-          <button
-            className="h-8 shrink-0 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-            disabled={!url.trim() || busy}
-            onClick={() => void add()}
-          >
-            {busy ? "연결해 보는 중…" : "추가"}
+      <Group>
+        <Toggle checked={auto} onChange={changeAuto} title="자동 등록">
+          같은 Tailscale 계정으로 로그인하고 thuminal 원격 접속을 켠 컴퓨터를 저절로 등록해요.
+        </Toggle>
+        <Row title="지금 찾기" desc={found?.error ? <span className="text-agent-attention">{found.error}</span> : "15초마다 저절로 찾아요."}>
+          <button className={button} disabled={finding} onClick={() => void refresh(true)}>
+            {finding ? "찾는 중…" : "다시 찾기"}
           </button>
-        </div>
-        {error && <div className="py-2 text-xs whitespace-pre-wrap text-destructive">{error}</div>}
+        </Row>
       </Group>
 
-      <Group title="등록한 컴퓨터">
-        {list.length === 0 && <Row title={<span className="text-muted-foreground">아직 없어요</span>} />}
+      <Group title="내 컴퓨터">
+        {list.length + others.length === 0 && (
+          <Row title={<span className="text-muted-foreground">{finding || !found ? "찾는 중…" : "같은 Tailscale 계정에서 다른 컴퓨터를 찾지 못했어요"}</span>} />
+        )}
         {list.map((h) => {
           const bad = h.state === "unauthorized" || h.state === "version_mismatch";
           const dot = h.state === "connected" ? "bg-agent-done" : h.state === "connecting" ? "bg-agent-working" : bad ? "bg-destructive" : "bg-muted-foreground/40";
@@ -1016,7 +1061,11 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
                 <>
                   <span className="font-mono">{h.address}</span>
                   {h.daemonVersion && <span title="데몬 버전 · 프로토콜 버전"> · thuminal {h.daemonVersion}{h.protocol ? ` (${h.protocol[0]}.${h.protocol[1]})` : ""}</span>}
-                  {h.warning && <div className="text-agent-attention">{h.warning}</div>}
+                  {stateOf(h) === "outdated" ? (
+                    <div className="text-agent-attention">예전 버전이라 토큰으로 연결돼 있어요. 그 컴퓨터의 thuminal을 업데이트해 주세요.</div>
+                  ) : (
+                    h.warning && <div className="text-agent-attention">{h.warning}</div>
+                  )}
                   {h.state !== "connected" && h.error && <div className="whitespace-pre-wrap">{h.error}</div>}
                 </>
               }
@@ -1032,7 +1081,7 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
                   model.setDialog({
                     kind: "confirm",
                     title: `${h.name} 컴퓨터를 지울까요?`,
-                    body: "이 앱의 목록에서만 지워요. 연결을 완전히 막으려면 그 컴퓨터의 설정 → 원격 접속에서 [토큰 바꾸기]를 눌러 주세요.",
+                    body: "이 앱의 목록에서 지우고 저절로 다시 등록하지 않아요. 다시 쓰려면 이 화면에서 [추가]를 누르면 돼요.",
                     action: "지우기",
                     run: () => void hosts.remove(h.id).catch(model.fail),
                     back: { kind: "settings", section: "hosts" },
@@ -1044,6 +1093,51 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
             </Row>
           );
         })}
+        {others.map((f) => {
+          const [state, desc] = FOUND_STATE[f.state];
+          return (
+            <Row
+              key={f.node}
+              title={
+                <span className="flex items-center gap-2 text-muted-foreground">
+                  <span className="size-2 shrink-0 rounded-full border border-muted-foreground/60" />
+                  <span className="truncate">{f.name}</span>
+                  <span className={cn("text-xs", (f.state === "outdated" || f.state === "denied") && "text-agent-attention")}>{state}</span>
+                </span>
+              }
+              desc={
+                <>
+                  <span className="font-mono">{f.address}</span>
+                  {f.version && <span> · thuminal {f.version}</span>}
+                  <div>{desc}</div>
+                </>
+              }
+            >
+              {f.state === "ready" && (
+                <button className={button} disabled={busy} onClick={() => void add(f.address)}>
+                  추가
+                </button>
+              )}
+            </Row>
+          );
+        })}
+      </Group>
+
+      <Group title="주소로 추가" note="원격 접속 포트를 바꾼 컴퓨터처럼 저절로 찾지 못할 때 써요. Tailscale 주소(100.x.y.z)만 돼요.">
+        <div className="flex items-center gap-2 py-2.5">
+          <input
+            className={cn(input, "h-8 min-w-0 flex-1 font-mono")}
+            aria-label="컴퓨터 주소"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && url.trim() && !busy && void add(url)}
+            placeholder="100.x.y.z:6780"
+          />
+          <button className={cn(button, "h-8 shrink-0")} disabled={!url.trim() || busy} onClick={() => void add(url)}>
+            {busy ? "연결해 보는 중…" : "추가"}
+          </button>
+        </div>
+        {error && <div className="py-2 text-xs whitespace-pre-wrap text-destructive">{error}</div>}
       </Group>
     </>
   );

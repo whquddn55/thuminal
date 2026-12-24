@@ -634,6 +634,8 @@ export type DaemonEvent =
   | { type: "chat_draft_changed"; session: SessionId; draft: ChatDraftWire }
   /** 저장소의 티켓이 바뀌었다 */
   | { type: "tickets_changed"; repo: string }
+  /** 같은 Tailscale 계정 컴퓨터 목록이 바뀌었다 (부 버전 27). `tailnet_hosts` 로 다시 읽는다 */
+  | { type: "tailnet_hosts_changed" }
   /** 앱 껍데기가 데몬에 다시 붙었다 (데몬이 다시 떴다). 세션 목록을 다시 읽고 다시 붙는다 */
   | { type: "daemon_reconnected" };
 
@@ -765,6 +767,32 @@ export interface RemoteStatus {
   last_seen?: number;
   /** 예전(기기마다 토큰을 주던 때)에 등록한 기기. 토큰을 바꾸면 지워진다 */
   devices: RemoteDevice[];
+  /** 원격 접속을 켤지 사용자가 정한 적이 있는지 (부 버전 27) */
+  decided?: boolean;
+  /** Tailscale 계정을 읽지 못한 까닭 (부 버전 27). 있으면 같은 계정 기기도 토큰 없이는 붙지 못한다 */
+  tailnet_error?: string | null;
+}
+
+/**
+ * ready: thuminal 이 돌고 이 컴퓨터를 받아 준다 · outdated: 옛 버전이라 토큰 없이는 붙지 못한다 ·
+ * denied: 같은 계정으로 확인하지 못했다 · silent: 켜져 있지만 답이 없다 · offline: Tailscale 에 연결돼 있지 않다
+ */
+export type TailnetHostState = "ready" | "outdated" | "denied" | "silent" | "offline";
+
+/** 같은 Tailscale 계정의 다른 컴퓨터 하나 (`tailnet_hosts`, 부 버전 27) */
+export interface TailnetHost {
+  /** Tailscale 기기 id */
+  node: string;
+  name: string;
+  /** `100.x.y.z:6780` */
+  address: string;
+  /** linux · macos · windows */
+  os: string;
+  state: TailnetHostState;
+  /** 그 데몬의 기기 id. 아직 모르면 빈 글 */
+  device: string;
+  version?: string | null;
+  protocol?: [number, number] | null;
 }
 
 // ---- Orca 에서 가져오기 (데몬이 Orca 상태 파일을 읽기만 한다) ----

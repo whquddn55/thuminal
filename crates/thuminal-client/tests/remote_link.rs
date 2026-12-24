@@ -27,6 +27,7 @@ fn config(home: &std::path::Path) -> DaemonConfig {
         vcs: Arc::new(thuminal_vcs_git::GitCli),
         claude_plugin: None,
         web_root: None,
+        tailnet: None,
     }
 }
 
@@ -94,7 +95,7 @@ async fn wait_state(rx: &mut watch::Receiver<LinkStatus>, want: LinkState, min_g
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn link_reconnects_and_stops_on_bad_token() {
+async fn link_reconnects_and_waits_on_bad_token() {
     let dir = tempfile::Builder::new().prefix("thm").tempdir_in("/tmp").unwrap();
     let (local, base, token) = remote_daemon(dir.path()).await;
 
@@ -117,9 +118,11 @@ async fn link_reconnects_and_stops_on_bad_token() {
     assert_eq!(s.generation, 2);
     assert!(link.client().unwrap().list().await.is_ok());
 
-    // 토큰을 바꾸면 끊기고, 토큰이 틀려 멈춘다
+    // 토큰을 바꾸면 끊기고, 토큰이 틀려 거절당한다. 자주 두드리지 않고 드물게 다시 본다
     local.request(Request::RotateRemoteToken).await.unwrap();
     wait_state(&mut st, LinkState::Unauthorized, 2).await;
+    let waits = tokio::time::timeout(Duration::from_secs(5), st.wait_for(|s| s.retry_in.is_some())).await.unwrap().unwrap().retry_in;
+    assert_eq!(waits, Some(Duration::from_secs(30)));
     assert!(link.client().is_none());
 }
 

@@ -2,9 +2,10 @@
 //!
 //! 데몬 `/ws` 는 웹소켓 메시지 하나에 프레임 하나를 길이 머리 없이(`[종류 u8][내용]`) 싣는다
 //! (`thuminal-daemon/src/remote.rs`). 여기서는 웹소켓 하나를 바이트 줄(duplex)로 바꿔 [`crate::Client`] 가
-//! 유닉스 소켓과 똑같이 읽고 쓰게 한다. 토큰은 웹 화면(`apps/web/src/web-host.ts`)과 같이 `/ws?token=` 에 싣는다.
+//! 유닉스 소켓과 똑같이 읽고 쓰게 한다. 같은 Tailscale 계정의 데몬(부 버전 27 부터)은 토큰 없이 받아 준다.
+//! 토큰이 있으면 `/ws?token=` 에 싣는다 (옛 데몬, deprecated).
 //!
-//! 짝짓기 주소는 원격 컴퓨터의 `thuminal remote pair <이름>` 이나 설정 창이 찍는 `http://100.x.y.z:6780/#token=…` 다.
+//! 주소는 `http://100.x.y.z:6780` 이다. 예전 짝짓기 주소(`…/#token=…`)도 받는다.
 //! 길을 Tailscale(WireGuard)이 암호화하므로 Tailscale 주소(100.64.0.0/10, fd7a:115c:a1e0::/48)와 시험용 127.0.0.1 만 받는다.
 //! 같은 Wi‑Fi 주소는 키 입력이 평문으로 오가므로 거절한다.
 
@@ -12,10 +13,13 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use thuminal_protocol::CLIENT_HEADER;
 use thuminal_protocol::frame::MAX_FRAME;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::{ClientError, Result};
@@ -34,6 +38,7 @@ pub struct PairUrl {
     pub base: String,
     pub ip: IpAddr,
     pub port: u16,
+    /// 비어 있으면 토큰 없이 붙는다 (같은 Tailscale 계정)
     pub token: String,
 }
 
@@ -51,15 +56,13 @@ pub fn allowed_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// `http://<주소>:<포트>/#token=<토큰>` 을 푼다. 포트가 없으면 6780. Tailscale 주소가 아니면 거절한다
+/// `http://<주소>:<포트>` 를 푼다. 포트가 없으면 6780, `http://` 도 뺄 수 있다. Tailscale 주소가 아니면 거절한다
 pub fn parse_pair_url(input: &str) -> std::result::Result<PairUrl, String> {
     let s = input.trim();
-    let rest = if let Some(r) = s.strip_prefix("http://") {
-        r
-    } else if s.starts_with("https://") {
-        return Err("thuminal 원격 접속은 https 가 아니라 http 주소를 써요. 연결은 Tailscale 이 암호화해요".into());
-    } else {
-        return Err("http:// 로 시작하는 주소를 붙여 넣어 주세요. 주소는 원격 컴퓨터에서 thuminal remote pair <이름> 으로 만들어요".into());
+    let rest = match s.split_once("://") {
+        None => s,
+        Some(("http", r)) => r,
+        Some(_) => return Err("thuminal 원격 접속은 http 주소를 써요. 연결은 Tailscale 이 암호화해요".into()),
     };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(end);
@@ -71,11 +74,7 @@ pub fn parse_pair_url(input: &str) -> std::result::Result<PairUrl, String> {
     if !allowed_ip(ip) {
         return Err(format!("Tailscale 주소가 아니에요: {ip}. 암호화되지 않는 연결이라 쓸 수 없어요. 100.64.0.0/10, fd7a:115c:a1e0::/48 주소만 쓸 수 있어요"));
     }
-    let token = tail
-        .split(['#', '?', '&'])
-        .find_map(|part| part.strip_prefix("token="))
-        .filter(|t| !t.is_empty())
-        .ok_or("주소에 토큰(#token=…)이 없어요")?;
+    let token = tail.split(['#', '?', '&']).find_map(|part| part.strip_prefix("token=")).unwrap_or_default();
     if !token.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err("토큰 모양이 올바르지 않아요. 영문과 숫자만 쓸 수 있어요".into());
     }
@@ -121,11 +120,13 @@ pub(crate) async fn connect(base: &str, token: &str) -> Result<(ReadHalf<DuplexS
     } else {
         return Err(ClientError::ConnectRemote { url: base.into(), reason: "http:// 주소가 아니에요".into() });
     };
-    let url = format!("{}/ws?token={token}", ws_base.trim_end_matches('/'));
     let shown = format!("{}/ws", ws_base.trim_end_matches('/'));
+    let url = if token.is_empty() { shown.clone() } else { format!("{shown}?token={token}") };
     let config = WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
     let fail = |reason: String| ClientError::ConnectRemote { url: shown.clone(), reason };
-    let ws = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(url, Some(config), true)).await {
+    let mut request = url.into_client_request().map_err(|e| fail(e.to_string()))?;
+    request.headers_mut().insert(CLIENT_HEADER, HeaderValue::from_static("native"));
+    let ws = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(request, Some(config), true)).await {
         Err(_) => return Err(fail(format!("{}초 안에 응답이 없어요", CONNECT_TIMEOUT.as_secs()))),
         Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) if r.status().as_u16() == 401 => return Err(ClientError::Unauthorized),
         Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) => return Err(fail(format!("HTTP {}", r.status()))),
@@ -223,6 +224,11 @@ mod tests {
         assert_eq!(p.base, "http://100.64.1.2:6780");
         let p = parse_pair_url("http://127.0.0.1:1234/ws?token=bb").unwrap();
         assert_eq!((p.base.as_str(), p.token.as_str()), ("http://127.0.0.1:1234", "bb"));
+        // 토큰 없는 주소: 같은 Tailscale 계정이라 토큰 없이 붙는다
+        for url in ["http://100.64.0.1:6780/", "http://100.64.0.1", "100.64.0.1:6780", " 100.64.0.1 ", "http://100.64.0.1:6780/#token="] {
+            let p = parse_pair_url(url).unwrap();
+            assert_eq!((p.base.as_str(), p.token.as_str()), ("http://100.64.0.1:6780", ""), "{url}");
+        }
     }
 
     #[test]
@@ -231,10 +237,9 @@ mod tests {
             ("http://192.168.0.5:6780/#token=aa", "Tailscale"),
             ("http://0.0.0.0:6780/#token=aa", "Tailscale"),
             ("http://mac.tail1234.ts.net:6780/#token=aa", "IP"),
-            ("https://100.64.0.1:6780/#token=aa", "https"),
-            ("100.64.0.1:6780/#token=aa", "http://"),
-            ("http://100.64.0.1:6780/", "토큰"),
-            ("http://100.64.0.1:6780/#token=", "토큰"),
+            ("https://100.64.0.1:6780/#token=aa", "http 주소"),
+            ("ftp://100.64.0.1:6780", "http 주소"),
+            ("", "비어"),
             ("http://100.64.0.1:0/#token=aa", "포트"),
             ("http://100.64.0.1:99999/#token=aa", "포트"),
             ("http://user@100.64.0.1/#token=aa", "사용자"),

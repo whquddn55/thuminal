@@ -125,7 +125,8 @@ export type Dialog =
   | { kind: "import-orca" }
   /** 되돌릴 수 없는 일을 하기 전에 묻는 창 */
   /** back: 답한 뒤 돌아갈 창 (설정창에서 물었으면 설정창) */
-  | { kind: "confirm"; title: string; body: string; action: string; run: () => void; back?: Dialog }
+  /** cancel: 취소 단추 글과 취소했을 때 할 일 · gentle: 잃는 것이 없는 물음 (붉은 단추를 쓰지 않는다) */
+  | { kind: "confirm"; title: string; body: string; action: string; run: () => void; back?: Dialog; cancel?: { label: string; run: () => void }; gentle?: boolean }
   | null;
 
 export interface FloatingRect {
@@ -322,11 +323,11 @@ export const HOST_STATE_LABEL: Record<RemoteHostState, string> = {
   connected: "연결됨",
   connecting: "연결 중",
   disconnected: "끊김",
-  unauthorized: "토큰 거절",
+  unauthorized: "확인 안 됨",
   version_mismatch: "버전이 다름",
 };
 
-/** 다시 등록해야 풀리는 상태 (다시 붙어도 그대로다) */
+/** 그 컴퓨터나 이 컴퓨터에서 고쳐야 풀리는 상태 (계정이 다르거나 버전이 다르다) */
 export const hostStateIsError = (s: RemoteHostState) => s === "unauthorized" || s === "version_mismatch";
 
 /** 원격 호스트 알림을 누르면 돌아올 번호를 이 수부터 센다 (로컬 세션 번호와 겹치지 않게) */
@@ -627,6 +628,7 @@ export class AppModel {
         offOpen?.();
       };
     }
+    if (this.isRoot) this.timers.push(window.setTimeout(() => void this.askRemoteAccess(), 4000));
     if (this.isRoot && host.updates) {
       // 새 앱 버전: 시작하고 조금 뒤 한 번, 그 뒤로 6시간마다
       this.timers.push(window.setTimeout(() => void this.checkUpdate(), 5000));
@@ -886,6 +888,37 @@ export class AppModel {
     if (Object.keys(next).length) this.set((s) => ({ status: { ...s.status, ...next } }));
   }
 
+  /** 켤지 물었다 (앱을 켠 동안 한 번) */
+  private askedRemoteAccess = false;
+
+  /**
+   * 원격 접속을 켤지 정한 적이 없는데 같은 계정에 thuminal 컴퓨터가 있으면 한 번 묻는다. 이 컴퓨터가 꺼 두면 다른 컴퓨터에서
+   * 이 컴퓨터를 찾지 못한다. 답은 데몬이 남긴다 (`decided`). 옛 데몬은 그 값이 없어 묻지 않는다
+   */
+  private async askRemoteAccess() {
+    const { remote, hosts } = this.services.host;
+    if (!this.isRoot || !remote || !hosts?.found || this.askedRemoteAccess || this.get().dialog) return;
+    try {
+      const st = await remote.status();
+      if (st.enabled || st.decided !== false) return;
+      const names = (await hosts.found()).hosts.filter((h) => h.state === "ready" || h.state === "outdated").map((h) => h.name);
+      if (!names.length || this.askedRemoteAccess || this.get().dialog) return;
+      this.askedRemoteAccess = true;
+      const set = (enabled: boolean) => void remote.set({ enabled }).catch(this.fail);
+      this.setDialog({
+        kind: "confirm",
+        title: "이 컴퓨터를 내 다른 컴퓨터에서도 쓸까요?",
+        body: `같은 Tailscale 계정에서 컴퓨터 ${names.length}대(${names.slice(0, 3).join(", ")}${names.length > 3 ? " 등" : ""})를 찾았어요. 원격 접속을 켜면 그 컴퓨터들에 이 컴퓨터가 저절로 등록돼요. 설정 → 원격 접속에서 언제든 끌 수 있어요.`,
+        action: "켜기",
+        run: () => set(true),
+        cancel: { label: "켜지 않기", run: () => set(false) },
+        gentle: true,
+      });
+    } catch {
+      // 데몬이 아직 준비되지 않았다. 목록이 바뀔 때 다시 본다
+    }
+  }
+
   private onEvent(e: DaemonEvent) {
     for (const missed of this.reading) missed.push(e);
     switch (e.type) {
@@ -922,6 +955,9 @@ export class AppModel {
         chatRemoved(this.hostKey, e.session);
         return;
       }
+      case "tailnet_hosts_changed":
+        void this.askRemoteAccess();
+        return;
       case "tickets_changed":
         ticketsChanged(this.hostKey, e.repo);
         return;

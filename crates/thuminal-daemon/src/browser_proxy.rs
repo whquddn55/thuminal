@@ -5,8 +5,9 @@
 //!   (`/@vite/client` 같은)가 깨지지 않게 하려는 것이다. 포트는 원격 접속 포트 다음부터 비어 있는 것을 쓴다.
 //! - 요청의 `Host` 는 원래 주소로 바꿔 넘긴다 (Vite 의 허용 호스트 검사). `Origin` · `Referer` 도 원래 주소로 바꾼다.
 //!   웹소켓(고친 코드를 바로 반영하는 HMR)은 업그레이드를 받아 양쪽을 그대로 잇는다.
-//! - 등록한 기기만 연다: 처음 열 때 주소의 `thuminal_proxy=<기기 토큰>` 을 보고 같은 이름의 쿠키로 바꿔 둔 뒤
-//!   토큰을 뺀 주소로 다시 보낸다. 쿠키는 대상 서버에 넘기지 않는다.
+//! - 대리 포트마다 표를 새로 만들어 `browser_proxy` 요청의 답으로 준다. 처음 열 때 주소의 `thuminal_proxy=<표>` 를 보고
+//!   쿠키로 바꿔 둔 뒤 표를 뺀 주소로 다시 보낸다. 쿠키는 대상 서버에 넘기지 않는다. 쿠키는 포트를 가리지 않으므로
+//!   이름에 포트를 넣는다 (대리 둘을 열어도 서로 덮지 않게). 옛 앱(부 버전 26 까지)은 표 대신 접속 토큰을 싣는다.
 //! - 원격 기기의 칸 안(iframe)에 띄우므로 대상 응답의 `X-Frame-Options` 와 CSP `frame-ancestors` 는 뺀다.
 //!   `Location` 이 원래 주소를 가리키면 경로만 남기고, `Set-Cookie` 의 `Domain` 은 뺀다.
 
@@ -22,9 +23,9 @@ use axum::response::{IntoResponse, Response};
 use hyper_util::rt::TokioIo;
 use tracing::{info, warn};
 
-use crate::remote::Remote;
+use crate::remote::{Remote, random_hex, same};
 
-/// 토큰을 담는 쿼리 이름이자 쿠키 이름
+/// 표를 담는 쿼리 이름이자 쿠키 이름의 앞부분 (`thuminal_proxy_<포트>`)
 pub const TOKEN_NAME: &str = "thuminal_proxy";
 /// 대리 포트를 찾아볼 범위 (원격 접속 포트 다음부터)
 const PORT_SPAN: u16 = 200;
@@ -59,6 +60,7 @@ pub fn local_target(url: &str) -> Option<Target> {
 
 struct Proxy {
     port: u16,
+    ticket: String,
     addrs: BTreeSet<IpAddr>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -69,8 +71,8 @@ pub struct Proxies {
 }
 
 impl Proxies {
-    /// `target` 의 대리 포트. 받는 주소가 바뀌었거나 끝났으면 다시 연다. 열 수 없으면 None
-    pub fn ensure(&self, remote: &Arc<Remote>, target: Target, ips: BTreeSet<IpAddr>, from_port: u16) -> Option<u16> {
+    /// `target` 의 대리 포트와 그 표. 받는 주소가 바뀌었거나 끝났으면 다시 연다. 열 수 없으면 None
+    pub fn ensure(&self, remote: &Arc<Remote>, target: Target, ips: BTreeSet<IpAddr>, from_port: u16) -> Option<(u16, String)> {
         if ips.is_empty() {
             return None;
         }
@@ -79,7 +81,7 @@ impl Proxies {
             && p.addrs == ips
             && p.tasks.iter().all(|t| !t.is_finished())
         {
-            return Some(p.port);
+            return Some((p.port, p.ticket.clone()));
         }
         if let Some(old) = map.remove(&target.connect) {
             old.tasks.iter().for_each(|t| t.abort());
@@ -98,7 +100,8 @@ impl Proxies {
                 continue;
             }
             let Some(listeners) = ips.iter().map(|ip| bind(SocketAddr::new(*ip, port)).ok()).collect::<Option<Vec<_>>>() else { continue };
-            let ctx = Arc::new(Ctx { remote: remote.clone(), target: target.clone(), port });
+            let ticket = random_hex(16);
+            let ctx = Arc::new(Ctx { remote: remote.clone(), target: target.clone(), port, ticket: ticket.clone() });
             let tasks = listeners
                 .into_iter()
                 .map(|l| {
@@ -111,8 +114,8 @@ impl Proxies {
                 })
                 .collect();
             info!(event = "browser_proxy_open", target = %target.connect, port);
-            map.insert(target.connect.clone(), Proxy { port, addrs: ips, tasks });
-            return Some(port);
+            map.insert(target.connect.clone(), Proxy { port, ticket: ticket.clone(), addrs: ips, tasks });
+            return Some((port, ticket));
         }
         warn!(event = "browser_proxy_no_port", target = %target.connect);
         None
@@ -136,13 +139,14 @@ struct Ctx {
     remote: Arc<Remote>,
     target: Target,
     port: u16,
+    ticket: String,
 }
 
 fn page(status: StatusCode, text: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text.to_string()).into_response()
 }
 
-/// 쿼리에서 토큰을 꺼내고, 토큰을 뺀 경로 · 쿼리를 돌려준다
+/// 쿼리에서 표를 꺼내고, 표를 뺀 경로 · 쿼리를 돌려준다
 fn take_token(uri: &Uri) -> (Option<String>, String) {
     let path = uri.path();
     let Some(q) = uri.query() else { return (None, path.to_string()) };
@@ -161,17 +165,18 @@ fn take_token(uri: &Uri) -> (Option<String>, String) {
     (token, clean)
 }
 
-/// `Cookie` 머리에서 우리 토큰을 꺼내고 나머지 쿠키만 남긴다
-fn take_cookie(headers: &mut HeaderMap) -> Option<String> {
+/// `Cookie` 머리에서 이 대리 포트의 표를 꺼내고, 우리 쿠키(다른 대리 포트 것도)를 뺀 나머지만 남긴다
+fn take_cookie(headers: &mut HeaderMap, port: u16) -> Option<String> {
+    let mine = format!("{TOKEN_NAME}_{port}=");
     let mut token = None;
     let mut keep = Vec::new();
     for v in headers.get_all(header::COOKIE).iter() {
         for c in v.to_str().unwrap_or("").split(';') {
             let c = c.trim();
-            match c.strip_prefix(TOKEN_NAME).and_then(|r| r.strip_prefix('=')) {
-                Some(t) => token = Some(t.to_string()),
-                None if !c.is_empty() => keep.push(c.to_string()),
-                None => {}
+            if let Some(t) = c.strip_prefix(&mine) {
+                token = Some(t.to_string());
+            } else if !c.is_empty() && !c.starts_with(TOKEN_NAME) {
+                keep.push(c.to_string());
             }
         }
     }
@@ -188,13 +193,13 @@ fn take_cookie(headers: &mut HeaderMap) -> Option<String> {
 const HOP: &[&str] = &["connection", "proxy-connection", "keep-alive", "te", "trailer", "upgrade", "transfer-encoding"];
 
 async fn forward(State(ctx): State<Arc<Ctx>>, mut req: Request) -> Response {
-    // 처음 열 때: 주소의 토큰을 쿠키로 바꿔 두고 토큰 없는 주소로 다시 보낸다
+    // 처음 열 때: 주소의 표를 쿠키로 바꿔 두고 표 없는 주소로 다시 보낸다
     let (query_token, clean) = take_token(req.uri());
     if let Some(t) = query_token {
-        if ctx.remote.device_for(&t).is_none() {
-            return page(StatusCode::UNAUTHORIZED, "thuminal 원격 접속 토큰이 맞지 않아요. 데스크톱 앱 설정 → 원격 접속에서 기기를 다시 등록해 주세요");
+        if !same(ctx.ticket.as_bytes(), t.as_bytes()) && ctx.remote.device_for(&t).is_none() {
+            return page(StatusCode::UNAUTHORIZED, "이 주소는 더 쓸 수 없어요. thuminal에서 브라우저 칸을 다시 열어 주세요");
         }
-        let cookie = format!("{TOKEN_NAME}={t}; Path=/; HttpOnly; SameSite=Lax");
+        let cookie = format!("{TOKEN_NAME}_{}={}; Path=/; HttpOnly; SameSite=Lax", ctx.port, ctx.ticket);
         return Response::builder()
             .status(StatusCode::FOUND)
             .header(header::LOCATION, clean)
@@ -203,7 +208,7 @@ async fn forward(State(ctx): State<Arc<Ctx>>, mut req: Request) -> Response {
             .body(Body::empty())
             .unwrap();
     }
-    if take_cookie(req.headers_mut()).is_none_or(|t| ctx.remote.device_for(&t).is_none()) {
+    if take_cookie(req.headers_mut(), ctx.port).is_none_or(|t| !same(ctx.ticket.as_bytes(), t.as_bytes())) {
         return page(StatusCode::UNAUTHORIZED, "thuminal 원격 접속으로 연 브라우저 칸에서만 볼 수 있어요");
     }
 
@@ -328,8 +333,8 @@ mod tests {
         let (t, clean) = take_token(&"/?thuminal_proxy=abc".parse().unwrap());
         assert_eq!((t.as_deref(), clean.as_str()), (Some("abc"), "/"));
         let mut h = HeaderMap::new();
-        h.insert(header::COOKIE, HeaderValue::from_static("a=1; thuminal_proxy=tok; b=2"));
-        assert_eq!(take_cookie(&mut h).as_deref(), Some("tok"));
+        h.insert(header::COOKIE, HeaderValue::from_static("a=1; thuminal_proxy_6781=tok; thuminal_proxy_6782=other; thuminal_proxy=old; b=2"));
+        assert_eq!(take_cookie(&mut h, 6781).as_deref(), Some("tok"));
         assert_eq!(h.get(header::COOKIE).unwrap(), "a=1; b=2");
         assert_eq!(proxy_origin_rest("http://100.1.2.3:6781/x", 6781), Some("/x"));
         assert_eq!(proxy_origin_rest("http://100.1.2.3:6782", 6781), None);

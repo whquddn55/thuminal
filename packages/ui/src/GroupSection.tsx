@@ -170,7 +170,7 @@ export function GroupSection({
 
 /**
  * 원격 컴퓨터 연결 상태 배지 (워크스페이스 머리 이름 옆). 연결됨·연결 중·끊김(다시 붙는 중)은 흐리게,
- * 토큰 거절·판이 다름은 다시 붙어도 풀리지 않는 오류라 붉게 그린다
+ * 확인 안 됨·판이 다름은 다시 붙어도 풀리지 않는 오류라 붉게 그린다
  */
 export function RemoteBadge({ state, className }: { state: RemoteState; className?: string }) {
   const error = hostStateIsError(state);

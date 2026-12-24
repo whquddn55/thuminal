@@ -23,7 +23,7 @@ use thuminal_client::link::{Link, LinkState};
 use thuminal_client::runtime::prepare_daemon;
 use thuminal_client::{Client, ClientError};
 use thuminal_protocol::paths::Paths;
-use thuminal_protocol::{CreateSession, RepoInfo, Request, Response, SessionId, SessionInfo, SnapshotFormat, WorktreeInfo};
+use thuminal_protocol::{CreateSession, Event, RepoInfo, Request, Response, SessionId, SessionInfo, SnapshotFormat, TailnetHost, TailnetHostState, WorktreeInfo};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -55,6 +55,10 @@ impl Drop for Remote {
 struct AppState {
     client: Mutex<Option<Arc<Client>>>,
     remotes: std::sync::Mutex<HashMap<String, Remote>>,
+    /// 저절로 다시 넣지 않을 컴퓨터 (지운 것)
+    ignored: std::sync::Mutex<Vec<hosts::Ignored>>,
+    /// 같은 Tailscale 계정 컴퓨터를 저절로 등록하지 않는다
+    auto_off: std::sync::atomic::AtomicBool,
     /// 붙어 있는 세션마다 출력을 채널로 옮기는 작업
     attachments: Mutex<HashMap<(HostKey, SessionId), JoinHandle<()>>>,
     /// 호스트마다 화면으로 이벤트를 보내는 채널. 데몬에 다시 붙으면 새 연결의 이벤트를 여기로 잇는다
@@ -158,10 +162,88 @@ impl AppState {
         self.host_watchers.lock().unwrap().retain(|ch| ch.send(views.clone()).is_ok());
     }
 
+    /// `hosts.json` 에 남길 지금 목록
+    fn registry(&self) -> hosts::Registry {
+        self.registry_of(&self.remotes.lock().unwrap())
+    }
+
+    fn registry_of(&self, remotes: &HashMap<String, Remote>) -> hosts::Registry {
+        let mut hosts: Vec<_> = remotes.values().map(|r| r.record.clone()).collect();
+        hosts.sort_by_key(|r| r.added_at);
+        hosts::Registry { hosts, ignored: self.ignored.lock().unwrap().clone(), auto_off: self.auto_off.load(std::sync::atomic::Ordering::Relaxed) }
+    }
+
     fn save_hosts(&self) -> CmdResult<()> {
-        let mut records: Vec<_> = self.remotes.lock().unwrap().values().map(|r| r.record.clone()).collect();
-        records.sort_by_key(|r| r.added_at);
-        hosts::save(&hosts::file(&Paths::default_home().home), &records).map_err(|e| format!("hosts.json 을 쓰지 못했어요: {e}"))
+        hosts::save(&hosts::file(&Paths::default_home().home), &self.registry()).map_err(|e| format!("hosts.json 을 쓰지 못했어요: {e}"))
+    }
+
+    /// 로컬 데몬이 찾은 컴퓨터를 등록하고, 끊겨 있던 컴퓨터가 다시 보이면 기다리지 않고 붙는다
+    async fn merge_found(&self, app: &AppHandle, found: &[TailnetHost]) {
+        let mut events = self.events.lock().await;
+        let changed = {
+            let mut remotes = self.remotes.lock().unwrap();
+            let ready = |r: &hosts::HostRecord| found.iter().any(|f| f.node == r.node && f.state == TailnetHostState::Ready);
+            let mut reg = self.registry_of(&remotes);
+            let (connect, changed) = reg.merge(found, hosts::now_ms());
+            for record in reg.hosts {
+                if connect.contains(&record.id) {
+                    let replaced = remotes.contains_key(&record.id);
+                    tracing::info!(event = "host_found", host = %record.id, new = !replaced);
+                    if let Some(sink) = events.get_mut(&Some(record.id.clone())) {
+                        sink.generation = 0;
+                    }
+                    remotes.insert(record.id.clone(), start_remote(app, record, replaced));
+                } else if let Some(r) = remotes.get_mut(&record.id) {
+                    if ready(&record) && r.link.current().state != LinkState::Connected {
+                        r.link.reconnect_now();
+                    }
+                    r.record = record;
+                }
+            }
+            changed
+        };
+        drop(events);
+        if changed {
+            if let Err(e) = self.save_hosts() {
+                tracing::warn!(error = %e, "찾은 컴퓨터를 남기지 못했다");
+            }
+            self.notify_hosts();
+        }
+    }
+}
+
+/// 로컬 데몬이 찾은 같은 계정 컴퓨터 목록을 받아 등록한다. 데몬에 다시 붙을 때와 목록이 바뀔 때마다 다시 읽는다
+async fn watch_tailnet(app: AppHandle) {
+    let state = app.state::<AppState>();
+    loop {
+        let client = state.client.lock().await.clone().filter(|c| !c.is_closed());
+        // 옛 데몬(개발 중 섞였을 때)은 이 요청을 모른다
+        if let Some(c) = client.filter(|c| c.hello().is_some_and(|(_, _, minor)| minor >= thuminal_protocol::TAILNET_PROTOCOL_MINOR)) {
+            let mut events = c.events();
+            loop {
+                if let Ok(Response::TailnetHosts { hosts, .. }) = c.request(Request::TailnetHosts { refresh: false }).await {
+                    state.merge_found(&app, &hosts).await;
+                }
+                let changed = async {
+                    loop {
+                        match events.recv().await {
+                            // 밀려서 놓친 이벤트 가운데 있었을 수 있다
+                            Ok(Event::TailnetHostsChanged) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return true,
+                            Ok(_) => {}
+                            Err(_) => return false,
+                        }
+                    }
+                };
+                let again = tokio::select! {
+                    again = changed => again,
+                    _ = c.closed() => false,
+                };
+                if !again {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 
@@ -404,8 +486,8 @@ async fn remove_worktree(
 /// 데몬 요청을 그대로 넘긴다 (git, 파일, 워크트리 정보 등). 화면 쪽이 프로토콜 모양대로 요청을 만든다.
 /// 요청마다 명령을 따로 만들지 않아 껍데기가 얇게 남는다.
 /// 원격 호스트의 브라우저 칸 주소를 이 컴퓨터에서 열 주소로 바꾼다. 원격 데몬이 `localhost` 개발 서버를 대리하면
-/// `http://<원격 호스트>:<대리 포트><경로>?thuminal_proxy=<기기 토큰>` 을, 대리할 주소가 아니거나 데몬이 옛 판(부 판 6 미만)이면
-/// None 을 준다 (옛 데몬은 모르는 요청을 받으면 연결을 끊으므로 보내지 않는다). 토큰은 화면에 주지 않고 주소에만 싣는다
+/// `http://<원격 호스트>:<대리 포트><경로>?thuminal_proxy=<표>` 를, 대리할 주소가 아니거나 데몬이 옛 판(부 판 6 미만)이면
+/// None 을 준다 (옛 데몬은 모르는 요청을 받으면 연결을 끊으므로 보내지 않는다). 부 판 26 까지의 데몬은 표 대신 접속 토큰을 받는다
 #[tauri::command]
 async fn browser_proxy_url(state: State<'_, AppState>, host: Option<String>, url: String) -> CmdResult<Option<String>> {
     let Some(id) = host else { return Ok(None) };
@@ -418,7 +500,7 @@ async fn browser_proxy_url(state: State<'_, AppState>, host: Option<String>, url
         return Ok(None);
     }
     let c = state.client(Some(&id)).await?;
-    let Response::BrowserProxy { port: Some(port) } = c.request(Request::BrowserProxy { url: url.clone() }).await.map_err(err)? else { return Ok(None) };
+    let Response::BrowserProxy { port: Some(port), ticket } = c.request(Request::BrowserProxy { url: url.clone() }).await.map_err(err)? else { return Ok(None) };
     let (Ok(mut view), Ok(orig)) = (tauri::Url::parse(&record.base), tauri::Url::parse(&url)) else { return Ok(None) };
     if view.set_port(Some(port)).is_err() {
         return Ok(None);
@@ -426,7 +508,7 @@ async fn browser_proxy_url(state: State<'_, AppState>, host: Option<String>, url
     view.set_path(orig.path());
     view.set_query(orig.query());
     view.set_fragment(orig.fragment());
-    view.query_pairs_mut().append_pair("thuminal_proxy", &record.token);
+    view.query_pairs_mut().append_pair("thuminal_proxy", ticket.as_deref().unwrap_or(&record.token));
     Ok(Some(view.to_string()))
 }
 
@@ -477,8 +559,8 @@ fn hosts_subscribe(state: State<'_, AppState>, channel: Channel<Vec<hosts::HostV
     Ok(())
 }
 
-/// 짝짓기 주소(`http://100.x.y.z:6780/#token=…`)로 원격 호스트를 등록한다. 붙어 보고 되면 남긴다.
-/// 같은 주소가 이미 있으면 이름과 토큰을 바꾼다
+/// 주소(`http://100.x.y.z:6780`)로 원격 호스트를 등록한다. 붙어 보고 되면 남긴다. 예전 짝짓기 주소(`…/#token=…`)도 받는다.
+/// 같은 주소가 이미 있으면 이름과 토큰을 바꾼다. 지웠던 컴퓨터면 다시 저절로 등록되게 한다
 #[tauri::command]
 async fn hosts_add(app: AppHandle, state: State<'_, AppState>, url: String, name: Option<String>) -> CmdResult<hosts::HostView> {
     let pair = thuminal_client::ws::parse_pair_url(&url)?;
@@ -498,8 +580,9 @@ async fn hosts_add(app: AppHandle, state: State<'_, AppState>, url: String, name
         let replaced = old.is_some();
         let record = match old {
             Some(o) => hosts::HostRecord { name, token: pair.token, ..o },
-            None => hosts::HostRecord { id: hosts::new_id(), name, base: pair.base, token: pair.token, added_at: hosts::now_ms() },
+            None => hosts::HostRecord { id: hosts::new_id(), name, base: pair.base, token: pair.token, added_at: hosts::now_ms(), node: String::new(), auto: false },
         };
+        state.ignored.lock().unwrap().retain(|i| i.base != record.base);
         let id = record.id.clone();
         // 옛 연결(토큰이 바뀌었을 수 있다)을 놓고 새로 붙는다. 그 호스트를 구독한 화면은 새 연결에서 다시 잇는다
         if let Some(sink) = events.get_mut(&Some(id.clone())) {
@@ -514,13 +597,12 @@ async fn hosts_add(app: AppHandle, state: State<'_, AppState>, url: String, name
     state.host_views().into_iter().find(|h| h.id == id).ok_or_else(|| "등록한 호스트를 찾지 못했어요".into())
 }
 
-/// 원격 호스트를 지운다. 원격 컴퓨터에 남은 기기 토큰은 그 컴퓨터의 설정 → 원격 접속에서 지운다
+/// 원격 호스트를 지운다. 같은 계정 컴퓨터여도 저절로 다시 등록하지 않는다
 #[tauri::command]
 async fn hosts_remove(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    let removed = state.remotes.lock().unwrap().remove(&id);
-    if removed.is_none() {
-        return Err(format!("등록하지 않은 원격 컴퓨터예요: {id}"));
-    }
+    let removed = state.remotes.lock().unwrap().remove(&id).ok_or_else(|| format!("등록하지 않은 원격 컴퓨터예요: {id}"))?;
+    state.ignored.lock().unwrap().push(hosts::Ignored::of(&removed.record));
+    drop(removed);
     let key = Some(id);
     state.attachments.lock().await.retain(|(h, _), t| {
         let keep = *h != key;
@@ -555,12 +637,27 @@ fn hosts_rename(state: State<'_, AppState>, id: String, name: String) -> CmdResu
     Ok(())
 }
 
-/// 기다리는 중이면 바로 다시 붙어 본다 (토큰이 틀려 멈췄어도)
+/// 기다리는 중이면 바로 다시 붙어 본다 (오래 기다리는 중이어도)
 #[tauri::command]
 fn hosts_reconnect(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     let remotes = state.remotes.lock().unwrap();
     remotes.get(&id).ok_or_else(|| format!("등록하지 않은 원격 컴퓨터예요: {id}"))?.link.reconnect_now();
     Ok(())
+}
+
+/// 같은 Tailscale 계정 컴퓨터를 저절로 등록하는지. `on` 을 주면 바꾼다
+#[tauri::command]
+async fn hosts_auto(app: AppHandle, state: State<'_, AppState>, on: Option<bool>) -> CmdResult<bool> {
+    use std::sync::atomic::Ordering;
+    if let Some(on) = on {
+        state.auto_off.store(!on, Ordering::Relaxed);
+        state.save_hosts()?;
+        // 켜자마자 이미 찾아 둔 컴퓨터를 넣는다
+        if on && let Ok(Response::TailnetHosts { hosts, .. }) = state.local().await?.request(Request::TailnetHosts { refresh: false }).await {
+            state.merge_found(&app, &hosts).await;
+        }
+    }
+    Ok(!state.auto_off.load(Ordering::Relaxed))
 }
 
 #[derive(Serialize)]
@@ -688,11 +785,16 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>();
-                let records = hosts::load(&hosts::file(&Paths::default_home().home));
-                let mut remotes = state.remotes.lock().unwrap();
-                for r in records {
-                    remotes.insert(r.id.clone(), start_remote(&handle, r, false));
+                let saved = hosts::load(&hosts::file(&Paths::default_home().home));
+                *state.ignored.lock().unwrap() = saved.ignored;
+                state.auto_off.store(saved.auto_off, std::sync::atomic::Ordering::Relaxed);
+                {
+                    let mut remotes = state.remotes.lock().unwrap();
+                    for r in saved.hosts {
+                        remotes.insert(r.id.clone(), start_remote(&handle, r, false));
+                    }
                 }
+                watch_tailnet(handle.clone()).await;
             });
             // 데몬이 내려가거나 다시 뜨면 0.5초 안에 다시 붙는다 (화면이 옛 세션 상태로 오래 남지 않게)
             let handle = app.handle().clone();
@@ -743,6 +845,7 @@ pub fn run() {
             hosts_remove,
             hosts_rename,
             hosts_reconnect,
+            hosts_auto,
             notify::notify,
             notify::set_badge,
             open_files::take_opened_files,

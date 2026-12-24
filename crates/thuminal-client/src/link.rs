@@ -1,8 +1,8 @@
 //! 끊기면 다시 붙는 연결 (원격 호스트).
 //!
 //! [`Link`] 는 붙기 함수를 받아 감독 작업 하나를 돌린다. 붙으면 그 [`Client`] 를 내주고, 끊기면 0.25초에서 30초까지
-//! 두 배씩 늘려 기다리며 다시 붙는다. 토큰이 틀리면 멈추고([`LinkState::Unauthorized`], [`Link::reconnect_now`] 를
-//! 부르면 다시 해 본다), 프로토콜 주 판이 다르면 30초마다 다시 본다 (원격이 업데이트하면 붙는다).
+//! 두 배씩 늘려 기다리며 다시 붙는다. 원격이 이 컴퓨터를 받아 주지 않거나([`LinkState::Unauthorized`]) 프로토콜 주 판이
+//! 다르면 30초마다 다시 본다 (원격이 Tailscale 에 로그인하거나 업데이트하면 붙는다). [`Link::reconnect_now`] 는 바로 다시 붙는다.
 //! 상태는 [`Link::status`] 로 지켜본다. 붙을 때마다 `generation` 이 하나 는다 (다시 붙었는지 가른다).
 
 use std::future::Future;
@@ -23,7 +23,7 @@ pub enum LinkState {
     Connected,
     /// 끊겼다. `retry_in` 뒤에 다시 붙는다
     Disconnected,
-    /// 토큰이 맞지 않는다. 다시 붙지 않는다
+    /// 원격이 받아 주지 않는다 (다른 Tailscale 계정, 틀린 토큰). 드물게 다시 붙어 본다
     Unauthorized,
     /// 프로토콜 주 판이 다르다
     VersionMismatch,
@@ -92,7 +92,7 @@ impl Link {
         self.inner.status.borrow().clone()
     }
 
-    /// 기다리는 중이면 바로 다시 붙는다 (토큰이 틀려 멈췄어도)
+    /// 기다리는 중이면 바로 다시 붙는다 (오래 기다리는 중이어도)
     pub fn reconnect_now(&self) {
         self.inner.wake.notify_one();
     }
@@ -130,14 +130,15 @@ where
                     s.error = Some("연결이 끊겼어요".into());
                 });
                 delay = FIRST_DELAY;
-                Some(next(&mut delay))
+                next(&mut delay)
             }
             Err(ClientError::Unauthorized) => {
                 inner.status.send_modify(|s| {
                     s.state = LinkState::Unauthorized;
                     s.error = Some(ClientError::Unauthorized.to_string());
                 });
-                None
+                delay = MAX_DELAY;
+                MAX_DELAY
             }
             Err(e @ ClientError::VersionMismatch(_)) => {
                 inner.status.send_modify(|s| {
@@ -145,28 +146,20 @@ where
                     s.error = Some(e.to_string());
                 });
                 delay = MAX_DELAY;
-                Some(MAX_DELAY)
+                MAX_DELAY
             }
             Err(e) => {
                 inner.status.send_modify(|s| {
                     s.state = LinkState::Disconnected;
                     s.error = Some(e.to_string());
                 });
-                Some(next(&mut delay))
+                next(&mut delay)
             }
         };
-        match wait {
-            Some(d) => {
-                inner.status.send_modify(|s| s.retry_in = Some(d));
-                tokio::select! {
-                    _ = tokio::time::sleep(d) => {}
-                    _ = inner.wake.notified() => delay = FIRST_DELAY,
-                }
-            }
-            None => {
-                inner.wake.notified().await;
-                delay = FIRST_DELAY;
-            }
+        inner.status.send_modify(|s| s.retry_in = Some(wait));
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = inner.wake.notified() => delay = FIRST_DELAY,
         }
     }
 }

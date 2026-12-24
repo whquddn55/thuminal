@@ -28,6 +28,7 @@ import type {
   OrcaScan,
   ProcessReport,
   RemoteDevice,
+  TailnetHost,
   RemoteStatus,
   RepoGroup,
   RepoIcon,
@@ -206,17 +207,26 @@ export interface RemoteHost {
   warning: string | null;
   /** 끊겼을 때 다시 붙기까지 남은 시간 */
   retryInMs: number | null;
+  /** Tailscale 기기 id (`TailnetHost.node`). 아직 찾은 적이 없으면 빈 글 */
+  node?: string;
+  /** 같은 Tailscale 계정이라 저절로 등록했다 */
+  auto?: boolean;
 }
 
 /**
- * 원격 호스트 관리 (데스크톱 껍데기만). 원격 컴퓨터에서 `thuminal remote pair <이름>` 이 찍는 주소를 붙여 넣어 등록한다.
+ * 원격 호스트 관리 (데스크톱 껍데기만). 같은 Tailscale 계정에서 thuminal 원격 접속을 켠 컴퓨터는 껍데기가 저절로 등록한다.
  * 껍데기가 호스트마다 연결을 들고 끊기면 스스로 다시 붙는다
  */
 export interface RemoteHostsApi {
   list(): Promise<RemoteHost[]>;
-  /** 짝짓기 주소(`http://100.x.y.z:6780/#token=…`)로 등록한다. Tailscale 주소만 받고, 붙어 보고 되면 남긴다. 같은 주소면 이름·토큰을 바꾼다 */
+  /** 주소(`100.x.y.z:6780`)로 등록한다. Tailscale 주소만 받고, 붙어 보고 되면 남긴다. 옛 짝짓기 주소(`…/#token=…`)도 받고, 같은 주소면 이름·토큰을 바꾼다 */
   add(url: string, name?: string): Promise<RemoteHost>;
+  /** 목록에서 지운다. 저절로 다시 등록하지 않는다 */
   remove(id: string): Promise<void>;
+  /** 같은 Tailscale 계정에서 찾은 다른 컴퓨터들 (등록했든 안 했든). refresh 면 지금 다시 찾는다. error 는 Tailscale 을 읽지 못한 까닭 */
+  found?(refresh?: boolean): Promise<{ hosts: TailnetHost[]; error: string | null }>;
+  /** 찾은 컴퓨터를 저절로 등록하는지. 값을 주면 바꾼다 */
+  auto?(on?: boolean): Promise<boolean>;
   /** 이 앱에 남긴 이름을 바꾼다. 그 컴퓨터 이름(기본 워크스페이스 이름)이 바뀐 것을 보면 화면이 맞춘다 */
   rename?(id: string, name: string): Promise<void>;
   /** 기다리는 중이면 바로 다시 붙어 본다 */

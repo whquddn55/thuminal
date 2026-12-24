@@ -1,6 +1,6 @@
 //! `--host`(`THUMINAL_HOST`): 이 컴퓨터 앱이 등록한 다른 컴퓨터의 데몬에 원격 접속으로 붙는다. 명령은 로컬과 같다.
 //!
-//! 주소 · 토큰은 앱이 저장한 `hosts.json` 의 것을 쓴다. 원격일 때 이 셸 · 이 폴더를 뜻하는 것(대상 생략, `.`, 지금 폴더)은
+//! 주소는 앱이 저장한 `hosts.json` 의 것을 쓴다. 같은 Tailscale 계정이면 토큰이 없어도 붙는다. 원격일 때 이 셸 · 이 폴더를 뜻하는 것(대상 생략, `.`, 지금 폴더)은
 //! 그 컴퓨터에서 다른 것을 가리키므로 받지 않는다 (같은 세션 번호가 그 컴퓨터의 엉뚱한 칸일 수 있다).
 
 use std::sync::OnceLock;
@@ -44,8 +44,11 @@ pub struct HostEntry {
     pub id: String,
     pub name: String,
     pub base: String,
+    /// 예전 접속 토큰. 없으면 비어 있다
     pub token: String,
 }
+
+pub const NO_HOSTS: &str = "등록한 컴퓨터가 없다 (같은 Tailscale 계정에서 thuminal 원격 접속을 켠 컴퓨터는 앱이 저절로 등록한다)";
 
 /// 앱이 등록한 원격 컴퓨터 (`hosts.json`). 파일이 없으면 빈 목록
 pub fn hosts() -> Res<Vec<HostEntry>> {
@@ -61,7 +64,7 @@ pub fn hosts() -> Res<Vec<HostEntry>> {
                 id: h["id"].as_str()?.to_string(),
                 name: h["name"].as_str().unwrap_or_default().to_string(),
                 base: h["base"].as_str()?.to_string(),
-                token: h["token"].as_str()?.to_string(),
+                token: h["token"].as_str().unwrap_or_default().to_string(),
             })
         })
         .collect())
@@ -71,7 +74,7 @@ pub fn find(host: &str) -> Res<HostEntry> {
     let list = hosts()?;
     list.iter().find(|h| h.name == host || h.id == host).cloned().ok_or_else(|| {
         let names: Vec<&str> = list.iter().map(|h| h.name.as_str()).collect();
-        let known = if names.is_empty() { "등록한 컴퓨터가 없다 (앱 설정 · 원격 컴퓨터에서 등록한다)".to_string() } else { format!("등록한 컴퓨터: {}", names.join(", ")) };
+        let known = if names.is_empty() { NO_HOSTS.to_string() } else { format!("등록한 컴퓨터: {}", names.join(", ")) };
         format!("등록한 원격 컴퓨터가 아니다: {host}. {known}").into()
     })
 }

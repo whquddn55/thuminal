@@ -3,9 +3,15 @@
 //! HTTP 서버 하나가 웹 화면 파일과 웹소켓(`/ws`)을 같이 낸다. 웹소켓 메시지 하나는 프레임 하나(길이 머리를 뗀 종류 + 내용)다.
 //! 데몬 안에서 파이프로 이어 유닉스 소켓 연결과 똑같이 처리한다 ([`Server::serve_stream`]).
 //!
-//! - 토큰은 컴퓨터마다 하나다 (`remote.json` 의 `token`, 0600). 접속 주소(`…/#token=`)는 설정에서 언제든 다시 본다.
-//!   [토큰 바꾸기]를 하면 새 토큰이 되고 붙어 있던 연결은 모두 끊긴다. 예전(기기마다 토큰을 주던 때)에 등록한 기기 토큰도
-//!   토큰을 바꾸기 전까지는 받는다. 웹소켓과 `/api/*` 는 토큰이 맞아야 연다. 화면 파일은 토큰 없이 낸다.
+//! - 웹소켓과 `/api/*` 는 [`Remote::authorize`] 를 지나야 연다. 화면 파일은 그냥 낸다.
+//!   1. `Origin` 이 있으면 이 주소와 같아야 한다 (다른 웹 페이지가 사용자 브라우저로 붙는 것을 막는다).
+//!   2. 상대 주소가 같은 Tailscale 계정의 기기면 토큰 없이 연다 (tailnet.rs). 이때는 요청이 다른 웹 페이지에서 오지 않았다는
+//!      표시가 하나 있어야 한다: 우리 클라이언트만 붙이는 머리([`CLIENT_HEADER`]), 같은 `Origin`, 또는 `/api/check` 가 준 표.
+//!      `<img>` 로 부르는 요청에는 `Origin` 이 없어 1 만으로는 가르지 못한다. `Host` 가 이 컴퓨터 이름이 아니어도 열지 않는다
+//!      (DNS 를 바꿔 이 주소를 가리키게 한 페이지).
+//!   3. 아니면 토큰을 본다 (deprecated. 같은 계정이 아니거나 이 컴퓨터 안에서 붙는 옛 길).
+//! - 토큰은 컴퓨터마다 하나다 (`remote.json` 의 `token`, 0600). [토큰 바꾸기]를 하면 새 토큰이 되고 붙어 있던 연결은 모두
+//!   끊긴다. 예전(기기마다 토큰을 주던 때)에 등록한 기기 토큰도 토큰을 바꾸기 전까지는 받는다.
 //! - 기본은 Tailscale 주소(100.64.0.0/10, fd7a:115c:a1e0::/48)와 127.0.0.1 에서만 받는다. Tailscale 이 길을 암호화하므로
 //!   따로 TLS 를 두지 않는다. LAN 을 허용하면 모든 주소(0.0.0.0)에서 받는데, 그때는 같은 망에서 내용이 그대로 보인다.
 //! - Tailscale 이 나중에 켜지거나 주소가 바뀌어도 15초마다 다시 보고 받는 주소를 맞춘다.
@@ -19,10 +25,12 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::extract::connect_info::{ConnectInfo, Connected};
+use axum::extract::{FromRequestParts, Path as UrlPath, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header, request};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::IncomingStream;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use thuminal_protocol::frame::MAX_FRAME;
@@ -33,11 +41,16 @@ use tracing::{info, warn};
 
 use crate::server::Server;
 use crate::session::now_ms;
+use crate::tailnet::{Directory, Tailnet};
 
 pub const DEFAULT_PORT: u16 = 6780;
 /// 웹소켓 메시지 하나를 이만큼 보내지 못하면 연결이 끊긴 것으로 친다 (느린 망에서 큰 저장본을 보내는 시간보다 넉넉히)
 const SEND_STALL: Duration = Duration::from_secs(60);
 
+/// thuminal 클라이언트가 붙이는 머리. 웹 페이지는 다른 주소로 보내는 요청에 이런 머리를 마음대로 붙이지 못한다
+pub const CLIENT_HEADER: &str = thuminal_protocol::CLIENT_HEADER;
+/// 같은 Tailscale 계정 기기로 붙은 연결의 기기 id 앞부분 (뒤는 Tailscale 기기 id)
+const NODE: &str = "node:";
 /// 공용 토큰으로 붙은 연결의 기기 id (예전 기기 토큰은 그 기기 id 를 쓴다)
 const SHARED: &str = "shared";
 
@@ -55,6 +68,12 @@ struct Stored {
     /// 공용 토큰으로 마지막으로 붙은 때 (ms)
     #[serde(default)]
     last_seen: u64,
+    /// 이 데몬의 기기 id (다른 컴퓨터가 같은 컴퓨터인지 알아본다). 비어 있으면 데몬이 뜰 때 만든다
+    #[serde(default)]
+    device: String,
+    /// 원격 접속을 켤지 사용자가 정했다
+    #[serde(default)]
+    decided: bool,
     /// 예전에 기기마다 만든 토큰. 토큰을 바꿀 때 함께 지운다
     #[serde(default)]
     devices: Vec<StoredDevice>,
@@ -66,7 +85,7 @@ fn default_port() -> u16 {
 
 impl Default for Stored {
     fn default() -> Self {
-        Self { enabled: false, port: DEFAULT_PORT, lan: false, token: String::new(), last_seen: 0, devices: Vec::new() }
+        Self { enabled: false, port: DEFAULT_PORT, lan: false, token: String::new(), last_seen: 0, device: String::new(), decided: false, devices: Vec::new() }
     }
 }
 
@@ -116,7 +135,7 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// 받는 쪽이 gzip 을 받는지
-fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
+fn accepts_gzip(headers: &HeaderMap) -> bool {
     headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|e| e.trim().starts_with("gzip")))
 }
 
@@ -138,15 +157,53 @@ pub struct Remote {
     proxies: crate::browser_proxy::Proxies,
     /// 폰 알림 (push.rs)
     pub push: Arc<crate::push::Push>,
+    /// 같은 Tailscale 계정의 기기들
+    pub tailnet: Directory,
+    /// 웹 화면이 `<img>` · 글꼴 주소에 싣는 표. 같은 계정 기기일 때만 통하고 데몬이 다시 뜨면 바뀐다
+    web_ticket: String,
+}
+
+/// 받은 연결의 양쪽 주소
+#[derive(Debug, Clone, Copy)]
+struct Peer {
+    from: SocketAddr,
+    to: Option<SocketAddr>,
+}
+
+impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for Peer {
+    fn connect_info(stream: IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        Self { from: *stream.remote_addr(), to: stream.io().local_addr().ok() }
+    }
+}
+
+/// 원격 접속을 열어 준 상대
+struct Caller {
+    /// 연결을 묶는 기기 id
+    device: String,
+    /// 같은 Tailscale 계정이라 열었다 (토큰이 아니라)
+    account: bool,
+}
+
+impl FromRequestParts<Arc<Server>> for Caller {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut request::Parts, server: &Arc<Server>) -> Result<Self, Response> {
+        let peer = parts.extensions.get::<ConnectInfo<Peer>>().map(|c| c.0);
+        let token = Query::<TokenQuery>::try_from_uri(&parts.uri).map(|q| q.0.token).unwrap_or_default();
+        server.remote.authorize(peer, &parts.headers, &token).await.ok_or_else(unauthorized)
+    }
 }
 
 impl Remote {
-    pub fn load(home: &Path, web_root: Option<PathBuf>) -> Arc<Self> {
+    pub fn load(home: &Path, web_root: Option<PathBuf>, tailnet: Option<Arc<dyn Tailnet>>) -> Arc<Self> {
         let file = home.join("remote.json");
         let mut state: Stored = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let fresh = state.token.is_empty();
-        if fresh {
+        let fresh = state.token.is_empty() || state.device.is_empty();
+        if state.token.is_empty() {
             state.token = random_hex(24);
+        }
+        if state.device.is_empty() {
+            state.device = random_hex(8);
         }
         let (reconcile_tx, rx) = mpsc::unbounded_channel();
         let me = Arc::new(Self {
@@ -162,6 +219,8 @@ impl Remote {
             fonts: Mutex::new(None),
             proxies: Default::default(),
             push: crate::push::Push::load(home),
+            tailnet: Directory::new(tailnet),
+            web_ticket: random_hex(24),
         });
         if fresh {
             me.save(&me.state.lock().unwrap());
@@ -202,8 +261,10 @@ impl Remote {
             web: self.web_root.as_ref().is_some_and(|r| r.join("index.html").is_file()),
             apk: self.web_root.as_ref().is_some_and(|r| r.join("download/thuminal.apk").is_file()),
             urls: Self::share_urls(&st),
-            connected: live.get(SHARED).map_or(0, |c| c.len() as u32),
+            connected: live.iter().filter(|(d, _)| *d == SHARED || d.starts_with(NODE)).map(|(_, c)| c.len() as u32).sum(),
             last_seen: st.last_seen,
+            decided: st.decided || st.enabled,
+            tailnet_error: self.tailnet.error(),
             devices: st
                 .devices
                 .iter()
@@ -227,6 +288,7 @@ impl Remote {
             let mut st = self.state.lock().unwrap();
             if let Some(v) = enabled {
                 st.enabled = v;
+                st.decided = true;
             }
             if let Some(v) = port {
                 st.port = v;
@@ -250,6 +312,7 @@ impl Remote {
             let mut st = self.state.lock().unwrap();
             if !st.enabled {
                 st.enabled = true;
+                st.decided = true;
                 self.save(&st);
             }
         }
@@ -292,16 +355,47 @@ impl Remote {
         Ok(self.status())
     }
 
-    /// 토큰에 맞는 기기 id
-    /// 브라우저 칸 주소의 대리 포트 (원격 기기가 이 컴퓨터의 `localhost` 개발 서버를 보게). 대리할 주소가 아니거나
+    /// 브라우저 칸 주소의 대리 포트와 그 표 (원격 기기가 이 컴퓨터의 `localhost` 개발 서버를 보게). 대리할 주소가 아니거나
     /// 원격 접속이 꺼져 있으면 None
-    pub fn browser_proxy(self: &Arc<Self>, url: &str) -> Option<u16> {
+    pub fn browser_proxy(self: &Arc<Self>, url: &str) -> Option<(u16, String)> {
         let target = crate::browser_proxy::local_target(url)?;
         let ips: BTreeSet<IpAddr> = self.wanted().into_iter().map(|a| a.ip()).collect();
         let port = self.state.lock().unwrap().port;
         self.proxies.ensure(self, target, ips, port)
     }
 
+    /// 이 요청을 열어 줄지 (모듈 설명의 1 → 2 → 3). 거절이면 None
+    async fn authorize(&self, peer: Option<Peer>, headers: &HeaderMap, token: &str) -> Option<Caller> {
+        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        let same_origin = match headers.get(header::ORIGIN) {
+            None => false,
+            Some(o) if o.to_str().is_ok_and(|o| origin_matches(o, host)) => true,
+            Some(o) => {
+                warn!(event = "remote_origin_rejected", origin = ?o, host);
+                return None;
+            }
+        };
+        let ours = same_origin || headers.contains_key(CLIENT_HEADER) || same(self.web_ticket.as_bytes(), token.as_bytes());
+        // LAN 을 켜면 모든 주소에서 받는다. Tailscale 주소로 들어온 것만 상대 주소를 믿는다
+        // (루프백은 상대도 루프백이라 실제 tailnet 목록에 없다. 시험이 쓴다)
+        if ours
+            && let Some(p) = peer
+            && p.to.is_some_and(|to| is_tailnet(&to.ip().to_canonical()) || to.ip().is_loopback())
+            && self.names_me(host)
+            && let Some(node) = self.tailnet.identify(p.from.ip()).await
+        {
+            return Some(Caller { device: format!("{NODE}{}", node.id), account: true });
+        }
+        self.device_for(token).map(|device| Caller { device, account: false })
+    }
+
+    /// `Host` 가 이 컴퓨터를 부르는 이름인지: IP 주소 · localhost · Tailscale 이름
+    fn names_me(&self, host: &str) -> bool {
+        let name = host_name(host);
+        name.parse::<IpAddr>().is_ok() || name.eq_ignore_ascii_case("localhost") || self.tailnet.is_my_name(name)
+    }
+
+    /// 토큰에 맞는 기기 id
     pub(crate) fn device_for(&self, token: &str) -> Option<String> {
         let st = self.state.lock().unwrap();
         if !st.token.is_empty() && same(st.token.as_bytes(), token.as_bytes()) {
@@ -332,7 +426,7 @@ impl Remote {
 
     fn touch(&self, device: &str) {
         let mut st = self.state.lock().unwrap();
-        if device == SHARED {
+        if device == SHARED || device.starts_with(NODE) {
             st.last_seen = now_ms();
             let snapshot = st.clone();
             self.save(&snapshot);
@@ -391,7 +485,7 @@ impl Remote {
             match bind(addr) {
                 Ok(l) => {
                     info!(event = "remote_listen", %addr);
-                    let app = router(server.clone());
+                    let app = router(server.clone()).into_make_service_with_connect_info::<Peer>();
                     listeners.insert(
                         addr,
                         tokio::spawn(async move {
@@ -477,10 +571,25 @@ fn base_url(ip: IpAddr, port: u16) -> String {
     }
 }
 
+/// `Host` 머리에서 포트를 뗀 이름 (`[fd7a::1]:6780` → `fd7a::1`)
+fn host_name(host: &str) -> &str {
+    match host.strip_prefix('[') {
+        Some(r) => r.split(']').next().unwrap_or_default(),
+        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+    }
+}
+
+/// `Origin` 이 이 요청을 받은 주소와 같은지 (포트까지). 스킴은 보지 않는다 (앞에 TLS 를 두고 쓸 수 있다)
+fn origin_matches(origin: &str, host: &str) -> bool {
+    !host.is_empty() && origin.split_once("://").is_some_and(|(_, o)| o.eq_ignore_ascii_case(host))
+}
+
 fn router(server: Arc<Server>) -> Router {
     Router::new()
         .route("/ws", get(ws))
         .route("/api/check", get(check))
+        .route("/api/hello", get(hello))
+        .route("/api/peers", get(peers))
         .route("/api/fonts", get(fonts))
         .route("/api/font/{id}", get(font))
         .route("/api/file", get(worktree_file))
@@ -496,24 +605,45 @@ fn router(server: Arc<Server>) -> Router {
 struct TokenQuery {
     #[serde(default)]
     token: String,
-    #[serde(default)]
-    family: String,
 }
 
 fn unauthorized() -> Response {
-    (StatusCode::UNAUTHORIZED, "토큰이 맞지 않아요. 데스크톱 앱 설정 → 원격 접속에서 기기를 다시 등록해 주세요").into_response()
+    (StatusCode::UNAUTHORIZED, "이 기기를 확인하지 못했어요. 두 기기가 같은 Tailscale 계정으로 로그인돼 있는지 확인해 주세요").into_response()
 }
 
-/// 브라우저 웹소켓은 거절된 까닭(401)을 알려 주지 않는다. 붙기 전에 토큰이 맞는지 여기서 본다
-async fn check(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>) -> Response {
-    match server.remote.device_for(&q.token) {
-        Some(_) => StatusCode::NO_CONTENT.into_response(),
-        None => unauthorized(),
+/// 브라우저 웹소켓은 거절된 까닭(401)을 알려 주지 않는다. 붙기 전에 열어 주는지 여기서 본다.
+/// 같은 계정이라 열었으면 웹 화면이 토큰 자리에 쓸 표를 준다
+async fn check(State(server): State<Arc<Server>>, caller: Caller) -> Response {
+    if caller.account {
+        return ([(header::CACHE_CONTROL, "no-store")], axum::Json(serde_json::json!({ "ticket": server.remote.web_ticket }))).into_response();
     }
+    StatusCode::NO_CONTENT.into_response()
 }
 
-async fn ws(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>, upgrade: WebSocketUpgrade) -> Response {
-    let Some(device) = server.remote.device_for(&q.token) else { return unauthorized() };
+/// 다른 컴퓨터가 여기서 thuminal 이 도는지 묻는다 (tailnet.rs). 확인하지 못한 상대에게도 thuminal 인 것은 알려
+/// "계정이 다르다"와 "thuminal 이 없다"를 가르게 한다
+async fn hello(State(server): State<Arc<Server>>, caller: Result<Caller, Response>) -> Response {
+    if caller.is_err() {
+        return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "app": "thuminal" }))).into_response();
+    }
+    let device = server.remote.state.lock().unwrap().device.clone();
+    axum::Json(serde_json::json!({
+        "app": "thuminal",
+        "device": device,
+        "name": server.workspace.computer_name(),
+        "os": std::env::consts::OS,
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocol": [thuminal_protocol::PROTOCOL_MAJOR, thuminal_protocol::PROTOCOL_MINOR],
+    }))
+    .into_response()
+}
+
+/// 폰 앱이 같은 계정의 다른 컴퓨터들을 받아 목록에 넣는다
+async fn peers(State(server): State<Arc<Server>>, _: Caller) -> Response {
+    axum::Json(serde_json::json!({ "hosts": server.remote.tailnet.hosts() })).into_response()
+}
+
+async fn ws(State(server): State<Arc<Server>>, Caller { device, .. }: Caller, upgrade: WebSocketUpgrade) -> Response {
     upgrade.max_message_size(MAX_FRAME).max_frame_size(MAX_FRAME).on_upgrade(move |socket| bridge(server, socket, device))
 }
 
@@ -595,10 +725,7 @@ fn yes() -> bool {
 }
 
 /// 폰 앱이 알림 받을 FCM 토큰을 맡긴다 (push.rs). 이 컴퓨터가 보낼 수 있는지(서비스 계정 키가 있는지) 돌려준다
-async fn push_register(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>, axum::Json(b): axum::Json<PushBody>) -> Response {
-    if server.remote.device_for(&q.token).is_none() {
-        return unauthorized();
-    }
+async fn push_register(State(server): State<Arc<Server>>, _: Caller, axum::Json(b): axum::Json<PushBody>) -> Response {
     if b.fcm.is_empty() || b.fcm.len() > 4096 {
         return (StatusCode::BAD_REQUEST, "토큰이 비었어요").into_response();
     }
@@ -612,10 +739,7 @@ struct NameBody {
 }
 
 /// 폰 앱이 이 컴퓨터 이름(기본 워크스페이스 이름)을 바꾼다. 붙어 있는 화면에는 워크스페이스 바뀜으로 알린다
-async fn rename_computer(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>, axum::Json(b): axum::Json<NameBody>) -> Response {
-    if server.remote.device_for(&q.token).is_none() {
-        return unauthorized();
-    }
+async fn rename_computer(State(server): State<Arc<Server>>, _: Caller, axum::Json(b): axum::Json<NameBody>) -> Response {
     let s = server.clone();
     match tokio::task::spawn_blocking(move || s.workspace.set_computer_name(&b.name)).await {
         Ok(Ok(_)) => {
@@ -633,10 +757,7 @@ struct SeenBody {
 }
 
 /// 폰 앱 첫 화면이 새 결과를 열지 않고 읽은 것으로 한다
-async fn seen(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>, axum::Json(b): axum::Json<SeenBody>) -> Response {
-    if server.remote.device_for(&q.token).is_none() {
-        return unauthorized();
-    }
+async fn seen(State(server): State<Arc<Server>>, _: Caller, axum::Json(b): axum::Json<SeenBody>) -> Response {
     server.manager.mark_seen(b.sessions);
     StatusCode::NO_CONTENT.into_response()
 }
@@ -645,10 +766,7 @@ async fn seen(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>, ax
 const SUMMARY_RECENT: usize = 30;
 
 /// 폰 앱 컴퓨터 목록이 보는 요약: 칸에 있는 세션마다 워크스페이스 · 상태 · 마지막 말
-async fn summary(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>) -> Response {
-    if server.remote.device_for(&q.token).is_none() {
-        return unauthorized();
-    }
+async fn summary(State(server): State<Arc<Server>>, _: Caller) -> Response {
     let s = server.clone();
     let body = tokio::task::spawn_blocking(move || {
         use crate::push::{Place, place_name, place_of, status_of, unread};
@@ -716,10 +834,13 @@ async fn summary(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>)
     axum::Json(body).into_response()
 }
 
-async fn fonts(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>) -> Response {
-    if server.remote.device_for(&q.token).is_none() {
-        return unauthorized();
-    }
+#[derive(Deserialize)]
+struct FontsQuery {
+    #[serde(default)]
+    family: String,
+}
+
+async fn fonts(State(server): State<Arc<Server>>, _: Caller, Query(q): Query<FontsQuery>) -> Response {
     let remote = server.remote.clone();
     match tokio::task::spawn_blocking(move || remote.font_faces(&q.family)).await {
         Ok(faces) => axum::Json(faces).into_response(),
@@ -727,10 +848,7 @@ async fn fonts(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>) -
     }
 }
 
-async fn font(State(server): State<Arc<Server>>, UrlPath(key): UrlPath<String>, Query(q): Query<TokenQuery>, headers: axum::http::HeaderMap) -> Response {
-    if server.remote.device_for(&q.token).is_none() {
-        return unauthorized();
-    }
+async fn font(State(server): State<Arc<Server>>, _: Caller, UrlPath(key): UrlPath<String>, headers: HeaderMap) -> Response {
     let remote = server.remote.clone();
     let gzip_ok = accepts_gzip(&headers);
     match tokio::task::spawn_blocking(move || remote.font_data(&key, gzip_ok)).await {
@@ -752,8 +870,6 @@ async fn font(State(server): State<Arc<Server>>, UrlPath(key): UrlPath<String>, 
 
 #[derive(Deserialize)]
 struct FileQuery {
-    #[serde(default)]
-    token: String,
     worktree: String,
     file: String,
 }
@@ -763,10 +879,7 @@ const WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 
 /// 워크트리 안 파일 내용 (웹 화면의 그림 · 영상 · 소리). `Range` 를 받으면 그 구간만 206 으로 낸다.
 /// 경로 검사는 데몬 요청 `read_file_bytes` 와 같다 (워크트리 밖은 거절)
-async fn worktree_file(State(server): State<Arc<Server>>, Query(q): Query<FileQuery>, headers: axum::http::HeaderMap) -> Response {
-    if server.remote.device_for(&q.token).is_none() {
-        return unauthorized();
-    }
+async fn worktree_file(State(server): State<Arc<Server>>, _: Caller, Query(q): Query<FileQuery>, headers: HeaderMap) -> Response {
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
     let ws = server.workspace.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<Response, String> {
@@ -820,7 +933,7 @@ fn safe_static_path(rel: &str) -> bool {
 }
 
 /// 웹 화면 파일. 없는 경로(확장자 없는 것)는 index.html 로 답한다
-async fn static_file(State(server): State<Arc<Server>>, uri: Uri, headers: axum::http::HeaderMap) -> Response {
+async fn static_file(State(server): State<Arc<Server>>, uri: Uri, headers: HeaderMap) -> Response {
     let Some(root) = server.remote.web_root.clone() else {
         return (StatusCode::NOT_FOUND, "웹 화면 파일을 찾지 못했어요. apps/web 을 빌드하거나 앱 번들의 Resources/web 을 확인해 주세요").into_response();
     };
@@ -872,13 +985,13 @@ fn content_type(ext: &str) -> &'static str {
 }
 
 /// 길이가 같으면 끝까지 견준다 (토큰 비교 시간으로 앞부분이 새지 않게)
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// 토큰용 난수 (OS 난수: 유닉스 getrandom · urandom, Windows BCryptGenRandom).
 /// 난수를 얻지 못하면 약한 토큰을 내지 않고 멈춘다 (예전에는 /dev/urandom 이 없는 Windows 에서 0 으로만 채운 토큰이 나왔다)
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).expect("OS 난수를 얻지 못했다");
     buf.iter().map(|b| format!("{b:02x}")).collect()
@@ -948,6 +1061,19 @@ mod tests {
         assert!(!same(b"abcd", b"abc"));
         assert_eq!(random_hex(24).len(), 48);
         assert_ne!(random_hex(8), random_hex(8));
+    }
+
+    #[test]
+    fn origin_and_host() {
+        assert!(origin_matches("http://100.64.0.1:6780", "100.64.0.1:6780"));
+        assert!(origin_matches("https://server.tail1.ts.net", "server.tail1.ts.net"));
+        assert!(!origin_matches("http://100.64.0.1:6781", "100.64.0.1:6780"), "대리 포트의 개발 서버 페이지는 다른 곳이다");
+        assert!(!origin_matches("https://evil.example", "100.64.0.1:6780"));
+        assert!(!origin_matches("null", "100.64.0.1:6780"));
+        assert!(!origin_matches("http://", ""));
+        assert_eq!(host_name("100.64.0.1:6780"), "100.64.0.1");
+        assert_eq!(host_name("[fd7a:115c:a1e0::1]:6780"), "fd7a:115c:a1e0::1");
+        assert_eq!(host_name("server"), "server");
     }
 
     #[test]

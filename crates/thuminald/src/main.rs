@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
+use thuminal_daemon::tailnet::TailscaleCli;
 use thuminal_daemon::{Daemon, DaemonConfig, DaemonError};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::{Paths, RUNTIME_READY};
@@ -113,6 +114,7 @@ fn main() {
         vcs: Arc::new(GitCli),
         claude_plugin: claude_plugin_dir(),
         web_root,
+        tailnet: Some(Arc::new(TailscaleCli)),
     };
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio 런타임");
     // 소켓은 tokio 런타임 안에서 연다

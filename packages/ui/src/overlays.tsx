@@ -61,19 +61,23 @@ function HostDialogs() {
       return <ImportOrcaDialog onClose={close} />;
     case "confirm": {
       const back = () => model.setDialog(dialog.back ?? null);
+      const cancel = () => {
+        back();
+        dialog.cancel?.run();
+      };
       return (
-        <Dialog open onOpenChange={(o) => !o && back()}>
+        <Dialog open onOpenChange={(o) => !o && cancel()}>
           <DialogContent className="sm:max-w-[420px]" showCloseButton={false}>
             <DialogHeader>
               <DialogTitle>{dialog.title}</DialogTitle>
               <DialogDescription>{dialog.body}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button variant="outline" onClick={back}>
-                취소
+              <Button variant="outline" onClick={cancel}>
+                {dialog.cancel?.label ?? "취소"}
               </Button>
               <Button
-                variant="destructive"
+                variant={dialog.gentle ? "default" : "destructive"}
                 autoFocus
                 onClick={() => {
                   back();

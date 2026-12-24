@@ -10,7 +10,7 @@
 // 돌아와서 다 받아 그려야 한다. 그래서:
 // - 오래(`HIDDEN_CLOSE_MS`) 가려져 있으면 연결을 먼저 닫고, 돌아오면 새로 붙는다 (쌓인 출력 대신 저장본 하나만 받는다).
 // - 잠깐 가려졌다 돌아오면 `status` 요청으로 살아 있는지 보고(`PROBE_MS` 안에 답이 없으면) 바로 새로 붙는다.
-// - 붙기(`CONNECT_MS`)와 토큰 확인(`CHECK_MS`)에도 시간 한도를 둔다. 망이 끊긴 곳에서는 둘 다 한참 걸려 멈춘 것처럼 보였다.
+// - 붙기(`CONNECT_MS`)와 기기 확인(`CHECK_MS`)에도 시간 한도를 둔다. 망이 끊긴 곳에서는 둘 다 한참 걸려 멈춘 것처럼 보였다.
 
 import { FileConflictError, agentSettingsState } from "@thuminal/term-core";
 import type {
@@ -70,7 +70,9 @@ const PROBE_AFTER_MS = 3_000;
 const PROBE_MS = 2_000;
 /** 웹소켓이 열리기를 이만큼 기다린다 */
 const CONNECT_MS = 6_000;
-/** 끊긴 까닭(토큰)을 물어보는 요청을 이만큼 기다린다 */
+/** 우리 화면이 보낸 요청이라는 표시 (데몬 `CLIENT_HEADER`). 다른 웹 페이지는 이 머리를 붙이지 못한다 */
+const CLIENT = { "x-thuminal-client": "web" };
+/** 받아 주는지 물어보는 요청을 이만큼 기다린다 */
 const CHECK_MS = 3_000;
 
 const enc = new TextEncoder();
@@ -106,7 +108,8 @@ export class WebHostApi implements HostApi {
   constructor(
     /** `http://100.x.y.z:6780` (끝 / 없이) */
     private readonly base: string,
-    private readonly token: string,
+    /** 데몬이 준 표(같은 Tailscale 계정, `authorize`)나 예전 접속 토큰 */
+    private token: string,
   ) {
     document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? this.resume() : this.suspend()));
     // 안드로이드 앱이 화면으로 돌아올 때 부른다 (웹뷰가 visibilitychange 를 내지 않는 경우가 있다)
@@ -132,7 +135,8 @@ export class WebHostApi implements HostApi {
     this.hiddenAt = 0;
     this.parked = false;
     if (!this.ws) {
-      if (this.state !== "unauthorized") this.reconnectNow();
+      // 확인받지 못해 멈췄어도 다시 해 본다 (그사이 Tailscale 에 로그인했을 수 있다)
+      this.reconnectNow();
       return;
     }
     if ((!force && away < PROBE_AFTER_MS) || this.state !== "open") return;
@@ -231,16 +235,29 @@ export class WebHostApi implements HostApi {
     return this.ready;
   }
 
-  /** 끊긴 까닭이 토큰이면 멈추고, 아니면 조금 기다렸다 다시 붙는다 */
-  private async afterClose() {
+  /**
+   * 데몬이 이 기기를 받아 주는지 묻는다. 같은 Tailscale 계정이면 표를 받아 토큰 자리에 쓴다: 웹소켓과 fetch 는 표 없이도 되지만,
+   * 머리를 붙이지 못하는 `<img>` · 글꼴 주소는 표가 있어야 한다. 데몬이 다시 뜨면 표가 바뀌므로 다시 붙을 때마다 묻는다
+   */
+  async authorize(): Promise<"ok" | "denied" | "unreachable"> {
     try {
-      const r = await fetch(`${this.base}/api/check?token=${encodeURIComponent(this.token)}`, { signal: AbortSignal.timeout(CHECK_MS) });
-      if (r.status === 401) {
-        this.setState("unauthorized");
-        return;
+      const r = await fetch(`${this.base}/api/check?token=${encodeURIComponent(this.token)}`, { headers: CLIENT, cache: "no-store", signal: AbortSignal.timeout(CHECK_MS) });
+      if (r.status === 401) return "denied";
+      if (r.status === 200) {
+        const { ticket } = (await r.json()) as { ticket?: unknown };
+        if (typeof ticket === "string") this.token = ticket;
       }
+      return r.ok ? "ok" : "unreachable";
     } catch {
-      // 망이 끊겼다. 아래에서 다시 해 본다
+      return "unreachable";
+    }
+  }
+
+  /** 받아 주지 않아 끊겼으면 멈추고, 아니면 조금 기다렸다 다시 붙는다 */
+  private async afterClose() {
+    if ((await this.authorize()) === "denied") {
+      this.setState("unauthorized");
+      return;
     }
     this.setState("closed");
     // 가려져 있는 동안은 다시 붙지 않는다 (돌아오면 resume 이 붙는다)
@@ -327,16 +344,16 @@ export class WebHostApi implements HostApi {
   };
 
   async browserProxyUrl(url: string): Promise<string | null> {
-    const port = await this.req<number | null>({ type: "browser_proxy", url }, (r) => r.port ?? null);
+    const { port, ticket } = await this.req<{ port: number | null; ticket: string | null }>({ type: "browser_proxy", url }, (r) => ({ port: r.port ?? null, ticket: r.ticket ?? null }));
     if (port == null) return null;
-    // 데몬 대리 포트는 이 웹 화면이 붙은 데몬 호스트에서 연다. 처음 열 때 토큰을 실어 쿠키로 바꾼다
+    // 데몬 대리 포트는 이 웹 화면이 붙은 데몬 호스트에서 연다. 처음 열 때 그 포트의 표를 실어 쿠키로 바꾼다
     const view = new URL(this.base);
     const orig = new URL(url);
     view.port = String(port);
     view.pathname = orig.pathname;
     view.search = orig.search;
     view.hash = orig.hash;
-    view.searchParams.append("thuminal_proxy", this.token);
+    view.searchParams.append("thuminal_proxy", ticket ?? this.token);
     return view.toString();
   }
 
@@ -616,7 +633,7 @@ export class WebHostApi implements HostApi {
 
   /** 데스크톱에 설치된 글꼴 (폰에는 Nerd Font 가 없어 프롬프트 기호가 깨진다) */
   async fontFaces(family: string): Promise<FontFaceInfo[]> {
-    const r = await fetch(`${this.base}/api/fonts?token=${encodeURIComponent(this.token)}&family=${encodeURIComponent(family)}`);
+    const r = await fetch(`${this.base}/api/fonts?token=${encodeURIComponent(this.token)}&family=${encodeURIComponent(family)}`, { headers: CLIENT });
     return r.ok ? ((await r.json()) as FontFaceInfo[]) : [];
   }
 

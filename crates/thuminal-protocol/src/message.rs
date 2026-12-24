@@ -1048,6 +1048,12 @@ pub enum Request {
     RotateRemoteToken,
     /// 등록한 기기를 지운다. 붙어 있던 연결은 바로 끊는다
     RemoveRemoteDevice { id: String },
+    /// 같은 Tailscale 계정의 다른 컴퓨터들과 거기서 thuminal 이 도는지 (minor 27). 앱이 이것을 등록한다.
+    /// `refresh` 면 지금 다시 찾은 뒤 답한다
+    TailnetHosts {
+        #[serde(default)]
+        refresh: bool,
+    },
     /// 세션 에이전트 대화 기록에서 사용자가 붙여 보낸 그림 목록 (보낸 차례대로). 에이전트가 없으면 빈 목록
     AgentImages { session: SessionId },
     /// 그림 하나의 내용. `thumb` 이면 긴 변을 줄인 작은 그림이다
@@ -1189,7 +1195,12 @@ pub enum Response {
     Dir { entries: Vec<DirEntry> },
     File { file: FileContent },
     FileBytes { bytes: FileBytes },
-    BrowserProxy { port: Option<u16> },
+    BrowserProxy {
+        port: Option<u16>,
+        /// 그 대리 포트만 여는 표. 처음 여는 주소에 `thuminal_proxy=` 로 싣는다 (minor 27. 옛 데몬은 접속 토큰을 받는다)
+        #[serde(default)]
+        ticket: Option<String>,
+    },
     SearchHits { hits: Vec<SearchHit>, truncated: bool },
     FileList { files: Vec<String>, truncated: bool },
     LineCounts { counts: Vec<LineCount> },
@@ -1233,6 +1244,12 @@ pub enum Response {
     TicketBoard { board: crate::tickets::TicketBoard },
     Ticket { detail: crate::tickets::TicketDetail },
     Remote { remote: RemoteStatus },
+    /// `error` 는 Tailscale 상태를 읽지 못한 까닭
+    TailnetHosts {
+        hosts: Vec<TailnetHost>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// 새로 등록한 기기와 그 기기가 열 주소들 (주소마다 토큰이 들어 있다. 이 응답에서만 보인다)
     RemotePaired { device: RemoteDevice, urls: Vec<String> },
     Ok,
@@ -1265,6 +1282,8 @@ pub enum Event {
     SessionNotification { session: SessionId, title: String, body: String },
     /// 저장소의 티켓이 바뀌었다. 열린 보드가 다시 읽는다 (minor 22)
     TicketsChanged { repo: String },
+    /// 같은 계정 컴퓨터 목록이 바뀌었다. `TailnetHosts` 로 다시 읽는다 (minor 27)
+    TailnetHostsChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1387,6 +1406,48 @@ pub struct RemoteStatus {
     pub last_seen: u64,
     /// 예전(기기마다 토큰을 주던 때)에 등록한 기기. 토큰을 바꾸면 지워진다
     pub devices: Vec<RemoteDevice>,
+    /// 원격 접속을 켤지 사용자가 정한 적이 있는지 (minor 27). 없으면 앱이 한 번 묻는다
+    #[serde(default)]
+    pub decided: bool,
+    /// Tailscale 계정을 읽지 못한 까닭 (minor 27). 있으면 같은 계정 기기도 토큰 없이는 붙지 못한다
+    #[serde(default)]
+    pub tailnet_error: Option<String>,
+}
+
+/// 같은 Tailscale 계정의 다른 컴퓨터 하나 (`TailnetHosts`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetHost {
+    /// Tailscale 기기 id (주소가 바뀌어도 그대로다)
+    pub node: String,
+    /// 그 컴퓨터가 정한 이름. 아직 묻지 못했으면 Tailscale 기기 이름
+    pub name: String,
+    /// 원격 접속 주소 (`100.80.1.2:6780`)
+    pub address: String,
+    /// `linux` · `macos` · `windows`
+    pub os: String,
+    pub state: TailnetHostState,
+    /// 그 데몬의 기기 id (`/api/hello`). 아직 모르면 빈 글
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub protocol: Option<(u32, u32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TailnetHostState {
+    /// thuminal 이 돌고 이 컴퓨터를 받아 준다
+    Ready,
+    /// thuminal 이 돌지만 옛 버전이라 토큰 없이는 붙지 못한다
+    Outdated,
+    /// thuminal 이 돌지만 이 컴퓨터를 같은 계정으로 확인하지 못했다
+    Denied,
+    /// 켜져 있지만 답이 없다 (thuminal 이 없거나 원격 접속이 꺼져 있다)
+    Silent,
+    /// Tailscale 에 연결돼 있지 않다
+    Offline,
 }
 
 /// 원격 접속을 허락한 기기

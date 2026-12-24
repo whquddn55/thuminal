@@ -34,7 +34,9 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 25: 화면이 보고 있는 세션(`SetWatching` 요청). 폰 알림은 이 세션은 보내지 않는다
 /// 26: 커밋한 변경 견주기(`GitCompare` 요청, `GitDiff.committed`), 시킬 말과 함께 띄우기(`Spawn.prompt`),
 ///     본 때 · 일한 때(`SessionInfo.seen_at` · `worked_at`), 워크트리가 바뀐 때(`WorktreeInfo.changed_at`)
-pub const PROTOCOL_MINOR: u32 = 26;
+/// 27: 같은 Tailscale 계정 컴퓨터 자동 등록 (`TailnetHosts` 요청, `TailnetHostsChanged` 이벤트, `/api/hello` · `/api/peers`).
+///     같은 계정 기기는 토큰 없이 붙는다. `BrowserProxy` 응답의 `ticket`, `RemoteStatus` 의 `tailnet_error` · `decided`
+pub const PROTOCOL_MINOR: u32 = 27;
 /// 구조화 claude 채팅 요청 부터 (`ChatSend` · `ChatAnswer` · `ChatControl` · `AgentChatPatch`)
 pub const STRUCTURED_CHAT_PROTOCOL_MINOR: u32 = 24;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
@@ -45,3 +47,8 @@ pub const TICKETS_PROTOCOL_MINOR: u32 = 22;
 pub const WATCHING_PROTOCOL_MINOR: u32 = 25;
 /// 커밋한 변경 견주기(`git_compare` 요청, `git_diff` 의 `committed`)와 `Spawn.prompt` 부터
 pub const COMPARE_PROTOCOL_MINOR: u32 = 26;
+/// thuminal 클라이언트(앱 · 데몬 · 폰 · 웹 화면)가 원격 접속 요청에 붙이는 HTTP 머리. 값은 클라이언트 종류다.
+/// 웹 페이지는 다른 주소로 이 머리를 보내지 못해, 토큰 없는 요청이 우리 것인지 이것으로 가른다
+pub const CLIENT_HEADER: &str = "x-thuminal-client";
+/// 같은 Tailscale 계정 컴퓨터 목록(`tailnet_hosts` 요청)과 토큰 없는 접속 부터
+pub const TAILNET_PROTOCOL_MINOR: u32 = 27;

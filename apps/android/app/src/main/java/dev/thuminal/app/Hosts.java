@@ -15,14 +15,19 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * 컴퓨터 목록 (SharedPreferences) 과 데몬 HTTP 요청 (요약 · 알림 등록).
  *
- * 컴퓨터 하나는 이름과 접속 주소(`http://100.x.y.z:6780/#token=…`)다. 같은 컴퓨터는 origin(주소 · 포트)으로 가른다.
+ * 컴퓨터 하나는 이름과 접속 주소(`http://100.x.y.z:6780`)다. 같은 컴퓨터는 origin(주소 · 포트)으로 가른다. 같은 Tailscale 계정이면
+ * 주소만 있으면 되고, 예전에 등록한 주소에는 `#token=…` 이 붙어 있다. 한 대만 넣으면 나머지는 그 컴퓨터가 알려 준다 ({@link #syncPeers}).
  */
 final class Hosts {
     static final String PREFS = "thuminal";
@@ -32,6 +37,11 @@ final class Hosts {
     private static final String KEY_HOSTS = "hosts";
     /** 컴퓨터마다 마지막으로 맡긴 FCM 토큰: "push:<origin>" */
     private static final String KEY_PUSHED = "push:";
+    /** 사용자가 지운 컴퓨터 주소들 */
+    private static final String KEY_REMOVED = "removed";
+    /** 컴퓨터마다 `/api/peers` 를 마지막으로 물은 때. 첫 화면은 5초마다 요약을 받지만 이것은 드물게 묻는다 */
+    private static final Map<String, Long> PEERS_AT = new HashMap<>();
+    private static final long PEERS_EVERY_MS = 60_000;
     private static final Pattern TOKEN = Pattern.compile("token=([0-9a-f]+)");
 
     static final class Host {
@@ -113,6 +123,7 @@ final class Hosts {
         if (i >= 0) hosts.set(i, h);
         else hosts.add(h);
         save(c, hosts);
+        setRemoved(c, originOf(url), false);
     }
 
     static void remove(Context c, String url) {
@@ -120,6 +131,7 @@ final class Hosts {
         int i = indexOf(hosts, url);
         if (i >= 0) hosts.remove(i);
         save(c, hosts);
+        setRemoved(c, originOf(url), true);
         prefs(c).edit().remove(KEY_PUSHED + originOf(url)).apply();
     }
 
@@ -182,6 +194,8 @@ final class Hosts {
             c.setConnectTimeout(4000);
             c.setReadTimeout(6000);
             c.setRequestMethod(method);
+            // 우리 앱이 보낸 요청이라는 표시. 같은 Tailscale 계정이면 데몬이 이것만 보고 토큰 없이 받는다
+            c.setRequestProperty("X-Thuminal-Client", "android");
             if (body != null) {
                 c.setDoOutput(true);
                 c.setRequestProperty("Content-Type", "application/json");
@@ -206,6 +220,52 @@ final class Hosts {
         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         in.close();
         return out.toString("UTF-8");
+    }
+
+    /** 데몬이 401 로 거절했을 때 보일 글 */
+    static final String DENIED = "그 컴퓨터가 이 폰을 확인하지 못했어요. 두 기기가 같은 Tailscale 계정으로 로그인돼 있고, 그 컴퓨터의 thuminal이 최신 버전인지 확인해 주세요";
+
+    /**
+     * 같은 계정의 다른 컴퓨터들을 그 컴퓨터에게 물어(`/api/peers`) 목록에 넣는다. 한 대만 등록하면 나머지가 저절로 들어온다.
+     * 사용자가 지운 컴퓨터는 넣지 않는다. 새로 넣은 것이 있으면 true. 옛 데몬은 이 주소를 몰라 웹 화면 파일로 답하므로 JSON 이 아니면 넘어간다
+     */
+    static boolean syncPeers(Context c, String url) {
+        String from = originOf(url);
+        long now = System.currentTimeMillis();
+        synchronized (PEERS_AT) {
+            Long at = PEERS_AT.get(from);
+            if (at != null && now - at < PEERS_EVERY_MS) return false;
+            PEERS_AT.put(from, now);
+        }
+        Reply r = request("GET", from + "/api/peers?token=" + tokenOf(url), null);
+        if (r.code != 200) return false;
+        boolean added = false;
+        try {
+            JSONArray a = new JSONObject(r.body).getJSONArray("hosts");
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                String peer = "http://" + o.optString("address");
+                if (!"ready".equals(o.optString("state")) || o.optString("address").isEmpty()) continue;
+                synchronized (Hosts.class) {
+                    if (find(c, peer) != null || removed(c).contains(peer)) continue;
+                    put(c, o.optString("name", defaultName(peer)), peer);
+                }
+                added = true;
+            }
+        } catch (JSONException ignored) {
+        }
+        return added;
+    }
+
+    /** 사용자가 지운 컴퓨터들 (주소). 저절로 다시 넣지 않는다 */
+    private static Set<String> removed(Context c) {
+        return prefs(c).getStringSet(KEY_REMOVED, new HashSet<>());
+    }
+
+    private static void setRemoved(Context c, String origin, boolean on) {
+        if (origin == null) return;
+        Set<String> s = new HashSet<>(removed(c));
+        if (on ? s.add(origin) : s.remove(origin)) prefs(c).edit().putStringSet(KEY_REMOVED, s).apply();
     }
 
     /** 모든 세션 요약 (`/api/summary`) */
@@ -249,7 +309,7 @@ final class Hosts {
         }
         Reply r = request("POST", originOf(url) + "/api/name?token=" + tokenOf(url), body);
         if (r.code == 0) return "그 컴퓨터에 연결되지 않아 이름을 바꾸지 못했어요";
-        if (r.code == 401) return "접속 주소의 토큰이 맞지 않아요";
+        if (r.code == 401) return DENIED;
         if (r.code == 400) return r.body;
         String got = null;
         if (r.code == 200) {

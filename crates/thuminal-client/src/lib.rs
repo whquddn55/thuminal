@@ -34,7 +34,7 @@ pub enum ClientError {
     Connect { path: PathBuf, source: std::io::Error },
     #[error("원격 데몬에 연결하지 못했어요 ({url}): {reason}")]
     ConnectRemote { url: String, reason: String },
-    #[error("원격 데몬이 토큰을 거절했어요. 원격 컴퓨터에서 기기를 다시 등록해 주세요")]
+    #[error("원격 컴퓨터가 이 컴퓨터를 확인하지 못했어요. 두 컴퓨터가 같은 Tailscale 계정으로 로그인돼 있고 thuminal이 최신 버전인지 확인해 주세요")]
     Unauthorized,
     #[error("프로토콜 주 버전이 달라요: {0}")]
     VersionMismatch(String),
@@ -168,7 +168,8 @@ impl Client {
         Ok(client)
     }
 
-    /// 다른 컴퓨터 데몬의 원격 접속에 웹소켓으로 붙는다. `base` 는 `http://100.x.y.z:6780` (끝 / 없이)
+    /// 다른 컴퓨터 데몬의 원격 접속에 웹소켓으로 붙는다. `base` 는 `http://100.x.y.z:6780` (끝 / 없이).
+    /// 같은 Tailscale 계정이면 `token` 은 비워 둔다
     pub async fn connect_ws(base: &str, token: &str, client_name: &str) -> Result<Client> {
         let (rd, wr) = ws::connect(base, token).await?;
         Client::from_stream(rd, wr, client_name).await

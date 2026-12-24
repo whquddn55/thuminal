@@ -164,7 +164,7 @@ enum RemoteCmd {
     },
     /// 끈다 (붙어 있던 기기는 끊긴다)
     Off,
-    /// 폰 · 다른 컴퓨터가 열 접속 주소를 찍는다 (꺼져 있으면 켠다). 토큰은 컴퓨터마다 하나다
+    /// 폰 · 다른 컴퓨터가 열 접속 주소를 찍는다 (꺼져 있으면 켠다). 같은 Tailscale 계정이면 `#token=` 부터는 없어도 된다
     #[command(alias = "url")]
     Pair {
         /// 예전 판과 맞추려고 받기만 한다
@@ -1101,7 +1101,7 @@ async fn host_ls(json: bool) -> Res<()> {
         return Ok(());
     }
     if rows.is_empty() {
-        println!("등록한 컴퓨터가 없다 (앱 설정 · 원격 컴퓨터에서 등록한다)");
+        println!("{}", remote::NO_HOSTS);
         return Ok(());
     }
     for r in &rows {
@@ -1181,7 +1181,10 @@ async fn remote_cmd(c: &Client, cmd: RemoteCmd) -> Res<()> {
             for u in &r.urls {
                 println!("  접속 주소 {u}");
             }
-            println!("  접속 주소로 연결 {}", r.connected);
+            println!("  지금 연결 {}", r.connected);
+            if let Some(e) = &r.tailnet_error {
+                println!("  같은 계정 기기를 확인하지 못한다 (토큰이 있어야 붙는다): {e}");
+            }
             for d in &r.devices {
                 println!("  예전 기기 토큰 {} {} · 연결 {}", d.id, d.name, d.connected);
             }

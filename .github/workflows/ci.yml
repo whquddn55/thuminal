@@ -1,4 +1,4 @@
-# 세 OS 에서 Rust 시험을 돌리고, 화면 쪽은 typecheck · vitest · 웹 빌드를 한다
+# 세 OS 에서 Rust 시험을 돌리고, 화면 쪽은 typecheck · vitest · 웹 빌드를, 안드로이드 앱은 컴파일을 한다
 name: CI
 
 on:
@@ -64,3 +64,15 @@ jobs:
       - run: pnpm -r typecheck
       - run: pnpm test
       - run: pnpm -C apps/web build
+
+  android:
+    name: 안드로이드 앱
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: ./gradlew -q compileReleaseJavaWithJavac
+        working-directory: apps/android

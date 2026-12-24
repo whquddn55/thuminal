@@ -280,6 +280,8 @@ window.onSummary = (origin, code, body) => {
 };
 
 window.thuminalRefresh = load;
+// 앱이 같은 Tailscale 계정의 다른 컴퓨터를 찾아 목록에 넣었다
+window.onHosts = load;
 
 const daysAgo = (ms) => Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000));
 
@@ -360,7 +362,7 @@ function hostCard(h) {
   const [cls, conn, note] = {
     ok: ["ok", "", ""],
     loading: ["", "확인 중", ""],
-    unauthorized: ["bad wide", "토큰 바뀜", "접속 주소가 바뀌었어요. 그 컴퓨터 설정 → 원격 접속의 QR로 다시 추가해 주세요."],
+    unauthorized: ["bad wide", "확인 안 됨", "이 폰을 확인하지 못했어요. 두 기기가 같은 Tailscale 계정으로 로그인돼 있고, 그 컴퓨터의 thuminal이 최신 버전인지 확인해 주세요."],
     old: ["ok wide", "", "이 컴퓨터의 thuminal을 업데이트하면 세션과 알림을 여기서 볼 수 있어요."],
     down: ["bad wide", "연결 안 됨", "Tailscale이 켜져 있는지, 그 컴퓨터에서 원격 접속이 켜져 있는지 확인해 주세요."],
   }[s.state];
@@ -488,11 +490,11 @@ const QR = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wi
 
 function addSheet(err) {
   sheet(`<h3>컴퓨터 추가</h3>
-    <p>데스크톱 thuminal의 설정 → 원격 접속에 있는 접속 주소의 QR을 찍거나 주소를 붙여 넣어 주세요. 폰과 그 컴퓨터가 같은 Tailscale 망에 있어야 해요.</p>
+    <p>데스크톱 thuminal의 설정 → 원격 접속에 있는 QR을 찍거나 주소를 넣어 주세요. 폰과 그 컴퓨터가 같은 Tailscale 계정이어야 해요. 한 대만 추가하면 나머지 컴퓨터는 저절로 들어와요.</p>
     ${err ? `<p class="err">${esc(err)}</p>` : ""}
     <button class="btn primary" data-act="scan">${QR}QR 찍기</button>
     <div class="or">또는</div>
-    <input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://100.x.y.z:6780/#token=…">
+    <input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="100.x.y.z:6780">
     <button class="btn" data-act="next">다음</button>`);
 }
 
@@ -595,7 +597,7 @@ window.onRenamed = (err) => {
 function removeSheet(url) {
   const h = hosts.find((x) => x.url === url);
   sheet(`<h3>${esc(h?.name)} 을(를) 지울까요?</h3>
-    <p>다시 쓰려면 그 컴퓨터의 접속 주소로 다시 추가해야 해요. 이 폰으로 오던 알림도 멈춰요.</p>
+    <p>저절로 다시 들어오지 않아요. 다시 쓰려면 컴퓨터 추가에서 주소를 넣어야 해요. 이 폰으로 오던 알림도 멈춰요.</p>
     <button class="btn danger" data-act="remove" data-url="${esc(url)}">지우기</button>
     <button class="btn" data-act="close">취소</button>`);
 }
@@ -659,8 +661,8 @@ document.addEventListener("click", (e) => {
       break;
     case "next": {
       const v = $("url").value.trim();
-      if (!/^https?:\/\//.test(v)) addSheet("http:// 로 시작하는 주소를 넣어 주세요");
-      else addHost(v);
+      if (!v) addSheet("주소를 넣어 주세요");
+      else addHost(/^https?:\/\//.test(v) ? v : `http://${v}`);
       break;
     }
     case "add-link":

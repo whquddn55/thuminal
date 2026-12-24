@@ -27,6 +27,7 @@ pub mod session;
 pub mod shell;
 pub mod structured;
 pub mod sys;
+pub mod tailnet;
 pub mod teams;
 pub mod tickets;
 pub mod worktree_watch;
@@ -50,6 +51,8 @@ pub struct DaemonConfig {
     pub claude_plugin: Option<std::path::PathBuf>,
     /// 원격 접속이 내는 웹 화면 파일 폴더 (`apps/web` 빌드 결과). 없으면 웹소켓만 받는다
     pub web_root: Option<std::path::PathBuf>,
+    /// 같은 Tailscale 계정의 기기를 알아보는 길. 없으면 원격 접속은 토큰으로만 연다
+    pub tailnet: Option<Arc<dyn tailnet::Tailnet>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -88,7 +91,7 @@ impl Daemon {
         let layouts = Arc::new(layout::Layouts::load(&paths.home));
         info!(event = "daemon_started", pid = std::process::id(), socket = %thuminal_ipc::display(&socket), engine = manager.engine_name());
         let teams = teams::Teams::new(manager.clone());
-        let remote = remote::Remote::load(&paths.home, config.web_root);
+        let remote = remote::Remote::load(&paths.home, config.web_root, config.tailnet);
         Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote), listener, paths, _lock: lock })
     }
 
@@ -101,6 +104,7 @@ impl Daemon {
         server.layouts.restore(&server.manager);
         let teams = tokio::spawn(server.teams.clone().watch());
         let remote = tokio::spawn(remote::watch(server.clone()));
+        let tailnet = tokio::spawn(tailnet::watch(server.clone()));
         let push = tokio::spawn(push::watch(server.clone()));
         let worktrees = tokio::spawn(worktree_watch::watch(server.clone()));
         let chats = tokio::spawn(chat_loop(server.manager.clone()));
@@ -111,6 +115,7 @@ impl Daemon {
         chats.abort();
         teams.abort();
         remote.abort();
+        tailnet.abort();
         push.abort();
         worktrees.abort();
         // 저장 작업이 다른 스레드에서 쓰는 중일 수 있다. 끝난 뒤에 지우거나 남긴다

@@ -355,7 +355,16 @@ impl Server {
                 Ok(Err(message)) => Err(ErrorBody { code: ErrorCode::InvalidRequest, message }),
                 Err(e) => Err(ErrorBody { code: ErrorCode::Internal, message: e.to_string() }),
             },
-            Request::BrowserProxy { url } => Ok(Response::BrowserProxy { port: self.remote.browser_proxy(&url) }),
+            Request::TailnetHosts { refresh } => {
+                if refresh {
+                    crate::tailnet::poll(self, true).await;
+                }
+                Ok(Response::TailnetHosts { hosts: self.remote.tailnet.hosts(), error: self.remote.tailnet.error() })
+            }
+            Request::BrowserProxy { url } => {
+                let (port, ticket) = self.remote.browser_proxy(&url).unzip();
+                Ok(Response::BrowserProxy { port, ticket })
+            }
             Request::GetAgentSettings => Ok(Response::AgentSettings { settings: m.agent_settings(), skills: m.plugin_skills() }),
             Request::SetAgentSettings { settings } => {
                 m.set_agent_settings(settings.clone());
@@ -758,6 +767,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::PairRemote { .. } => "pair_remote",
         Request::RemoveRemoteDevice { .. } => "remove_remote_device",
         Request::RotateRemoteToken => "rotate_remote_token",
+        Request::TailnetHosts { .. } => "tailnet_hosts",
         Request::StopClaudeSession { .. } => "stop_claude_session",
         Request::BrowserProxy { .. } => "browser_proxy",
         Request::GetAgentSettings => "get_agent_settings",
@@ -792,6 +802,7 @@ fn is_slow(r: &Request) -> bool {
             | Request::Exec { .. }
             | Request::StopProcess { .. }
             | Request::ScanOrca
+            | Request::TailnetHosts { .. }
             | Request::AgentImages { .. }
             | Request::AgentImage { .. }
             | Request::AgentChat { .. }

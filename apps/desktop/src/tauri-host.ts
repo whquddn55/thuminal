@@ -50,6 +50,7 @@ import type {
   ProcessReport,
   RemoteApi,
   RemoteDevice,
+  TailnetHost,
   RemoteHost,
   RemoteHostsApi,
   RemoteStatus,
@@ -95,6 +96,15 @@ class TauriHosts implements RemoteHostsApi {
   remove(id: string): Promise<void> {
     this.apis.delete(id);
     return invoke("hosts_remove", { id });
+  }
+
+  async found(refresh = false): Promise<{ hosts: TailnetHost[]; error: string | null }> {
+    const r = await invoke<{ hosts: TailnetHost[]; error?: string | null }>("daemon_request", { host: null, request: { type: "tailnet_hosts", refresh } });
+    return { hosts: r.hosts, error: r.error ?? null };
+  }
+
+  auto(on?: boolean): Promise<boolean> {
+    return invoke("hosts_auto", { on: on ?? null });
   }
 
   rename(id: string, name: string): Promise<void> {

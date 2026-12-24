@@ -459,7 +459,7 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
               이름 바꾸기
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void model.root.services.host.hosts?.reconnect(host.id).catch(model.fail)}>다시 연결</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => model.root.setDialog({ kind: "settings", section: "hosts" })}>설정에서 다시 등록…</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => model.root.setDialog({ kind: "settings", section: "hosts" })}>원격 컴퓨터 설정…</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => copy(host.address)}>주소 복사</DropdownMenuItem>
           </>
