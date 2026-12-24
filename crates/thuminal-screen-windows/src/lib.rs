@@ -11,6 +11,7 @@ mod cursor;
 mod display;
 mod gpu;
 mod input;
+mod keygrab;
 mod sound;
 mod system;
 
@@ -18,4 +19,5 @@ pub use capture::Way;
 pub use codec::HardwareFirst;
 pub use display::Screens;
 pub use input::WindowsInput;
+pub use keygrab::KeyGrab;
 pub use sound::Loopback;

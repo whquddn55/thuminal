@@ -271,8 +271,8 @@ fn settings(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
             actions.push(Action::Fit(on));
         }
     }
-    // 맥 · Windows 는 아직 시스템 단축키를 잡지 못한다
-    let grabs = cfg!(target_os = "linux");
+    // 맥은 아직 시스템 단축키를 잡지 못한다
+    let grabs = cfg!(not(target_os = "macos"));
     if grabs || s.mixed || s.can.secure_attention {
         ui.separator();
         ui.label(RichText::new("키보드").color(DIM));

@@ -15,6 +15,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowAttributes, WindowId};
 
@@ -441,6 +442,14 @@ impl App {
     fn key(&mut self, events: &ActiveEventLoop, i: usize, event: &KeyEvent) {
         let Some(hid) = keys::hid(event.physical_key, &event.logical_key) else { return };
         let pressed = event.state == ElementState::Pressed;
+        // Windows 의 한국어 자판은 한/영 · 한자 키를 떼는 소식을 주지 않아, 다시 누르면 되풀이로 온다. 누를 때마다 눌렀다 뗀 것으로 한다
+        if cfg!(windows) && matches!(event.physical_key, PhysicalKey::Code(KeyCode::Lang1 | KeyCode::Lang2)) {
+            if let (true, Some(v)) = (pressed, &self.viewer) {
+                v.key(hid, true);
+                v.key(hid, false);
+            }
+            return;
+        }
         // 되풀이는 상대 컴퓨터가 한다
         if event.repeat {
             return;

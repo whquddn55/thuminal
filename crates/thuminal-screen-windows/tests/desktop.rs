@@ -4,11 +4,16 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
+use thuminal_codec_openh264::OpenH264;
+use thuminal_screen_core::convert::rgb_at;
+use thuminal_screen_core::host::{Host, Parts};
+use thuminal_screen_core::net::Identity;
+use thuminal_screen_core::viewer::{Event, Viewer};
 use thuminal_screen_core::{Capture, InputSink, MouseButton, Picture, ScreenSource, keys};
-use thuminal_screen_windows::{Screens, Way, WindowsInput};
+use thuminal_screen_windows::{HardwareFirst, KeyGrab, Screens, Way, WindowsInput};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -368,4 +373,225 @@ fn expected(code: &str) -> Option<(u16, usize)> {
         "AltRight" => (0xe038, 0x12),
         _ => return None,
     })
+}
+
+fn main_size() -> (u32, u32) {
+    let m = Screens::default().monitors().unwrap().into_iter().find(|m| m.primary).unwrap();
+    (m.width, m.height)
+}
+
+fn wait_size(want: (u32, u32)) -> bool {
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_secs(5) {
+        if main_size() == want {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+const HOLD_MODE: &str = "THUMINAL_TEST_HOLD_MODE";
+
+/// 다음 시험이 따로 띄우는 프로세스. 해상도를 바꾼 채 죽임을 당한다
+#[test]
+fn holds_a_mode_until_killed() {
+    let Ok(size) = std::env::var(HOLD_MODE) else { return };
+    let (w, h) = size.split_once('x').unwrap();
+    let main = Screens::default().monitors().unwrap().into_iter().find(|m| m.primary).unwrap();
+    let _held = Screens::default().fit(main.id, w.parse().unwrap(), h.parse().unwrap()).unwrap();
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn fits_the_resolution_and_always_puts_it_back() {
+    let _one = alone();
+    let screens = Screens::default();
+    let before = main_size();
+    if !screens.can_fit() {
+        println!("이 모니터는 해상도를 바꿀 수 없어 시험하지 못했다");
+        return;
+    }
+    let main = screens.monitors().unwrap().into_iter().find(|m| m.primary).unwrap();
+    let want = if before == (1280, 720) { (1920, 1080) } else { (1280, 720) };
+    let mut capture = screens.open(main.id).unwrap();
+    let mut shot = |size: (u32, u32)| {
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(8) {
+            if capture.next(Duration::from_millis(16)).unwrap().is_some_and(|p| (p.width, p.height) == size) {
+                return Some(from.elapsed());
+            }
+        }
+        None
+    };
+
+    let held = screens.fit(main.id, want.0, want.1).unwrap();
+    let now = main_size();
+    println!("{before:?} → {want:?} 를 바라 {now:?} 이 됐다");
+    assert_ne!(now, before);
+    // 잡던 화면은 끊기지 않고 새 크기로 이어진다
+    println!("새 크기의 화면까지 {:?}", shot(now).expect("바뀐 크기의 화면이 오지 않는다"));
+    drop(held);
+    assert!(wait_size(before), "되돌리지 않았다: {:?}", main_size());
+    println!("되돌린 화면까지 {:?}", shot(before).expect("되돌린 화면이 오지 않는다"));
+
+    // 도우미가 말없이 죽어도 Windows 가 되돌린다
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap()).args(["holds_a_mode_until_killed", "--exact"]).env(HOLD_MODE, format!("{}x{}", want.0, want.1)).spawn().unwrap();
+    let changed = wait_size(now);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(changed, "다른 프로세스가 해상도를 바꾸지 못했다");
+    assert!(wait_size(before), "죽은 프로세스가 바꾼 해상도가 남았다: {:?}", main_size());
+}
+
+#[test]
+fn keeps_the_computer_awake_while_held() {
+    let _one = alone();
+    let requests = || String::from_utf8_lossy(&std::process::Command::new("powercfg").arg("/requests").output().unwrap().stdout).into_owned();
+    let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    let held = Screens::default().keep_awake();
+    let during = requests();
+    drop(held);
+    let after = requests();
+    if !during.contains("DISPLAY") {
+        println!("powercfg 를 관리자로 돌리지 않아 보지 못했다: {during}");
+        return;
+    }
+    assert_eq!(during.matches(&me).count(), 2, "화면과 시스템 요청이 하나씩 있어야 한다: {during}");
+    assert!(!after.contains(&me), "{after}");
+}
+
+/// 보는 창이 키를 Windows 보다 먼저 받는다
+#[test]
+fn grabs_the_keys_windows_would_take() {
+    let _one = alone();
+    let main = Screens::default().monitors().unwrap().into_iter().find(|m| m.primary).unwrap();
+    let board = Board::open(RECT { left: main.x + 100, top: main.y + 100, right: main.x + 500, bottom: main.y + 400 });
+    let mut input = WindowsInput::new().unwrap();
+    let heard = listen();
+    let code = |c: &str| keys::by_code(c).unwrap().hid;
+    let front = || unsafe { GetForegroundWindow() }.0 as isize == board.hwnd;
+    assert!(front());
+
+    // 붙잡기 전에 누른 키는 떼는 것까지 Windows 의 것이다
+    input.key(code("ShiftLeft"), true).unwrap();
+    next(&heard, "붙잡기 전", |m| m == WM_KEYDOWN);
+    assert!(KeyGrab.grab(board.hwnd));
+    std::thread::sleep(Duration::from_millis(200));
+    input.key(code("ShiftLeft"), false).unwrap();
+    next(&heard, "붙잡은 뒤", |m| m == WM_KEYUP);
+    let stuck = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0xa0) } < 0;
+    assert!(!stuck, "Windows 에 Shift 가 눌린 채 남았다");
+
+    for chord in [["AltLeft", "Tab"], ["AltLeft", "F4"], ["AltLeft", "Space"], ["ControlLeft", "Escape"], ["SuperLeft", "KeyR"], ["SuperRight", "KeyD"]] {
+        for c in chord {
+            input.key(code(c), true).unwrap();
+        }
+        for c in chord.iter().rev() {
+            input.key(code(c), false).unwrap();
+        }
+        let got: Vec<_> = (0..4).map(|_| next(&heard, "단축키", |m| (WM_KEYFIRST..=WM_KEYLAST).contains(&m))).map(|(m, _, l)| (m, (l >> 16 & 0x1ff) as u16)).collect();
+        // 스캔 코드의 확장 표시(0xe0)는 lParam 에서 아홉째 비트다
+        let scan = |c: &str| match c {
+            "AltLeft" => 0x38,
+            "Tab" => 0x0f,
+            "F4" => 0x3e,
+            "Space" => 0x39,
+            "ControlLeft" => 0x1d,
+            "Escape" => 0x01,
+            "SuperLeft" => 0x15b,
+            "SuperRight" => 0x15c,
+            "KeyR" => 0x13,
+            _ => 0x20,
+        };
+        let (a, b) = (scan(chord[0]), scan(chord[1]));
+        assert_eq!(got, [(WM_KEYDOWN, a), (WM_KEYDOWN, b), (WM_KEYUP, b), (WM_KEYUP, a)], "{chord:?}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(front(), "{chord:?} 가 다른 창을 띄웠다");
+    }
+    KeyGrab.release(board.hwnd);
+    std::thread::sleep(Duration::from_millis(200));
+    input.key(code("KeyA"), true).unwrap();
+    next(&heard, "놓은 뒤", |m| m == WM_KEYDOWN);
+    input.key(code("KeyA"), false).unwrap();
+    *HEARD.lock().unwrap() = None;
+}
+
+/// 화면 잡기 → 인코딩 → QUIC → 풀기와 입력을 도우미가 쓰는 어댑터 그대로 끝까지 돌린다
+#[tokio::test(flavor = "multi_thread")]
+async fn watches_and_controls_over_the_network() {
+    let _one = alone();
+    let main = Screens::default().monitors().unwrap().into_iter().find(|m| m.primary).unwrap();
+    let board = Board::open(RECT { left: main.x + 100, top: main.y + 100, right: main.x + 500, bottom: main.y + 400 });
+    board.paint(0x204080);
+    let codecs = Arc::new(HardwareFirst::new(Arc::new(OpenH264)));
+    let host = Host::new(Parts {
+        screen: Arc::new(Screens::default()),
+        input: Arc::new(|| Ok(Box::new(WindowsInput::new()?) as Box<dyn InputSink>)),
+        codecs: codecs.clone(),
+        audio: None,
+        secure_attention: false,
+    });
+    let id = Identity::generate().unwrap();
+    let door = id.listen("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = door.local_addr().unwrap();
+    tokio::spawn(host.clone().serve(door));
+    host.admit("표".into(), addr.ip(), "시험".into());
+
+    let (tx, seen) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let viewer = Viewer::connect(addr, &id.fingerprint, "표".into(), codecs, Arc::new(move |e| drop(tx.lock().unwrap().send(e)))).await.unwrap();
+    let wait = |what: &str, f: &mut dyn FnMut(Event) -> bool| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while let Ok(e) = seen.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if f(e) {
+                return;
+            }
+        }
+        panic!("{what} 을(를) 받지 못했다");
+    };
+    let (x, y) = ((board.center().0 - main.x) as usize, (board.center().1 - main.y) as usize);
+    let shows = |e: Event, want: u32| {
+        let Event::Frame(f) = e else { return false };
+        let [_, r, g, b] = want.to_be_bytes();
+        rgb_at(&f.picture, x, y).iter().zip([r, g, b]).all(|(a, w)| a.abs_diff(w) < 20)
+    };
+    let mut offered = false;
+    wait("환영", &mut |e| {
+        if let Event::Welcome { monitors, can, .. } = &e {
+            offered = monitors.iter().any(|m| m.id == main.id) && can.fit;
+        }
+        matches!(e, Event::Welcome { .. })
+    });
+    assert!(offered);
+    viewer.open(main.id);
+    wait("첫 화면", &mut |e| shows(e, 0x204080));
+
+    // 칠한 뒤 그 색이 보는 쪽에서 풀려 나올 때까지
+    let mut delays = Vec::new();
+    for n in 0..20 {
+        let color = if n % 2 == 0 { 0xd03020 } else { 0x30a040 };
+        let from = Instant::now();
+        board.paint(color);
+        wait("바뀐 화면", &mut |e| shows(e, color));
+        delays.push(from.elapsed());
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    delays.sort();
+    println!("칠한 뒤 보는 쪽에 풀려 나올 때까지: 가운데 {:?}, 가장 늦은 것 {:?}", delays[10], delays[19]);
+
+    let heard = listen();
+    let at = |v: usize, size: u32| v as f32 / size as f32;
+    viewer.move_to(main.id, 0.01, 0.01);
+    for down in [true, false] {
+        viewer.button(main.id, at(x, main.width), at(y, main.height), MouseButton::Left, down);
+    }
+    let (_, _, l) = next(&heard, "누름", |m| m == WM_LBUTTONDOWN);
+    assert_eq!((l & 0xffff, l >> 16), (200, 150));
+    viewer.key(keys::by_code("KeyA").unwrap().hid, true);
+    assert_eq!(next(&heard, "A", |m| m == WM_KEYDOWN).1, 0x41);
+    // 누른 채 끊으면 떼어 준다
+    drop(viewer);
+    assert_eq!(next(&heard, "떼기", |m| m == WM_KEYUP).1, 0x41);
+    *HEARD.lock().unwrap() = None;
 }
