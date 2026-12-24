@@ -15,13 +15,30 @@ pub fn bgra_to_i420(p: &Picture<'_>, out: &mut Decoded) {
     if w == 0 || h == 0 {
         return;
     }
-    for row in 0..h / 2 {
-        let top = &p.data[row * 2 * p.stride..][..w * 4];
-        let bottom = &p.data[(row * 2 + 1) * p.stride..][..w * 4];
-        let (y0, y1) = out.y[row * 2 * w..][..w * 2].split_at_mut(w);
+    // 큰 화면은 가로로 나눠 함께 한다. 나눈 띠마다 줄 수는 짝수다
+    let parts = if w * h > 1_000_000 { std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) } else { 1 };
+    let rows = (h / 2).div_ceil(parts);
+    let bands = p.data.chunks(rows * 2 * p.stride).zip(out.y.chunks_mut(rows * 2 * w)).zip(out.u.chunks_mut(rows * w / 2).zip(out.v.chunks_mut(rows * w / 2)));
+    if parts == 1 {
+        bands.for_each(|((src, y), (u, v))| band(src, p.stride, w, y, u, v));
+    } else {
+        std::thread::scope(|s| {
+            for ((src, y), (u, v)) in bands {
+                s.spawn(move || band(src, p.stride, w, y, u, v));
+            }
+        });
+    }
+}
+
+/// 두 줄씩 바꾼다
+fn band(src: &[u8], stride: usize, w: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    for (row, ((y, u), v)) in y.chunks_exact_mut(w * 2).zip(u.chunks_exact_mut(w / 2)).zip(v.chunks_exact_mut(w / 2)).enumerate() {
+        let top = &src[row * 2 * stride..][..w * 4];
+        let bottom = &src[(row * 2 + 1) * stride..][..w * 4];
+        let (y0, y1) = y.split_at_mut(w);
         luma(top, y0);
         luma(bottom, y1);
-        chroma(top, bottom, &mut out.u[row * w / 2..][..w / 2], &mut out.v[row * w / 2..][..w / 2]);
+        chroma(top, bottom, u, v);
     }
 }
 
@@ -74,6 +91,21 @@ mod tests {
             for (a, e) in got.iter().zip([r, g, b]) {
                 assert!(a.abs_diff(e) <= 3, "{got:?} != {:?}", [r, g, b]);
             }
+        }
+    }
+
+    #[test]
+    fn large_pictures_match_small_ones() {
+        // 나눠서 바꾼 큰 그림이 한 줄씩 바꾼 것과 같다
+        let (w, h) = (1366usize, 770usize);
+        let data: Vec<u8> = (0..w * h * 4).map(|i| (i * 31 % 251) as u8).collect();
+        let mut whole = Decoded::default();
+        bgra_to_i420(&Picture { width: w as u32, height: h as u32, stride: w * 4, data: &data }, &mut whole);
+        for row in (0..h / 2).step_by(37).chain([h / 2 - 1]) {
+            let mut two = Decoded::default();
+            bgra_to_i420(&Picture { width: w as u32, height: 2, stride: w * 4, data: &data[row * 2 * w * 4..] }, &mut two);
+            assert_eq!(two.y, whole.y[row * 2 * w..][..w * 2], "{row}");
+            assert_eq!((&two.u[..], &two.v[..]), (&whole.u[row * w / 2..][..w / 2], &whole.v[row * w / 2..][..w / 2]), "{row}");
         }
     }
 

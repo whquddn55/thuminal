@@ -3,7 +3,7 @@
 use openh264::OpenH264API;
 use openh264::encoder::{self, BitRate, Complexity, Encoder, FrameRate, FrameType, IntraFramePeriod, RateControlMode, UsageType, VuiConfig};
 use openh264::formats::YUVSource;
-use openh264_sys2::{ENCODER_OPTION_BITRATE, SBitrateInfo, SPATIAL_LAYER_ALL};
+use openh264_sys2::{ENCODER_OPTION_BITRATE, ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, SBitrateInfo, SEncParamExt, SM_FIXEDSLCNUM_SLICE, SPATIAL_LAYER_ALL};
 use thuminal_screen_core::convert::bgra_to_i420;
 use thuminal_screen_core::{Codec, Codecs, Decoded, EncoderConfig, Packet, Picture, Result, ScreenError, VideoDecoder, VideoEncoder};
 
@@ -37,6 +37,7 @@ struct SoftEncoder {
 
 impl SoftEncoder {
     fn new(c: EncoderConfig) -> Result<Self> {
+        let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4)) as u16;
         let config = encoder::EncoderConfig::new()
             .bitrate(BitRate::from_bps(c.bitrate))
             .max_frame_rate(FrameRate::from_hz(c.fps))
@@ -50,10 +51,38 @@ impl SoftEncoder {
             .complexity(Complexity::Low)
             // 키 프레임은 달라고 할 때만 만든다
             .intra_frame_period(IntraFramePeriod::from_num_frames(0))
-            .num_threads(std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4)) as u16)
+            .num_threads(threads)
             .vui(VuiConfig::bt709());
         let inner = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(ScreenError::other)?;
-        Ok(Self { inner, yuv: Yuv(Decoded::default()) })
+        let mut me = Self { inner, yuv: Yuv(Decoded::default()) };
+        if threads > 1 {
+            me.slice(c, threads)?;
+        }
+        Ok(me)
+    }
+
+    /// 화면을 스레드 수만큼 조각으로 나눈다. OpenH264 는 조각이 하나면 스레드도 하나만 쓴다.
+    /// 크레이트에 이 설정이 없어, 빈 화면 한 장으로 인코더를 준비시킨 뒤 설정을 읽어 조각만 바꿔 되돌려 준다.
+    /// 인코더가 다시 준비되므로 다음 장(진짜 첫 장)은 키 프레임이다
+    fn slice(&mut self, c: EncoderConfig, threads: u16) -> Result<()> {
+        let (w, h) = ((c.width & !1) as usize, (c.height & !1) as usize);
+        self.yuv = Yuv(Decoded { width: w as u32, height: h as u32, y: vec![16; w * h], u: vec![128; w * h / 4], v: vec![128; w * h / 4] });
+        self.inner.encode(&self.yuv).map_err(ScreenError::other)?;
+        let mut p = SEncParamExt::default();
+        // SAFETY: 초기화한 인코더에 이 옵션이 읽고 쓰는 SEncParamExt 하나를 넘긴다
+        unsafe {
+            let api = self.inner.raw_api();
+            if api.get_option(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, (&raw mut p).cast()) != 0 {
+                return Ok(());
+            }
+            // 처음 준비할 때 조각이 하나라 스레드 수도 1 로 줄어 있다
+            p.iMultipleThreadIdc = threads;
+            let s = &mut p.sSpatialLayers[0].sSliceArgument;
+            s.uiSliceMode = SM_FIXEDSLCNUM_SLICE;
+            s.uiSliceNum = threads as u32;
+            api.set_option(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, (&raw mut p).cast());
+        }
+        Ok(())
     }
 }
 
