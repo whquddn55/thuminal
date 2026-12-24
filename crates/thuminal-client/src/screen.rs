@@ -32,7 +32,7 @@ impl View {
         let file = if fresh { options.write(true).truncate(true) } else { options.create(true).append(true) }.open(&log)?;
         let from = file.metadata()?.len();
         let mut cmd = Command::new(bin);
-        cmd.args(["view", "--base", base, "--name", name]).env("THUMINAL_SCREEN_TOKEN", token);
+        cmd.args(["view", "--base", base, "--name", name, "--home"]).arg(&paths.home).env("THUMINAL_SCREEN_TOKEN", token);
         cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(file);
         #[cfg(unix)]
         {

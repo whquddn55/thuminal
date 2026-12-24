@@ -43,6 +43,9 @@ enum Command {
         /// 창에 보일 이름
         #[arg(long)]
         name: String,
+        /// 데이터 폴더. 고른 설정이 여기 남는다
+        #[arg(long)]
+        home: Option<PathBuf>,
     },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
@@ -81,7 +84,10 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let done = match args.command {
         // 창은 주 스레드에서 스스로 앱 루프를 돌린다
-        Command::View { base, name } => view::run(view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() }),
+        Command::View { base, name, home } => {
+            let target = view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() };
+            view::run(target, home.map(Paths::new).unwrap_or_else(Paths::default_home))
+        }
         Command::Permissions { ask, out, need_screen } => permissions(ask, out, need_screen),
         Command::Host { home, .. } => adapters::run(|| host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home))),
         Command::Monitors => adapters::run(monitors),

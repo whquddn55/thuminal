@@ -15,7 +15,7 @@ use objc2_core_graphics::{
     CGError, CGGetActiveDisplayList, CGMainDisplayID, kCGDisplayShowDuplicateLowResolutionModes,
 };
 use objc2_foundation::{NSNumber, NSString};
-use thuminal_screen_core::{Capture, Monitor, Result, ScreenError, ScreenSource};
+use thuminal_screen_core::{Capture, Monitor, Result, ScreenError, ScreenSource, closest_mode};
 
 use crate::cf::{Carry, dict};
 use crate::{access, app, awake, capture};
@@ -146,7 +146,7 @@ impl ScreenSource for Screens {
         let before = CGDisplayCopyDisplayMode(d.id).ok_or_else(|| ScreenError::Unavailable("지금 해상도를 읽지 못했어요".into()))?;
         let modes = modes(d.id);
         let sizes: Vec<Mode> = modes.iter().map(|m| Mode::of(m)).collect();
-        let best = closest(&sizes, width, height, d.monitor.scale).ok_or_else(|| ScreenError::Unavailable("이 모니터는 해상도를 바꿀 수 없어요".into()))?;
+        let best = choose(&sizes, (width, height), d.monitor.scale).ok_or_else(|| ScreenError::Unavailable("이 모니터는 해상도를 바꿀 수 없어요".into()))?;
         if sizes[best] != Mode::of(&before) {
             switch(d.id, &modes[best])?;
         }
@@ -224,19 +224,13 @@ impl Mode {
     }
 }
 
-/// 화소 크기가 보는 창에 가장 가까운 모드. 같으면 글씨가 너무 커지지 않는 것(가로 1024pt 이상), 지금 배율과 같은 것, 주사율이 높은 것 차례로 고른다
-fn closest(modes: &[Mode], width: u32, height: u32, scale: f32) -> Option<usize> {
-    let far = |m: &Mode| {
-        let ratio = |a: u32, b: u32| (a.max(1) as f64 / b.max(1) as f64).ln().abs();
-        ratio(m.pixels.0, width) + ratio(m.pixels.1, height)
-    };
-    let rank = |m: &Mode| (m.points.0 >= 1024, (m.scale() - scale).abs() < 0.1, m.refresh);
-    (0..modes.len()).min_by(|&a, &b| {
-        let (a, b) = (&modes[a], &modes[b]);
-        let near = far(a).total_cmp(&far(b));
-        let (ra, rb) = (rank(a), rank(b));
-        near.then(rb.0.cmp(&ra.0)).then(rb.1.cmp(&ra.1)).then(rb.2.total_cmp(&ra.2))
-    })
+/// 보는 창에 가장 잘 맞는 화소 크기의 모드. 그 크기가 여럿이면 글씨가 너무 커지지 않는 것(가로 1024pt 이상), 지금 배율과 같은 것,
+/// 주사율이 높은 것 차례로 고른다
+fn choose(modes: &[Mode], want: (u32, u32), scale: f32) -> Option<usize> {
+    let size = closest_mode(modes.iter().map(|m| m.pixels), want)?;
+    let rank = |i: &usize| (modes[*i].points.0 >= 1024, (modes[*i].scale() - scale).abs() < 0.1);
+    let same = (0..modes.len()).filter(|&i| modes[i].pixels == size);
+    same.max_by(|a, b| rank(a).cmp(&rank(b)).then(modes[*a].refresh.total_cmp(&modes[*b].refresh)))
 }
 
 #[cfg(test)]
@@ -251,12 +245,12 @@ mod tests {
     fn picks_the_closest_mode() {
         let modes = [m((3840, 2160), 2, 60.0), m((3840, 2160), 1, 60.0), m((1920, 1080), 1, 60.0), m((1920, 1080), 1, 120.0), m((1920, 1080), 2, 120.0), m((1280, 800), 1, 60.0)];
         // 같은 크기면 지금 배율을 지킨다
-        assert_eq!(closest(&modes, 3800, 2100, 2.0), Some(0));
-        assert_eq!(closest(&modes, 3800, 2100, 1.0), Some(1));
+        assert_eq!(choose(&modes, (3800, 2100), 2.0), Some(0));
+        assert_eq!(choose(&modes, (3800, 2100), 1.0), Some(1));
         // 1920 을 2배로 그리면 960pt 라 너무 크다. 주사율은 높은 쪽
-        assert_eq!(closest(&modes, 1900, 1060, 2.0), Some(3));
-        assert_eq!(closest(&modes, 1300, 780, 1.0), Some(5));
-        assert_eq!(closest(&[], 1300, 780, 1.0), None);
+        assert_eq!(choose(&modes, (1900, 1060), 2.0), Some(3));
+        assert_eq!(choose(&modes, (1300, 800), 1.0), Some(5));
+        assert_eq!(choose(&[], (1300, 780), 1.0), None);
     }
 
     #[test]

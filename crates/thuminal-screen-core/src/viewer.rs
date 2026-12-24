@@ -10,15 +10,15 @@ use quinn::{ConnectionError, VarInt};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::wire::{HEADER, Header, MAX_STREAM, Move, ToHost, ToViewer, VERSION, read_message, write_message};
-use crate::{Codec, Codecs, Cursor, Decoded, Monitor, MouseButton, Result, ScreenError, VideoDecoder, host, net};
+use crate::wire::{Can, HEADER, Header, MAX_STREAM, Move, ToHost, ToViewer, VERSION, read_message, write_message};
+use crate::{Codec, Codecs, Cursor, Decoded, Monitor, MouseButton, Result, ScreenError, VideoDecoder, host, net, sound};
 
 /// 앞 프레임이 이만큼 오지 않으면 새 키 프레임을 청한다
 const MISSING: Duration = Duration::from_millis(400);
 
 #[derive(Debug)]
 pub enum Event {
-    Welcome { os: String, monitors: Vec<Monitor> },
+    Welcome { os: String, monitors: Vec<Monitor>, can: Can },
     Monitors(Vec<Monitor>),
     Opened { monitor: u32, codec: Codec, width: u32, height: u32 },
     Frame(Frame),
@@ -26,6 +26,9 @@ pub enum Event {
     /// 이 모니터가 멈췄다
     Closed { monitor: u32, message: String },
     Notice(String),
+    /// 해상도를 맞추지 못했다
+    FitFailed { monitor: u32, message: String },
+    Sound(sound::Packet),
     /// 연결이 끝났다. `None` 이면 이쪽이 닫은 것이다
     Disconnected(Option<Ended>),
 }
@@ -100,11 +103,12 @@ impl Viewer {
             async move {
                 while let Ok(Some(m)) = read_message::<_, ToViewer>(&mut rx).await {
                     on(match m {
-                        ToViewer::Welcome { os, monitors, .. } => Event::Welcome { os, monitors },
+                        ToViewer::Welcome { os, monitors, can, .. } => Event::Welcome { os, monitors, can },
                         ToViewer::Monitors { monitors } => Event::Monitors(monitors),
                         ToViewer::Opened { monitor, codec, width, height } => Event::Opened { monitor, codec, width, height },
                         ToViewer::Closed { monitor, message } => Event::Closed { monitor, message },
                         ToViewer::Notice { message } => Event::Notice(message),
+                        ToViewer::FitFailed { monitor, message } => Event::FitFailed { monitor, message },
                         ToViewer::Pong { t, now_us } => {
                             clock.pong(t, now_us);
                             continue;
@@ -117,6 +121,16 @@ impl Viewer {
 
         let (arrived, arrivals) = mpsc::unbounded_channel::<(Header, Vec<u8>)>();
         tokio::spawn(dispatch(arrivals, codecs, say.clone(), clock.clone(), on.clone()));
+        tokio::spawn({
+            let (conn, on) = (conn.clone(), on.clone());
+            async move {
+                while let Ok(d) = conn.read_datagram().await {
+                    if let Some(p) = sound::Packet::decode(&d) {
+                        on(Event::Sound(p));
+                    }
+                }
+            }
+        });
         tokio::spawn({
             let conn = conn.clone();
             async move {
@@ -180,8 +194,31 @@ impl Viewer {
         self.send(ToHost::ReleaseAll);
     }
 
+    /// 모니터 해상도를 이 크기에 맞춘다. 결과는 새 모니터 목록과 프레임 크기로 온다
+    pub fn fit(&self, monitor: u32, width: u32, height: u32) {
+        self.send(ToHost::Fit { monitor, width, height });
+    }
+
+    pub fn unfit(&self, monitor: u32) {
+        self.send(ToHost::Unfit { monitor });
+    }
+
+    pub fn audio(&self, on: bool) {
+        self.send(ToHost::Audio { on });
+    }
+
+    pub fn secure_attention(&self) {
+        self.send(ToHost::SecureAttention);
+    }
+
     pub fn rtt(&self) -> Duration {
         self.conn.rtt()
+    }
+
+    /// 지금까지 받은 바이트와, 보낸 것 가운데 잃어버린 조각 수
+    pub fn traffic(&self) -> (u64, u64) {
+        let s = self.conn.stats();
+        (s.udp_rx.bytes, s.path.lost_packets)
     }
 
     /// 상대가 답한 지 얼마나 됐나. 0.5초마다 묻는다

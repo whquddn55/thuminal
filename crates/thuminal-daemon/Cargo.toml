@@ -15,6 +15,7 @@ thuminal-ipc.workspace = true
 thuminal-engine.workspace = true
 thuminal-layout.workspace = true
 thuminal-pty.workspace = true
+thuminal-tailnet.workspace = true
 thuminal-workspace.workspace = true
 # exec.rs 가 명령을 PTY 없이 돌린다
 tokio = { workspace = true, features = ["process"] }

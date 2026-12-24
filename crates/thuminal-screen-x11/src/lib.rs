@@ -6,6 +6,7 @@
 mod awake;
 mod capture;
 mod display;
+mod fit;
 mod input;
 
 pub use display::X11;

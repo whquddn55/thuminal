@@ -76,6 +76,11 @@ impl Display {
     }
 }
 
+/// 사람에게 보이는 이름(`HDMI-1 (:0)`)에서 뒤에 붙인 서버 번호를 뗀 것
+fn randr_name(m: &Monitor) -> &str {
+    m.name.rsplit_once(" (:").map_or(&m.name, |(name, _)| name)
+}
+
 /// 서버 번호와 모니터 이름으로 만든 번호. 꽂고 빼거나 자리가 바뀌어도 같다 (FNV-1a)
 fn monitor_id(display: u32, name: &str) -> u32 {
     let mut h = 0x811c_9dc5u32;
@@ -157,6 +162,20 @@ impl ScreenSource for X11 {
 
     fn keep_awake(&self) -> Box<dyn Send> {
         Box::new(crate::awake::Awake::new(self.numbers()))
+    }
+
+    fn fit(&self, monitor: u32, width: u32, height: u32) -> Result<Box<dyn Send>> {
+        for (display, monitors) in self.displays()? {
+            if let Some(m) = monitors.iter().find(|m| m.id == monitor) {
+                let name = randr_name(m).to_string();
+                return Ok(Box::new(crate::fit::Fitted::new(display, &name, width, height)?));
+            }
+        }
+        Err(ScreenError::Unavailable("그 모니터를 찾지 못했어요".into()))
+    }
+
+    fn can_fit(&self) -> bool {
+        self.displays().is_ok_and(|all| all.iter().any(|(d, monitors)| monitors.iter().any(|m| crate::fit::possible(d, randr_name(m)))))
     }
 }
 
