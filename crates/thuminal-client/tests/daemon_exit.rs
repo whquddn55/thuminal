@@ -24,7 +24,7 @@ async fn waits_until_restarted_daemon_releases_lock() {
         vcs: Arc::new(thuminal_vcs_git::GitCli),
         claude_plugin: None,
         web_root: None,
-        tailnet: None,
+        tailnet: None, screen_helper: None,
     };
     let run = tokio::spawn(Daemon::bind(config).unwrap().run());
     let c = Client::connect(&paths, "test").await.unwrap();
@@ -41,7 +41,7 @@ async fn waits_until_restarted_daemon_releases_lock() {
         vcs: Arc::new(thuminal_vcs_git::GitCli),
         claude_plugin: None,
         web_root: None,
-        tailnet: None,
+        tailnet: None, screen_helper: None,
     })
     .unwrap();
 }

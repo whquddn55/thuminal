@@ -22,6 +22,7 @@ pub mod profile_models;
 pub mod push;
 pub mod remote;
 pub mod repo_icon;
+pub mod screen;
 pub mod server;
 pub mod session;
 pub mod shell;
@@ -53,6 +54,8 @@ pub struct DaemonConfig {
     pub web_root: Option<std::path::PathBuf>,
     /// 같은 Tailscale 계정의 기기를 알아보는 길. 없으면 원격 접속은 토큰으로만 연다
     pub tailnet: Option<Arc<dyn tailnet::Tailnet>>,
+    /// 화면 도우미 실행 파일 (`thuminal-screen`). 없으면 원격 제어를 받지 않는다
+    pub screen_helper: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -92,7 +95,8 @@ impl Daemon {
         info!(event = "daemon_started", pid = std::process::id(), socket = %thuminal_ipc::display(&socket), engine = manager.engine_name());
         let teams = teams::Teams::new(manager.clone());
         let remote = remote::Remote::load(&paths.home, config.web_root, config.tailnet);
-        Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote), listener, paths, _lock: lock })
+        let screens = screen::Screens::new(paths.home.clone(), config.screen_helper, manager.events.clone());
+        Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote, screens), listener, paths, _lock: lock })
     }
 
     pub async fn run(self) {

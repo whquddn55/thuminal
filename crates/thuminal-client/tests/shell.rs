@@ -74,7 +74,7 @@ async fn zsh_and_bash_read_user_config_and_wrap_claude() {
         vcs: Arc::new(thuminal_vcs_git::GitCli),
         claude_plugin: Some(plugin.clone()),
         web_root: None,
-        tailnet: None,
+        tailnet: None, screen_helper: None,
     })
     .unwrap();
     tokio::spawn(d.run());

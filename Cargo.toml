@@ -23,6 +23,7 @@ thuminald = { path = "crates/thuminald" }
 thuminal-workspace = { path = "crates/thuminal-workspace" }
 thuminal-vcs-git = { path = "crates/thuminal-vcs-git" }
 thuminal-ipc = { path = "crates/thuminal-ipc" }
+thuminal-screen = { path = "crates/thuminal-screen" }
 thuminal-screen-core = { path = "crates/thuminal-screen-core" }
 thuminal-screen-x11 = { path = "crates/thuminal-screen-x11" }
 thuminal-codec-openh264 = { path = "crates/thuminal-codec-openh264" }

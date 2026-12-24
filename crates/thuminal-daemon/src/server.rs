@@ -17,6 +17,7 @@ use thuminal_workspace::{Workspace, WorkspaceError};
 use crate::layout::Layouts;
 use crate::manager::Manager;
 use crate::teams::{Call, Teams};
+use crate::screen::RemotePeer;
 use crate::session::now_ms;
 
 /// 데몬이 내려갈 때 세션 기록을 어떻게 할지
@@ -35,14 +36,19 @@ pub struct Server {
     pub layouts: Arc<Layouts>,
     pub teams: Arc<Teams>,
     pub remote: Arc<crate::remote::Remote>,
+    pub screens: crate::screen::Screens,
     pub shutdown: Arc<Notify>,
     pub started_at: u64,
     next_conn: AtomicU64,
 }
 
 impl Server {
-    pub fn new(manager: Arc<Manager>, workspace: Arc<Workspace>, layouts: Arc<Layouts>, teams: Arc<Teams>, remote: Arc<crate::remote::Remote>) -> Arc<Self> {
-        Arc::new(Self { manager, workspace, layouts, teams, remote, stop_mode: std::sync::Mutex::new(StopMode::Keep), shutdown: Arc::new(Notify::new()), started_at: now_ms(), next_conn: AtomicU64::new(1) })
+    pub fn new(manager: Arc<Manager>, workspace: Arc<Workspace>, layouts: Arc<Layouts>, teams: Arc<Teams>, remote: Arc<crate::remote::Remote>, screens: crate::screen::Screens) -> Arc<Self> {
+        Arc::new(Self { manager, workspace, layouts, teams, remote, screens, stop_mode: std::sync::Mutex::new(StopMode::Keep), shutdown: Arc::new(Notify::new()), started_at: now_ms(), next_conn: AtomicU64::new(1) })
+    }
+
+    fn screen_status(&self) -> thuminal_protocol::ScreenStatus {
+        thuminal_protocol::ScreenStatus { available: self.screens.available(), allowed: self.remote.screen_allowed(), watchers: self.screens.watchers() }
     }
 
     pub async fn serve(self: Arc<Self>, mut listener: thuminal_ipc::Listener) {
@@ -61,8 +67,8 @@ impl Server {
     }
 
     /// 프레임 스트림 하나를 연결로 받는다. 로컬 연결(유닉스 소켓 · named pipe) 말고도 원격 접속(웹소켓을 이은 파이프)이 쓴다.
-    /// `remote` 는 원격 연결의 기기 id 다. 원격 연결은 원격 접속 설정을 바꾸지 못한다
-    pub async fn serve_stream<R, W>(self: Arc<Self>, mut rd: R, mut wr: W, remote: Option<String>)
+    /// `remote` 는 원격 연결의 상대다. 원격 연결은 원격 접속 설정을 바꾸지 못한다
+    pub async fn serve_stream<R, W>(self: Arc<Self>, mut rd: R, mut wr: W, remote: Option<RemotePeer>)
     where
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -149,14 +155,14 @@ impl Server {
                     // git·파일처럼 오래 걸리는 요청은 따로 돌린다. 기다리는 동안에도 같은 연결의 키 입력·붙기·크기 요청이
                     // 바로 처리되게 한다 (응답은 id 로 짝을 맞추므로 순서가 바뀌어도 된다).
                     // 세션·배치 요청은 순서가 중요해(붙기 → 떼기 등) 받은 차례대로 처리한다
-                    if remote.is_some() && matches!(request, Request::SetRemote { .. } | Request::PairRemote { .. } | Request::RotateRemoteToken | Request::RemoveRemoteDevice { .. }) {
+                    if remote.is_some() && local_only(&request) {
                         let _ = tx.send(err_frame(id, ErrorCode::InvalidRequest, "원격 연결에서는 원격 접속 설정을 바꿀 수 없어요".into()));
                         continue;
                     }
                     if is_slow(&request) {
-                        let (me, tx, client) = (self.clone(), tx.clone(), client.clone());
+                        let (me, tx, client, remote) = (self.clone(), tx.clone(), client.clone(), remote.clone());
                         tokio::spawn(async move {
-                            if let Some(frame) = me.handle(conn, &client, id, request, &tx).await {
+                            if let Some(frame) = me.handle(conn, &client, remote.as_ref(), id, request, &tx).await {
                                 let _ = tx.send(frame);
                             }
                         });
@@ -164,17 +170,17 @@ impl Server {
                         // 오래 걸리지만 차례가 중요한 것: 같은 열쇠끼리만 앞의 것이 끝나기를 기다린다
                         let (done, wait) = tokio::sync::oneshot::channel::<()>();
                         let prev = queued.insert(key, wait);
-                        let (me, tx, client) = (self.clone(), tx.clone(), client.clone());
+                        let (me, tx, client, remote) = (self.clone(), tx.clone(), client.clone(), remote.clone());
                         tokio::spawn(async move {
                             if let Some(prev) = prev {
                                 let _ = prev.await;
                             }
-                            if let Some(frame) = me.handle(conn, &client, id, request, &tx).await {
+                            if let Some(frame) = me.handle(conn, &client, remote.as_ref(), id, request, &tx).await {
                                 let _ = tx.send(frame);
                             }
                             drop(done);
                         });
-                    } else if let Some(frame) = self.handle(conn, &client, id, request, &tx).await {
+                    } else if let Some(frame) = self.handle(conn, &client, remote.as_ref(), id, request, &tx).await {
                         let _ = tx.send(frame);
                     }
                 }
@@ -188,6 +194,7 @@ impl Server {
             }
         }
         self.manager.detach_all(conn);
+        self.screens.leave(conn);
         self.manager.mark_seen(self.remote.push.clear_watching(conn));
         if let Some(e) = events {
             e.abort();
@@ -198,7 +205,7 @@ impl Server {
     }
 
     /// 응답 프레임을 돌려준다. `Attach` 는 세션 스레드가 저장본과 응답을 순서대로 보내므로 None.
-    async fn handle(&self, conn: u64, client: &str, id: u64, request: Request, tx: &mpsc::UnboundedSender<Frame>) -> Option<Frame> {
+    async fn handle(&self, conn: u64, client: &str, remote: Option<&RemotePeer>, id: u64, request: Request, tx: &mpsc::UnboundedSender<Frame>) -> Option<Frame> {
         let m = &self.manager;
         let kind = request_kind(&request);
         // 기능 사용을 나중에 셀 수 있게 요청 종류마다 한 줄 남긴다
@@ -360,6 +367,40 @@ impl Server {
                     crate::tailnet::poll(self, true).await;
                 }
                 Ok(Response::TailnetHosts { hosts: self.remote.tailnet.hosts(), error: self.remote.tailnet.error() })
+            }
+            Request::OpenScreen => {
+                let opened = if self.remote.screen_allowed() {
+                    self.screens.open(remote, remote.map_or_else(|| client.to_string(), |p| self.remote.device_name(&p.device))).await
+                } else {
+                    Err("그 컴퓨터가 원격 제어를 허용하지 않아요. 그 컴퓨터의 설정 → 원격 접속에서 켜 주세요".into())
+                };
+                opened
+                    .map(|o| Response::ScreenOffer { port: o.port, fingerprint: o.fingerprint, ticket: o.ticket })
+                    .map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message })
+            }
+            Request::GetScreen => Ok(Response::ScreenStatus { screen: self.screen_status() }),
+            Request::SetScreen { allowed } => {
+                self.remote.allow_screen(allowed);
+                if !allowed {
+                    self.screens.kick(None);
+                }
+                Ok(Response::ScreenStatus { screen: self.screen_status() })
+            }
+            Request::KickScreen { id } => {
+                self.screens.kick(id);
+                Ok(Response::Ok)
+            }
+            Request::ScreenHost => {
+                self.screens.join(conn, tx.clone());
+                Ok(Response::Ok)
+            }
+            Request::ScreenListening { ticket, port, fingerprint, error } => {
+                self.screens.listening(conn, &ticket, error.map_or(Ok((port, fingerprint)), Err));
+                Ok(Response::Ok)
+            }
+            Request::ScreenWatchers { watchers } => {
+                self.screens.set_watchers(conn, watchers);
+                Ok(Response::Ok)
             }
             Request::BrowserProxy { url } => {
                 let (port, ticket) = self.remote.browser_proxy(&url).unzip();
@@ -768,11 +809,34 @@ fn request_kind(r: &Request) -> &'static str {
         Request::RemoveRemoteDevice { .. } => "remove_remote_device",
         Request::RotateRemoteToken => "rotate_remote_token",
         Request::TailnetHosts { .. } => "tailnet_hosts",
+        Request::OpenScreen => "open_screen",
+        Request::GetScreen => "get_screen",
+        Request::SetScreen { .. } => "set_screen",
+        Request::KickScreen { .. } => "kick_screen",
+        Request::ScreenHost => "screen_host",
+        Request::ScreenListening { .. } => "screen_listening",
+        Request::ScreenWatchers { .. } => "screen_watchers",
         Request::StopClaudeSession { .. } => "stop_claude_session",
         Request::BrowserProxy { .. } => "browser_proxy",
         Request::GetAgentSettings => "get_agent_settings",
         Request::SetAgentSettings { .. } => "set_agent_settings",
     }
+}
+
+/// 이 컴퓨터 안에서만 받는 요청: 누가 이 컴퓨터를 쓸 수 있는지 정하는 것과 화면 도우미의 것
+fn local_only(r: &Request) -> bool {
+    matches!(
+        r,
+        Request::SetRemote { .. }
+            | Request::PairRemote { .. }
+            | Request::RotateRemoteToken
+            | Request::RemoveRemoteDevice { .. }
+            | Request::SetScreen { .. }
+            | Request::KickScreen { .. }
+            | Request::ScreenHost
+            | Request::ScreenListening { .. }
+            | Request::ScreenWatchers { .. }
+    )
 }
 
 /// 오래 걸릴 수 있고 다른 요청과 순서가 상관없는 요청 (git, 파일, 셸에 묻기, Orca 읽기, 대화 기록 그림, 프로세스 · 포트 읽기)
@@ -803,6 +867,7 @@ fn is_slow(r: &Request) -> bool {
             | Request::StopProcess { .. }
             | Request::ScanOrca
             | Request::TailnetHosts { .. }
+            | Request::OpenScreen
             | Request::AgentImages { .. }
             | Request::AgentImage { .. }
             | Request::AgentChat { .. }

@@ -36,7 +36,9 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 ///     본 때 · 일한 때(`SessionInfo.seen_at` · `worked_at`), 워크트리가 바뀐 때(`WorktreeInfo.changed_at`)
 /// 27: 같은 Tailscale 계정 컴퓨터 자동 등록 (`TailnetHosts` 요청, `TailnetHostsChanged` 이벤트, `/api/hello` · `/api/peers`).
 ///     같은 계정 기기는 토큰 없이 붙는다. `BrowserProxy` 응답의 `ticket`, `RemoteStatus` 의 `tailnet_error` · `decided`
-pub const PROTOCOL_MINOR: u32 = 27;
+/// 28: 원격 제어 (`OpenScreen` · `GetScreen` · `SetScreen` · `KickScreen` 요청, `ScreenWatchersChanged` 이벤트.
+///     도우미와 데몬 사이: `ScreenHost` · `ScreenListening` · `ScreenWatchers` 요청, `ScreenAdmit` · `ScreenKick` 이벤트)
+pub const PROTOCOL_MINOR: u32 = 28;
 /// 구조화 claude 채팅 요청 부터 (`ChatSend` · `ChatAnswer` · `ChatControl` · `AgentChatPatch`)
 pub const STRUCTURED_CHAT_PROTOCOL_MINOR: u32 = 24;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
@@ -52,3 +54,5 @@ pub const COMPARE_PROTOCOL_MINOR: u32 = 26;
 pub const CLIENT_HEADER: &str = "x-thuminal-client";
 /// 같은 Tailscale 계정 컴퓨터 목록(`tailnet_hosts` 요청)과 토큰 없는 접속 부터
 pub const TAILNET_PROTOCOL_MINOR: u32 = 27;
+/// 원격 제어(`open_screen` 요청) 부터
+pub const SCREEN_PROTOCOL_MINOR: u32 = 28;

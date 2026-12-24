@@ -69,7 +69,7 @@ impl Computer {
             vcs: Arc::new(thuminal_vcs_git::GitCli),
             claude_plugin: None,
             web_root: Some(web),
-            tailnet: Some(Arc::new(tailnet)),
+            tailnet: Some(Arc::new(tailnet)), screen_helper: None,
         })
         .unwrap();
         tokio::spawn(daemon.run());

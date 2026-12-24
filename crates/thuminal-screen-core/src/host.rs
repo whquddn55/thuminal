@@ -30,6 +30,10 @@ const REFINE: u32 = 4;
 /// 모니터를 꽂고 빼는 것을 보는 간격
 const MONITORS_EVERY: Duration = Duration::from_secs(2);
 
+/// 보는 쪽은 0.5초마다 핑을 보낸다. 이만큼 소식이 없으면 길이 멈춘 것이라 눌린 키를 뗀다.
+/// 그대로 두면 이 컴퓨터가 누른 키를 끊길 때까지 되풀이한다 (지우기 키를 누르던 중이면 글이 다 지워진다)
+const QUIET: Duration = Duration::from_millis(1500);
+
 /// 끊을 때 보는 쪽에 주는 까닭
 pub const CLOSE_DONE: u32 = 0;
 pub const CLOSE_REFUSED: u32 = 1;
@@ -41,7 +45,6 @@ pub type InputFactory = Arc<dyn Fn() -> Result<Box<dyn InputSink>> + Send + Sync
 /// 이 컴퓨터의 어댑터들
 #[derive(Clone)]
 pub struct Parts {
-    pub name: String,
     pub screen: Arc<dyn ScreenSource>,
     pub input: InputFactory,
     pub codecs: Arc<dyn Codecs>,
@@ -151,7 +154,7 @@ impl Host {
         let monitors = monitors.unwrap_or_default();
         write_message(
             &mut tx,
-            &ToViewer::Welcome { version: VERSION, name: self.parts.name.clone(), os: std::env::consts::OS.into(), monitors: monitors.clone() },
+            &ToViewer::Welcome { version: VERSION, os: std::env::consts::OS.into(), monitors: monitors.clone() },
         )
         .await?;
 
@@ -178,6 +181,18 @@ impl Host {
                 while let Ok(d) = conn.read_datagram().await {
                     if let Some(m) = Move::decode(&d) {
                         let _ = input.send(Input::Move(m));
+                    }
+                }
+            }
+        });
+        let heard = Arc::new(Mutex::new(Instant::now()));
+        let guard = tokio::spawn({
+            let (heard, input) = (heard.clone(), input.clone());
+            async move {
+                loop {
+                    tokio::time::sleep(QUIET / 3).await;
+                    if heard.lock().unwrap().elapsed() > QUIET && input.send(Input::ReleaseAll).is_err() {
+                        break;
                     }
                 }
             }
@@ -210,6 +225,7 @@ impl Host {
                 Ok(None) => break Ok(()),
                 Err(e) => break Err(e),
             };
+            *heard.lock().unwrap() = Instant::now();
             match message {
                 ToHost::Open { monitor } => {
                     if let Some(old) = streams.remove(&monitor) {
@@ -263,6 +279,7 @@ impl Host {
             s.halt();
         }
         moves.abort();
+        guard.abort();
         watch_monitors.abort();
         writer.abort();
         result

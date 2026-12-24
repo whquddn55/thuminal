@@ -5455,6 +5455,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "thuminal-screen"
+version = "0.3.4"
+dependencies = [
+ "clap",
+ "serde_json",
+ "tempfile",
+ "thuminal-client",
+ "thuminal-codec-openh264",
+ "thuminal-daemon",
+ "thuminal-engine-ghostty",
+ "thuminal-protocol",
+ "thuminal-pty-portable",
+ "thuminal-screen-core",
+ "thuminal-screen-x11",
+ "thuminal-vcs-git",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "thuminal-screen-core"
 version = "0.3.4"
 dependencies = [

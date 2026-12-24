@@ -1,0 +1,28 @@
+[package]
+name = "thuminal-screen"
+description = "원격 제어 실행 파일. 화면을 내는 도우미(host)와 보는 창(view). 화면 · 코덱 어댑터를 고르는 유일한 곳이다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap.workspace = true
+serde_json.workspace = true
+thuminal-client.workspace = true
+thuminal-codec-openh264.workspace = true
+thuminal-protocol.workspace = true
+thuminal-screen-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+thuminal-screen-x11.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+thuminal-daemon.workspace = true
+thuminal-engine-ghostty.workspace = true
+thuminal-pty-portable.workspace = true
+thuminal-vcs-git.workspace = true

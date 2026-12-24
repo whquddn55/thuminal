@@ -39,6 +39,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
+use crate::screen::RemotePeer;
 use crate::server::Server;
 use crate::session::now_ms;
 use crate::tailnet::{Directory, Tailnet};
@@ -74,6 +75,9 @@ struct Stored {
     /// 원격 접속을 켤지 사용자가 정했다
     #[serde(default)]
     decided: bool,
+    /// 원격 제어를 허용하지 않는다. 같은 계정 기기는 이미 터미널을 쓸 수 있어 처음엔 허용한다
+    #[serde(default)]
+    screen_off: bool,
     /// 예전에 기기마다 만든 토큰. 토큰을 바꿀 때 함께 지운다
     #[serde(default)]
     devices: Vec<StoredDevice>,
@@ -85,7 +89,7 @@ fn default_port() -> u16 {
 
 impl Default for Stored {
     fn default() -> Self {
-        Self { enabled: false, port: DEFAULT_PORT, lan: false, token: String::new(), last_seen: 0, device: String::new(), decided: false, devices: Vec::new() }
+        Self { enabled: false, port: DEFAULT_PORT, lan: false, token: String::new(), last_seen: 0, device: String::new(), decided: false, screen_off: false, devices: Vec::new() }
     }
 }
 
@@ -304,6 +308,25 @@ impl Remote {
         }
         self.reconcile().await;
         Ok(self.status())
+    }
+
+    pub fn screen_allowed(&self) -> bool {
+        !self.state.lock().unwrap().screen_off
+    }
+
+    pub fn allow_screen(&self, allowed: bool) {
+        let mut st = self.state.lock().unwrap();
+        st.screen_off = !allowed;
+        self.save(&st);
+    }
+
+    /// 연결을 묶는 기기 id 로 사람이 알아볼 이름을 찾는다
+    pub fn device_name(&self, device: &str) -> String {
+        let node = device.strip_prefix(NODE);
+        if let Some(h) = self.tailnet.hosts().into_iter().find(|h| Some(h.node.as_str()) == node) {
+            return h.name;
+        }
+        self.state.lock().unwrap().devices.iter().find(|d| d.id == device).map_or_else(|| "다른 기기".into(), |d| d.name.clone())
     }
 
     /// 접속 주소들을 돌려준다. 꺼져 있으면 켠다 (토큰은 하나라 기기를 새로 만들지 않는다. 옛 앱 · CLI 의 [기기 등록] 자리)
@@ -643,17 +666,19 @@ async fn peers(State(server): State<Arc<Server>>, _: Caller) -> Response {
     axum::Json(serde_json::json!({ "hosts": server.remote.tailnet.hosts() })).into_response()
 }
 
-async fn ws(State(server): State<Arc<Server>>, Caller { device, .. }: Caller, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.max_message_size(MAX_FRAME).max_frame_size(MAX_FRAME).on_upgrade(move |socket| bridge(server, socket, device))
+async fn ws(State(server): State<Arc<Server>>, ConnectInfo(peer): ConnectInfo<Peer>, Caller { device, .. }: Caller, upgrade: WebSocketUpgrade) -> Response {
+    let peer = RemotePeer { device, from: Some(peer.from.ip()), to: peer.to.map(|a| a.ip()) };
+    upgrade.max_message_size(MAX_FRAME).max_frame_size(MAX_FRAME).on_upgrade(move |socket| bridge(server, socket, peer))
 }
 
 /// 웹소켓 하나를 데몬 연결 하나로 잇는다
-async fn bridge(server: Arc<Server>, socket: WebSocket, device: String) {
+async fn bridge(server: Arc<Server>, socket: WebSocket, peer: RemotePeer) {
+    let device = peer.device.clone();
     let (n, mut kicked) = server.remote.join(&device);
     info!(event = "remote_connected", device = %device, conn = n);
     let (near, far) = tokio::io::duplex(1 << 20);
     let (frd, fwr) = tokio::io::split(far);
-    let serving = tokio::spawn(server.clone().serve_stream(frd, fwr, Some(device.clone())));
+    let serving = tokio::spawn(server.clone().serve_stream(frd, fwr, Some(peer)));
     let (mut nrd, mut nwr) = tokio::io::split(near);
 
     // 데몬이 쓴 프레임을 하나씩 떼어 웹소켓 메시지로 보낸다

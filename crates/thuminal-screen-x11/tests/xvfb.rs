@@ -76,6 +76,8 @@ impl Desk {
         conn.create_window(24, window, root, 0, 0, 1000, 600, 0, WindowClass::INPUT_OUTPUT, visual, &aux).unwrap().check().unwrap();
         conn.map_window(window).unwrap();
         conn.set_input_focus(xproto::InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME).unwrap();
+        // 누르고 있는 키를 X 서버가 되풀이하면 이벤트 수가 시험마다 다르다
+        conn.change_keyboard_control(&xproto::ChangeKeyboardControlAux::new().auto_repeat_mode(xproto::AutoRepeatMode::OFF)).unwrap();
         let gc = conn.generate_id().unwrap();
         conn.create_gc(gc, window, &CreateGCAux::new()).unwrap();
         conn.sync().unwrap();
@@ -136,7 +138,6 @@ impl Seen {
 
 async fn start(number: u32) -> (Arc<Host>, std::net::SocketAddr, String) {
     let host = Host::new(Parts {
-        name: "시험".into(),
         screen: Arc::new(X11::only(vec![number])),
         input: Arc::new(move || Ok(Box::new(X11Input::new(X11::only(vec![number]))?) as Box<dyn InputSink>)),
         codecs: Arc::new(OpenH264),
@@ -172,7 +173,7 @@ async fn watches_and_controls_two_monitors() {
     host.admit("표".into(), addr.ip(), "내 맥".into());
     let (viewer, seen) = view(addr, &fingerprint, "표").await;
 
-    let monitors = seen.wait("환영", |e| if let Event::Welcome { name, monitors, .. } = e { (name == "시험").then_some(monitors) } else { None });
+    let monitors = seen.wait("환영", |e| if let Event::Welcome { monitors, .. } = e { Some(monitors) } else { None });
     assert_eq!(monitors.iter().map(|m| (m.x, m.width, m.primary)).collect::<Vec<_>>(), [(0, 600, false), (600, 400, true)]);
     let (left, right) = (monitors[0].id, monitors[1].id);
     watchers.wait_for(|w| w.len() == 1 && w[0].name == "내 맥").await.unwrap();
@@ -201,6 +202,9 @@ async fn watches_and_controls_two_monitors() {
     assert_eq!(desk.events(7), [("btn+", 1), ("btn-", 1), ("btn+", 5), ("btn-", 5), ("key+", 50), ("key+", 38), ("key+", 130)]);
     assert_eq!(desk.pointer(), (800, 300));
 
+    // 길이 살아 있으면 오래 눌러도 떼지 않는다
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert_eq!(desk.conn.poll_for_event().unwrap().map(|e| format!("{e:?}")), None);
     // 끊으면 눌린 키가 모두 풀린다
     drop(viewer);
     let mut up = desk.events(3);

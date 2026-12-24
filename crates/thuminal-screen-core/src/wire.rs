@@ -54,7 +54,6 @@ pub enum ToHost {
 pub enum ToViewer {
     Welcome {
         version: u32,
-        name: String,
         /// `linux` · `macos` · `windows`
         os: String,
         monitors: Vec<Monitor>,

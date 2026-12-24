@@ -72,6 +72,15 @@ fn web_root(paths: &Paths) -> Option<PathBuf> {
     dir.ancestors().find(|a| a.join("apps/web/package.json").is_file()).map(|a| a.join("apps/web/dist"))
 }
 
+/// 화면 도우미. 1. `THUMINAL_SCREEN` 2. 이 데몬 옆의 `thuminal-screen`
+fn screen_helper() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("THUMINAL_SCREEN").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let beside = std::env::current_exe().ok()?.with_file_name(format!("thuminal-screen{}", std::env::consts::EXE_SUFFIX));
+    beside.is_file().then_some(beside)
+}
+
 /// `daemon.log` 가 이 크기를 넘으면 `daemon.log.1` 로 돌린다
 const LOG_MAX: u64 = 50 * 1024 * 1024;
 
@@ -115,6 +124,7 @@ fn main() {
         claude_plugin: claude_plugin_dir(),
         web_root,
         tailnet: Some(Arc::new(TailscaleCli)),
+        screen_helper: screen_helper(),
     };
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio 런타임");
     // 소켓은 tokio 런타임 안에서 연다

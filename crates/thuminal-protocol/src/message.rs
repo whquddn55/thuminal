@@ -1054,6 +1054,31 @@ pub enum Request {
         #[serde(default)]
         refresh: bool,
     },
+    /// 이 컴퓨터 화면을 볼 표를 달라 (minor 28). 원격 연결이 보내고, 답의 포트로 직접 붙는다 (`thuminal-screen view`)
+    OpenScreen,
+    /// 원격 제어 상태 (minor 28)
+    GetScreen,
+    /// 원격 제어를 허용할지 정한다. 끄면 보고 있던 상대도 끊는다. 원격 연결에서는 받지 않는다 (minor 28)
+    SetScreen { allowed: bool },
+    /// 이 컴퓨터를 보고 있는 상대를 끊는다. `id` 가 없으면 모두. 원격 연결에서는 받지 않는다 (minor 28)
+    KickScreen {
+        #[serde(default)]
+        id: Option<u64>,
+    },
+    /// 이 연결이 화면 도우미(`thuminal-screen host`)다. 뒤로 `ScreenAdmit` · `ScreenKick` 이벤트를 이 연결에만 보낸다 (minor 28)
+    ScreenHost,
+    /// 도우미가 `ScreenAdmit` 에 답한다: 문을 연 포트와 인증서 지문, 또는 열지 못한 까닭 (minor 28)
+    ScreenListening {
+        ticket: String,
+        #[serde(default)]
+        port: u16,
+        #[serde(default)]
+        fingerprint: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// 도우미가 지금 보고 있는 상대들을 알린다 (minor 28)
+    ScreenWatchers { watchers: Vec<ScreenWatcher> },
     /// 세션 에이전트 대화 기록에서 사용자가 붙여 보낸 그림 목록 (보낸 차례대로). 에이전트가 없으면 빈 목록
     AgentImages { session: SessionId },
     /// 그림 하나의 내용. `thumb` 이면 긴 변을 줄인 작은 그림이다
@@ -1250,6 +1275,9 @@ pub enum Response {
         #[serde(default)]
         error: Option<String>,
     },
+    /// 화면을 내는 QUIC 포트(원격 접속과 같은 주소), 그 인증서의 SHA-256 지문, 30초 안에 한 번 쓰는 표
+    ScreenOffer { port: u16, fingerprint: String, ticket: String },
+    ScreenStatus { screen: ScreenStatus },
     /// 새로 등록한 기기와 그 기기가 열 주소들 (주소마다 토큰이 들어 있다. 이 응답에서만 보인다)
     RemotePaired { device: RemoteDevice, urls: Vec<String> },
     Ok,
@@ -1284,6 +1312,15 @@ pub enum Event {
     TicketsChanged { repo: String },
     /// 같은 계정 컴퓨터 목록이 바뀌었다. `TailnetHosts` 로 다시 읽는다 (minor 27)
     TailnetHostsChanged,
+    /// 이 컴퓨터 화면을 보고 있는 상대가 바뀌었다 (minor 28)
+    ScreenWatchersChanged { watchers: Vec<ScreenWatcher> },
+    /// 도우미에게만: `from` 이 이 표로 붙는 것을 받고, `listen` 주소에 문을 열어 `ScreenListening` 으로 답하라 (minor 28)
+    ScreenAdmit { ticket: String, from: std::net::IpAddr, listen: std::net::IpAddr, name: String },
+    /// 도우미에게만: 이 상대(없으면 모두)를 끊어라 (minor 28)
+    ScreenKick {
+        #[serde(default)]
+        id: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1412,6 +1449,23 @@ pub struct RemoteStatus {
     /// Tailscale 계정을 읽지 못한 까닭 (minor 27). 있으면 같은 계정 기기도 토큰 없이는 붙지 못한다
     #[serde(default)]
     pub tailnet_error: Option<String>,
+}
+
+/// 이 컴퓨터의 원격 제어 상태 (`GetScreen`)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenStatus {
+    /// 이 설치본에 화면 도우미가 들어 있다
+    pub available: bool,
+    /// 같은 계정의 다른 컴퓨터가 이 화면을 보고 조작해도 된다
+    pub allowed: bool,
+    pub watchers: Vec<ScreenWatcher>,
+}
+
+/// 이 컴퓨터 화면을 보고 있는 상대
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenWatcher {
+    pub id: u64,
+    pub name: String,
 }
 
 /// 같은 Tailscale 계정의 다른 컴퓨터 하나 (`TailnetHosts`)

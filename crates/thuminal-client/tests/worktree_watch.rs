@@ -21,7 +21,7 @@ fn config(home: &std::path::Path) -> DaemonConfig {
         vcs: Arc::new(thuminal_vcs_git::GitCli),
         claude_plugin: None,
         web_root: None,
-        tailnet: None,
+        tailnet: None, screen_helper: None,
     }
 }
 

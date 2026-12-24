@@ -18,7 +18,7 @@ const MISSING: Duration = Duration::from_millis(400);
 
 #[derive(Debug)]
 pub enum Event {
-    Welcome { name: String, os: String, monitors: Vec<Monitor> },
+    Welcome { os: String, monitors: Vec<Monitor> },
     Monitors(Vec<Monitor>),
     Opened { monitor: u32, codec: Codec, width: u32, height: u32 },
     Frame(Frame),
@@ -84,12 +84,12 @@ impl Viewer {
         let ping = tokio::spawn({
             let (say, clock) = (say.clone(), clock.clone());
             async move {
-                // 처음 몇 번은 자주 물어 시계를 빨리 맞춘다
+                // 처음 몇 번은 자주 물어 시계를 빨리 맞춘다. 뒤로도 이어 보내야 내는 쪽이 눌린 키를 떼지 않는다 (host.rs QUIET)
                 for n in 0u32.. {
                     if say.send(ToHost::Ping { t: clock.now_us() }).is_err() {
                         break;
                     }
-                    tokio::time::sleep(if n < 5 { Duration::from_millis(100) } else { Duration::from_secs(2) }).await;
+                    tokio::time::sleep(if n < 5 { Duration::from_millis(100) } else { Duration::from_millis(500) }).await;
                 }
             }
         });
@@ -99,7 +99,7 @@ impl Viewer {
             async move {
                 while let Ok(Some(m)) = read_message::<_, ToViewer>(&mut rx).await {
                     on(match m {
-                        ToViewer::Welcome { name, os, monitors, .. } => Event::Welcome { name, os, monitors },
+                        ToViewer::Welcome { os, monitors, .. } => Event::Welcome { os, monitors },
                         ToViewer::Monitors { monitors } => Event::Monitors(monitors),
                         ToViewer::Opened { monitor, codec, width, height } => Event::Opened { monitor, codec, width, height },
                         ToViewer::Closed { monitor, message } => Event::Closed { monitor, message },

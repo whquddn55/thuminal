@@ -14,7 +14,7 @@ async fn main() {
     println!("{monitor:?}");
     let codecs = Arc::new(thuminal_codec_openh264::OpenH264);
     let input: host::InputFactory = Arc::new(|| Err(ScreenError::Unavailable("재기만 한다".into())));
-    let h = host::Host::new(host::Parts { name: "bench".into(), screen: source, input, codecs: codecs.clone() });
+    let h = host::Host::new(host::Parts { screen: source, input, codecs: codecs.clone() });
     let id = net::Identity::generate().unwrap();
     let endpoint = id.listen("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = endpoint.local_addr().unwrap();

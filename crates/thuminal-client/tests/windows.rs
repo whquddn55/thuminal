@@ -20,7 +20,7 @@ fn config(home: &std::path::Path, claude_plugin: Option<std::path::PathBuf>) -> 
         vcs: Arc::new(thuminal_vcs_git::GitCli),
         claude_plugin,
         web_root: None,
-        tailnet: None,
+        tailnet: None, screen_helper: None,
     }
 }
 
