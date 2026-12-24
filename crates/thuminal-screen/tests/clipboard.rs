@@ -1,180 +1,37 @@
 //! 컴퓨터끼리 클립보드 공유를 끝에서 끝까지 본다: 가상 X 서버(Xvfb)에서 복사 → 도우미 → 데몬 → 다른 데몬 → 도우미 → 붙여 넣기.
-//! 컴퓨터 하나가 데몬 하나 + X 서버 하나다. tailnet 은 가짜를 끼운다: 127.0.0.1 로 온 상대를 같은 계정의 기기로 본다.
+//! 컴퓨터 하나가 데몬 하나 + X 서버 하나다.
 #![cfg(target_os = "linux")]
 
 #[path = "../../thuminal-clipboard-x11/tests/desk/mod.rs"]
 mod desk;
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+mod computer;
 
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use computer::{Desk, Net, free_port, wait};
 use desk::{Xvfb, copy, eventually, paste, paste_text, xvfb};
 use thuminal_client::{Client, ClientError};
-use thuminal_daemon::screen_helper::{ScreenHelper, UserHelper};
-use thuminal_daemon::tailnet::{Node, Path, ReadFuture, Snapshot, Tailnet};
-use thuminal_daemon::{Daemon, DaemonConfig};
-use thuminal_engine_ghostty::GhosttyFactory;
-use thuminal_protocol::paths::Paths;
 use thuminal_protocol::*;
-use thuminal_pty_portable::PortablePty;
-use thuminal_vcs_git::GitCli;
 
-struct FakeNet(Mutex<Snapshot>);
+type Computer = computer::Computer<Xvfb>;
 
-impl Tailnet for FakeNet {
-    fn read(&self) -> ReadFuture<'_> {
-        let s = self.0.lock().unwrap().clone();
-        Box::pin(async move { Ok(s) })
+impl Desk for Xvfb {
+    /// 도우미마다 볼 X 서버가 달라 실행 파일을 감싼다
+    fn helper(&self, dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join("helper.sh");
+        std::fs::write(&file, format!("#!/bin/sh\nTHUMINAL_X11_DISPLAYS={} exec {} \"$@\"\n", self.number, env!("CARGO_BIN_EXE_thuminal-screen"))).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        file
     }
 }
-
-fn node(id: &str, port: u16, user: i64) -> Node {
-    Node { id: id.into(), name: id.into(), dns: String::new(), os: "linux".into(), ips: vec!["127.0.0.1".parse().unwrap()], user, tagged: false, online: true, path: Path::Unknown, port }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-struct Computer {
-    dir: Option<tempfile::TempDir>,
-    port: u16,
-    x: Option<Xvfb>,
-    c: Client,
-    /// 데몬마다 따로 둔다. 버리면 프로세스가 죽은 것처럼 연결이 모두 끊긴다
-    rt: Option<tokio::runtime::Runtime>,
-}
-
-impl Drop for Computer {
-    fn drop(&mut self) {
-        if let Some(rt) = self.rt.take() {
-            rt.shutdown_background();
-        }
-    }
-}
-
-/// 이 컴퓨터들이 서로 아는 이름과 포트. 모두 같은 계정이다
-type Net = Vec<(&'static str, u16)>;
 
 impl Computer {
-    /// `x` 가 없으면 도우미도 없는 컴퓨터다 (기록만 맞춘다)
-    async fn start(name: &str, net: &Net, x: Option<Xvfb>) -> Self {
-        let dir = tempfile::Builder::new().prefix("thmc").tempdir_in("/tmp").unwrap();
-        Self::start_in(dir, name, net, x).await
-    }
-
-    async fn start_in(dir: tempfile::TempDir, name: &str, net: &Net, x: Option<Xvfb>) -> Self {
-        // THUMINAL_LOG=info 로 돌리면 데몬 기록이 보인다
-        let filter = tracing_subscriber::EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| "off".into());
-        let _ = tracing_subscriber::fmt().with_env_filter(filter).with_test_writer().try_init();
-        let port = net.iter().find(|n| n.0 == name).unwrap().1;
-        let nodes = |me: bool| net.iter().filter(|n| (n.0 == name) == me).map(|n| node(n.0, n.1, 7)).collect::<Vec<_>>();
-        let tailnet = Arc::new(FakeNet(Mutex::new(Snapshot { me: nodes(true).remove(0), peers: nodes(false) })));
-        // 도우미마다 볼 X 서버가 달라 실행 파일을 감싼다
-        let helper = x.as_ref().map(|x| {
-            use std::os::unix::fs::PermissionsExt;
-            let file = dir.path().join("helper.sh");
-            std::fs::write(&file, format!("#!/bin/sh\nTHUMINAL_X11_DISPLAYS={} exec {} \"$@\"\n", x.number, env!("CARGO_BIN_EXE_thuminal-screen"))).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Arc::new(UserHelper(file)) as Arc<dyn ScreenHelper>
-        });
-        let config = || DaemonConfig {
-            paths: Paths::new(dir.path()),
-            engine: Arc::new(GhosttyFactory),
-            pty: Arc::new(PortablePty),
-            vcs: Arc::new(GitCli),
-            claude_plugin: None,
-            web_root: None,
-            tailnet: Some(tailnet.clone()),
-            screen_helper: helper.clone(),
-        };
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        // 앞서 죽인 데몬이 잠금을 놓을 때까지 다시 해 본다
-        let start = Instant::now();
-        let daemon = loop {
-            let bound = {
-                let _in = rt.enter();
-                Daemon::bind(config())
-            };
-            match bound {
-                Ok(d) => break d,
-                Err(e) => assert!(start.elapsed() < Duration::from_secs(5), "{e}"),
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        rt.spawn(daemon.run());
-        let c = Client::connect(&Paths::new(dir.path()), "test").await.unwrap();
-        c.request(Request::SetRemote { enabled: Some(true), port: Some(port), lan: None }).await.unwrap();
-        Self { dir: Some(dir), port, x, c, rt: Some(rt) }
-    }
-
-    /// 다른 컴퓨터들을 지금 찾는다 (평소에는 15초마다)
-    async fn look(&self) {
-        self.c.request(Request::TailnetHosts { refresh: true }).await.unwrap();
-    }
-
-    async fn on(&self) {
-        self.set(Request::SetClipboard { on: Some(true), paused: None, pause_minutes: None, limit: None }).await;
-    }
-
-    async fn set(&self, r: Request) -> ClipboardStatus {
-        match self.c.request(r).await.unwrap() {
-            Response::Clipboard { clipboard } => clipboard,
-            r => panic!("{r:?}"),
-        }
-    }
-
-    async fn status(&self) -> ClipboardStatus {
-        self.set(Request::GetClipboard).await
-    }
-
-    async fn clips(&self) -> Vec<Clip> {
-        match self.c.request(Request::ListClips { query: String::new(), pinned: false, skip: 0, limit: 0 }).await.unwrap() {
-            Response::Clips { clips, .. } => clips,
-            r => panic!("{r:?}"),
-        }
-    }
-
-    async fn texts(&self) -> Vec<String> {
-        self.clips().await.into_iter().map(|c| c.text).collect()
-    }
-
-    /// 도우미가 붙을 때까지 기다린다
-    async fn ready(&self) {
-        let log = self.home().join("logs/clipboard.log");
-        wait("도우미가 붙는다", async || std::fs::read_to_string(&log).is_ok_and(|t| t.contains("clipboard_ready"))).await;
-    }
-
-    /// 이만큼의 다른 컴퓨터와 맞추고 있을 때까지 기다린다
-    async fn linked(&self, n: usize) {
-        wait("서로 붙는다", async || {
-            let s = self.status().await;
-            s.devices.iter().filter(|d| !d.me && d.link == ClipLink::Connected).count() >= n
-        })
-        .await;
-    }
-
     fn display(&self) -> u32 {
-        self.x.as_ref().unwrap().number
+        self.desk.as_ref().unwrap().number
     }
-
-    fn home(&self) -> &std::path::Path {
-        self.dir.as_ref().unwrap().path()
-    }
-
-    /// 갑자기 죽인다. 데이터 폴더와 X 서버는 남는다
-    fn kill(mut self) -> (tempfile::TempDir, Option<Xvfb>) {
-        (self.dir.take().unwrap(), self.x.take())
-    }
-}
-
-async fn wait(what: &str, mut ok: impl AsyncFnMut() -> bool) -> Duration {
-    let start = Instant::now();
-    while !ok().await {
-        assert!(start.elapsed() < Duration::from_secs(20), "{what}: 되지 않는다");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    start.elapsed()
 }
 
 fn text(s: &str) -> [(&'static str, &[u8]); 1] {
@@ -384,12 +241,12 @@ async fn only_the_same_account_sees_the_clipboard() {
 }
 
 /// 파일 하나를 복사했을 때 파일 관리자가 넣는 것
-fn uris(files: &[&std::path::Path]) -> Vec<u8> {
+fn uris(files: &[&Path]) -> Vec<u8> {
     files.iter().map(|f| format!("file://{}\r\n", f.display().to_string().replace(' ', "%20"))).collect::<String>().into_bytes()
 }
 
 /// 붙여 넣은 파일들의 경로
-fn pasted(number: u32) -> Vec<std::path::PathBuf> {
+fn pasted(number: u32) -> Vec<PathBuf> {
     let list = String::from_utf8(paste(number, "text/uri-list").unwrap_or_default()).unwrap();
     list.lines().map(|l| l.strip_prefix("file://").unwrap().replace("%20", " ").into()).collect()
 }
