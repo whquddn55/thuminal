@@ -17,7 +17,7 @@ export function agentTopic(title: string): string | null {
  * 이름으로 쓰지 않는다 (글이 있으면 그림 자리만 빼고 쓴다)
  */
 export function agentLabel(s: SessionInfo): string | null {
-  const prompt = s.agent?.prompt?.replace(/\[Image #\d+\]/g, " ").replace(/\s+/g, " ").trim();
+  const prompt = (s.agent?.prompt ?? (s.agent && s.last_prompt))?.replace(/\[Image #\d+\]/g, " ").replace(/\s+/g, " ").trim();
   return agentTopic(s.title) || (prompt && !prompt.startsWith("<") ? prompt : null);
 }
 

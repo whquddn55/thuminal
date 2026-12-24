@@ -57,6 +57,8 @@ export interface DocSpec {
   file: string;
   /** diff 면 스테이지된 변경을 보는지 ("1") */
   staged?: string;
+  /** diff 면 기준 브랜치와 갈라진 뒤 커밋한 변경을 보는지 ("1") */
+  committed?: string;
   /** 파일이면 이 줄(1 부터)로 스크롤하고 강조한다 (검색 결과에서 열 때) */
   line?: string;
   /** Markdown 파일을 미리보기("preview")로 볼지 원문("source")으로 볼지. 없으면 line 이 있을 때만 원문이다 */
@@ -134,20 +136,21 @@ function DiffView({ host, worktree, doc, generation }: { host: HostApi; worktree
   const [diff, setDiff] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const staged = doc.staged === "1";
+  const committed = doc.committed === "1";
   const body = useRef<HTMLDivElement>(null);
   const tick = useReread(3_000);
 
   useEffect(() => {
     let alive = true;
     host.git
-      .diff(worktree, doc.file, staged)
+      .diff(worktree, doc.file, staged, committed)
       .then((d) => alive && (setDiff(d), setError(null)))
       .catch((e) => alive && setError(String(e)));
     return () => {
       alive = false;
     };
     // generation: git 상태가 바뀔 때마다 다시 읽는다
-  }, [host, worktree, doc.file, staged, generation, tick]);
+  }, [host, worktree, doc.file, staged, committed, generation, tick]);
 
   const frame = frameOf(body);
   if (error) return frame(<div className="p-4 text-destructive">{error}</div>);
@@ -159,7 +162,7 @@ function DiffView({ host, worktree, doc, generation }: { host: HostApi; worktree
     <>
       <Head>
         <span className="flex-1 truncate font-mono">{doc.file}</span>
-        <span className="text-muted-foreground">{staged ? "스테이지됨" : "작업 폴더"}</span>
+        <span className="text-muted-foreground">{committed ? "커밋함" : staged ? "스테이지됨" : "작업 폴더"}</span>
         <span className="text-emerald-500">+{adds}</span>
         <span className="text-red-500">−{dels}</span>
       </Head>

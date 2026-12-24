@@ -105,6 +105,8 @@ export interface NewWorktree {
   parent?: string;
   /** 만들면 이 티켓에 연결한다 */
   ticketKey?: string;
+  /** claude 를 실행하면서 처음 시킬 말 (`COMPARE_PROTOCOL_MINOR` 부터) */
+  prompt?: string;
 }
 
 /** 설정창의 칸. remote 는 이 컴퓨터 원격 접속, hosts 는 내가 붙는 원격 컴퓨터 */
@@ -1210,6 +1212,8 @@ export class AppModel {
    */
   private watchedSessionIds(s: AppState = this.get()): Set<SessionId> {
     const ids = new Set<SessionId>();
+    // 폰은 활성 탭이 아니라 지금 연 화면 하나를 본다 (`phoneSees`)
+    if (this.phone) return ids;
     if (!(this.root.windowFocused || document.hasFocus()) || document.visibilityState === "hidden") return ids;
     const add = (tab: Tab | null) => {
       if (!tab) return;
@@ -1250,6 +1254,19 @@ export class AppModel {
     });
   }
 
+  /**
+   * 폰이 이 세션들을 봤다. 데몬에는 봤다고만 알리고 바로 뺀다: 보고 있다고 남겨 두면
+   * 화면을 끈 폰이 알림을 놓칠 수 있다 (데몬은 보고 있는 세션을 폰 알림에서 거른다)
+   */
+  phoneSees = async (ids: SessionId[]) => {
+    this.markSessionsSeen(ids);
+    const host = this.services.host;
+    const d = await host.daemon().catch(() => null);
+    if (!host.setWatching || (d?.protocol?.[0] ?? 0) < 1 || (d?.protocol?.[1] ?? 0) < WATCHING_PROTOCOL_MINOR) return;
+    await host.setWatching(ids).catch(() => undefined);
+    await host.setWatching([]).catch(() => undefined);
+  };
+
   /** 세션 하나의 알릴 일이 생긴 때. 팀 리더가 팀원을 기다리는 동안의 중간 턴은 빼고 본다 */
   private sessionActivityAt(x: SessionInfo, s: AppState): number {
     const a = x.agent;
@@ -1268,7 +1285,8 @@ export class AppModel {
     const key = sessionSeenKey(this.hostKey, id);
     const rec = s.seenSessions[key];
     // 세션 번호만 다시 쓰인 다른 세션이면 만든 때가 달라 기록을 쓰지 않는다
-    const seen = rec && rec.created === x.created_at ? rec.at : 0;
+    // 다른 화면(폰 · 다른 데스크톱)에서 읽었으면 데몬이 알려 준다
+    const seen = Math.max(rec && rec.created === x.created_at ? rec.at : 0, x.seen_at ?? 0);
     const at = this.sessionActivityAt(x, s);
     let unread = at > seen ? at : 0;
     const ping = s.sessionPings[key];
@@ -1782,8 +1800,8 @@ export class AppModel {
   }
 
   /** 새 탭. 워크트리면 그 폴더에서, 아니면 홈에서 */
-  newTab = async (ws: WorkspaceId = this.currentWorkspace(), input?: string) => {
-    const spawn: Spawn = { input: input ?? null, cwd: isWorktreeWorkspace(ws) ? ws : null };
+  newTab = async (ws: WorkspaceId = this.currentWorkspace(), input?: string, prompt?: string) => {
+    const spawn: Spawn = { input: input ?? null, ...(prompt && { prompt }), cwd: isWorktreeWorkspace(ws) ? ws : null };
     await this.op({ op: "new_tab", workspace: ws, spawn });
   };
 
@@ -2256,7 +2274,8 @@ export class AppModel {
   moveProject = (repo: string, group: string, index?: number) => void this.saveGroups(moveRepo(this.groupsOf(), repo, group, index));
 
   /** 워크트리를 만든다. 창은 바로 닫히고, 만드는 동안 사이드바에 진행 줄이 보인다 */
-  newWorktree = async (req: NewWorktree) => {
+  /** 만들었는지 돌려준다. 못 만든 까닭은 오류로 알린다 */
+  newWorktree = async (req: NewWorktree): Promise<boolean> => {
     const item = { repo: req.repo, branch: req.branch };
     this.set((s) => ({ creating: [...s.creating, item] }));
     try {
@@ -2271,10 +2290,12 @@ export class AppModel {
       await this.refreshWorkspace();
       this.select(w.path);
       if (req.start === "shell") await this.newTab(w.path);
-      else if (req.start === "claude") await this.newTab(w.path, "claude");
+      else if (req.start === "claude") await this.newTab(w.path, "claude", req.prompt);
       this.phone?.worktreeReady(w.path);
+      return true;
     } catch (e) {
       this.fail(`워크트리를 만들지 못했어요: ${e}`);
+      return false;
     } finally {
       this.set((s) => ({ creating: s.creating.filter((c) => c !== item) }));
     }

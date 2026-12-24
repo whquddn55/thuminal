@@ -14,7 +14,7 @@ import { ArrowDownIcon, ArrowUpIcon, CaretRightIcon, CheckIcon, CopyIcon, FileIc
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
-import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, PASTE_FILE_PROTOCOL_MINOR, type PendingRequest, type SessionId, type WorkspaceId } from "@thuminal/term-core";
+import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, KEYS_PROTOCOL_MINOR, type KeyStep, PASTE_FILE_PROTOCOL_MINOR, type PendingRequest, type SessionId, type WorkspaceId } from "@thuminal/term-core";
 
 import { appBridge } from "../app-bridge";
 import { Button } from "../components/ui/button";
@@ -141,19 +141,23 @@ function newUuid(): string {
 }
 
 /** 세션에 키 · 글을 보내는 것들. 구조화 세션은 TUI 키 대신 claude 제어 요청 · chat_send 로 보낸다 */
-function useSender(host: HostApi, session: SessionId, feed: ChatFeed, structured: boolean) {
+function useSender(host: HostApi, hostKey: string, session: SessionId, feed: ChatFeed, structured: boolean) {
   return useMemo(() => {
     let reclaims = 0;
     // 마지막으로 보낸 슬래시 명령. 요약(`/compact`) 중에 멈추면 claude 가 이 명령을 자기 입력창에 되돌려 놓는다
     let lastCommand: string | null = null;
     // 대화 보기는 터미널에 붙지 않는다. 붙은 세션에만 닿는 `input` 대신 요청(`send_text`)으로 넣는다
     const raw = (text: string) => host.sendText(session, text);
-    const keys = async (list: string[]) => {
-      for (const [i, k] of list.entries()) {
-        if (i) await new Promise((r) => setTimeout(r, KEY_GAP_MS));
-        await raw(k);
+    // 틈을 두고 차례로 넣는다. 화면이 하나씩 보내면 보내고 바로 나갔을 때 반만 들어가므로 데몬에 통째로 맡긴다 (옛 데몬에만 하나씩)
+    const run = async (steps: KeyStep[], askedAt?: number) => {
+      if (host.sendKeys && (chatViewStore.getState().minor[hostKey] ?? 0) >= KEYS_PROTOCOL_MINOR) return host.sendKeys(session, steps, askedAt);
+      for (const s of steps) {
+        await raw(s.text);
+        if (s.wait_ms) await new Promise((r) => setTimeout(r, s.wait_ms));
       }
     };
+    /** `askedAt` 을 주면 그때부터 묻던 것을 아직 묻고 있을 때만 넣는다 (두 번 누른 답이 다음 창이나 새 메시지로 가지 않게) */
+    const keys = (list: string[], askedAt?: number) => run(list.map((text, i) => ({ text, wait_ms: i < list.length - 1 ? KEY_GAP_MS : 0 })), askedAt);
     const control = (c: Parameters<HostApi["chatControl"]>[1]) => host.chatControl(session, c);
     return {
       raw,
@@ -180,40 +184,40 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed, structured
         const parts = text.split(/(\[Image #\d+\])/);
         const placed = new Set(parts.flatMap((p) => /^\[Image #(\d+)\]$/.exec(p)?.[1] ?? []).map(Number).filter((n) => byNo.has(n)));
         const lead = images.filter((i) => !i.n || !placed.has(i.n));
-        const pasteImages = async (list: ChatDraft["images"]) => {
-          await raw(`\x1b[200~${list.map((i) => i.path).join(" ")}\x1b[201~`);
-          await new Promise((r) => setTimeout(r, 600));
-        };
+        const steps: KeyStep[] = [];
+        const type = (text: string, wait_ms = 0) => void steps.push({ text, wait_ms });
+        const pasteImages = (list: ChatDraft["images"]) => type(`\x1b[200~${list.map((i) => i.path).join(" ")}\x1b[201~`, 600);
         if (lead.length) {
-          await pasteImages(lead);
-          if (!text.trim()) return void (await raw("\r"));
-          await raw(" ");
+          pasteImages(lead);
+          if (!text.trim()) {
+            type("\r");
+            return run(steps);
+          }
+          type(" ");
         }
         // 셸 모드: claude 는 빈 입력창에 `!` 를 쳐야 셸 모드로 바뀐다 (붙여 넣은 `!` 는 글자다). `!` 를 먼저 치고 나머지를 넣는다
         const shell = text.startsWith("!") && !images.length;
         if (shell) {
-          await raw("!");
-          await new Promise((r) => setTimeout(r, 120));
+          type("!", 120);
           parts[0] = parts[0].slice(1);
         }
-        let wait = 80;
         for (const part of parts) {
           const no = /^\[Image #(\d+)\]$/.exec(part)?.[1];
           const img = no ? byNo.get(Number(no)) : undefined;
           if (img) {
-            await pasteImages([img]);
+            pasteImages([img]);
             continue;
           }
           if (!part) continue;
           const typed = !part.includes("\n") && part.length <= 400;
-          await raw(typed ? part : `\x1b[200~${part}\x1b[201~`);
           // 붙여 넣은 글을 claude 가 받아 그릴 시간을 준다 (Orca 도 붙여넣기 뒤 0.5초 기다린다)
-          wait = typed ? 80 : 500;
-          await new Promise((r) => setTimeout(r, wait));
+          if (typed) type(part, 80);
+          else type(`\x1b[200~${part}\x1b[201~`, 500);
         }
         // claude 는 `\` 로 끝난 입력에서 Enter 를 줄바꿈으로 읽는다 (보내지 않는다). 빈칸 하나를 붙이면 보내고, claude 가 끝 빈칸은 뗀다
-        if (/\\$/.test(text)) await raw(" ");
-        await raw("\r");
+        if (/\\$/.test(text)) type(" ");
+        type("\r");
+        await run(steps);
       },
       interrupt: () =>
         structured ? control({ op: "interrupt", cancel_queued: false }).then(() => undefined) : raw("\x1b"),
@@ -293,7 +297,7 @@ function useSender(host: HostApi, session: SessionId, feed: ChatFeed, structured
         return null;
       },
     };
-  }, [host, session, feed, structured]);
+  }, [host, hostKey, session, feed, structured]);
 }
 
 /** 묻는 도구 이름인지: AskUserQuestion · RequestUserInput (데몬 `is_question_tool` 과 같다) */
@@ -345,7 +349,7 @@ export function ChatView({
   const agent = sessionInfo?.agent ?? null;
   /** claude 구조화 채팅 세션인지 (터미널 TUI 대신 stream-json 으로 돈다). claude 가 아닌 에이전트(agy)는 기존 대화 화면이다 */
   const structured = !!sessionInfo?.structured;
-  const send = useSender(host, session, feed, structured);
+  const send = useSender(host, model.hostKey, session, feed, structured);
   // 쓰다 만 글은 세션마다 따로 둔다 (칸이 사라졌다 돌아와도 남는다)
   const draft = draftKey(model.hostKey, session, useApp((s) => s.sessions[session]?.created_at ?? 0));
   const timeline = useMemo(() => buildTimeline(snap.hidden.size ? dropAbandoned(snap.items).filter((i) => !snap.hidden.has(i.id)) : snap.items), [snap.items, snap.hidden]);
@@ -479,7 +483,7 @@ export function ChatView({
     if (!tuiMenu) return;
     const opt = tuiMenu.options[i];
     if (tuiMenu.kind === "rewind") return void send.keys(rewindKeys(tuiMenu, i));
-    void send.raw(opt.key ?? String(i + 1)).then(() => {
+    void send.keys([opt.key ?? String(i + 1)], rewinding ? undefined : agent?.updated_at).then(() => {
       // 대화를 되돌리면 claude 가 그 글을 입력창에 되돌려 놓는다
       if (rewinding && /restore/i.test(opt.label)) void send.reclaimRewound().then((t) => t && insertRef.current?.(t));
     });
@@ -708,9 +712,9 @@ export function ChatView({
           ) : (
             waiting &&
             (questions ? (
-              <AskCard key={timeline.open!.id} questions={questions} onAnswer={(answers) => void send.keys(answerKeys(questions, answers))} onCancel={() => void send.interrupt()} onTerminal={onTerminal} />
+              <AskCard key={timeline.open!.id} questions={questions} onAnswer={(answers) => void send.keys(answerKeys(questions, answers), agent?.updated_at)} onCancel={() => void send.interrupt()} onTerminal={onTerminal} />
             ) : !settled ? null : (
-              <WaitCard tool={timeline.open} agent={agent!} onAllow={() => void send.raw("1")} onDeny={() => void send.interrupt()} onTerminal={onTerminal} />
+              <WaitCard tool={timeline.open} agent={agent!} onAllow={() => void send.keys(["1"], agent?.updated_at)} onDeny={() => void send.interrupt()} onTerminal={onTerminal} />
             ))
           )}
         </div>

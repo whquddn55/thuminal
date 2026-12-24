@@ -19,6 +19,12 @@ describe("agentLabel", () => {
     expect(agentLabel(session("✳ Claude Code", "[Image #1] 이 화면 봐줘"))).toBe("이 화면 봐줘");
   });
 
+  it("데몬을 다시 시작해 이어 붙인 대화는 전에 시킨 말로 부른다", () => {
+    expect(agentLabel({ title: "✳ Claude Code", agent: { prompt: null }, last_prompt: "로그인 고쳐 줘" } as unknown as SessionInfo)).toBe("로그인 고쳐 줘");
+    // claude 를 끝낸 셸은 에이전트가 아니다
+    expect(agentLabel({ title: "zsh", agent: null, last_prompt: "로그인 고쳐 줘" } as unknown as SessionInfo)).toBeNull();
+  });
+
   it("백그라운드 작업 알림은 이름으로 쓰지 않는다", () => {
     expect(agentLabel(session("✳ Claude Code", "<task-notification>…"))).toBeNull();
   });

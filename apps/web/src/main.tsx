@@ -7,15 +7,21 @@ import { createRoot } from "react-dom/client";
 
 import { ghosttyWasmEngineForBrowser } from "@thuminal/engine-ghostty-wasm/browser";
 import { webglRenderer } from "@thuminal/renderer-webgl";
-import { App, appBridge, bootFail, bootFinish, bootStart, bootTrack, loadTerminalFont, MobileApp, PairScreen, registerTerminalFonts, type Services } from "@thuminal/ui";
+import { App, appBridge, bootFail, bootFinish, bootStart, bootTrack, loadTerminalFont, MobileApp, PairScreen, type PhoneStart, registerTerminalFonts, type Services } from "@thuminal/ui";
 
 import { WebHostApi } from "./web-host";
 
 const TOKEN_KEY = "thuminal.remoteToken";
 const UI_KEY = "thuminal.remoteUi";
 
-/** 안드로이드 앱이 열 세션 (`#token=…&open=12`). 토큰과 함께 주소에서 지운다 */
-const openSession = Number(location.hash.match(/open=(\d+)/)?.[1]) || undefined;
+/** 안드로이드 앱이 열 곳 (`#token=…&open=12`, `&ws=<워크트리 경로>`, `&new=1`(새 작업, `ws` 가 있으면 그 프로젝트)). 토큰과 함께 주소에서 지운다 */
+const hash = new URLSearchParams(location.hash.slice(1));
+const start: PhoneStart = { session: Number(hash.get("open")) || undefined, workspace: hash.get("ws") || undefined, create: hash.has("new") };
+
+/** 앱이 컴퓨터를 여럿 알아 이 화면 앞에 컴퓨터 목록이 있는지 (`&list=1`). 새로 고쳐도 남게 이 탭에 적어 둔다 */
+const LIST_KEY = "thuminal.hostList";
+if (hash.has("token")) sessionStorage.setItem(LIST_KEY, hash.get("list") ?? "");
+const hostList = sessionStorage.getItem(LIST_KEY) === "1";
 
 function takeToken(): string | null {
   const m = location.hash.match(/token=([0-9a-f]+)/);
@@ -59,7 +65,7 @@ async function boot() {
   };
   root.render(
     mobile ? (
-      <MobileApp services={services} conn={host} onForget={forget} openSession={openSession} />
+      <MobileApp services={services} conn={host} onForget={forget} start={start} hostList={hostList} />
     ) : (
       <App services={services} conn={host} />
     ),
