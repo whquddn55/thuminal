@@ -27,6 +27,10 @@ thuminal-screen-core = { path = "crates/thuminal-screen-core" }
 thuminal-screen-x11 = { path = "crates/thuminal-screen-x11" }
 thuminal-screen-windows = { path = "crates/thuminal-screen-windows" }
 thuminal-screen-macos = { path = "crates/thuminal-screen-macos" }
+thuminal-clipboard = { path = "crates/thuminal-clipboard" }
+thuminal-clipboard-x11 = { path = "crates/thuminal-clipboard-x11" }
+thuminal-clipboard-windows = { path = "crates/thuminal-clipboard-windows" }
+thuminal-clipboard-macos = { path = "crates/thuminal-clipboard-macos" }
 thuminal-codec-openh264 = { path = "crates/thuminal-codec-openh264" }
 # snapshot API 는 crates.io 0.2.2 에 없어 커밋을 고정해 쓴다 (2026-10-19)
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "0ef80413de1326685743378efbfa06d849e041a7" }

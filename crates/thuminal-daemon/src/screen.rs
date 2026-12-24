@@ -31,6 +31,8 @@ const LISTEN: Duration = Duration::from_secs(5);
 pub struct RemotePeer {
     /// 연결을 묶는 기기 id
     pub device: String,
+    /// 같은 Tailscale 계정으로 확인했다 (토큰으로 붙은 것이 아니다)
+    pub account: bool,
     /// 상대 주소와, 상대가 붙어 온 이 컴퓨터의 주소
     pub from: Option<IpAddr>,
     pub to: Option<IpAddr>,

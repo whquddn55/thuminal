@@ -6379,6 +6379,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "thuminal-clipboard"
+version = "0.3.4"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "thuminal-clipboard-macos"
+version = "0.3.4"
+dependencies = [
+ "thuminal-clipboard",
+]
+
+[[package]]
+name = "thuminal-clipboard-windows"
+version = "0.3.4"
+dependencies = [
+ "thuminal-clipboard",
+]
+
+[[package]]
+name = "thuminal-clipboard-x11"
+version = "0.3.4"
+dependencies = [
+ "libc",
+ "thuminal-clipboard",
+ "thuminal-screen-x11",
+ "tracing",
+ "x11rb 0.14.0",
+]
+
+[[package]]
 name = "thuminal-codec-openh264"
 version = "0.3.4"
 dependencies = [
@@ -6414,6 +6446,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
+ "thuminal-client",
  "thuminal-engine",
  "thuminal-engine-ghostty",
  "thuminal-ipc",
@@ -6529,10 +6562,15 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "fontdb",
+ "image",
  "png",
  "serde_json",
  "tempfile",
  "thuminal-client",
+ "thuminal-clipboard",
+ "thuminal-clipboard-macos",
+ "thuminal-clipboard-windows",
+ "thuminal-clipboard-x11",
  "thuminal-codec-openh264",
  "thuminal-daemon",
  "thuminal-engine-ghostty",
@@ -6549,6 +6587,7 @@ dependencies = [
  "wgpu",
  "winit",
  "x11-dl",
+ "x11rb 0.14.0",
 ]
 
 [[package]]

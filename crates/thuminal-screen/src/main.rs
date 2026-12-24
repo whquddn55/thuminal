@@ -1,6 +1,7 @@
 //! 원격 제어 실행 파일.
 //!
 //! - `host`: 데몬이 띄우는 도우미. 이 컴퓨터 화면을 내고 입력을 넣는다. 데몬이 꺼지면 함께 끝난다.
+//! - `clipboard`: 데몬이 띄우는 다른 도우미. 이 컴퓨터의 클립보드를 읽고 쓴다.
 //! - `view`: 다른 컴퓨터의 화면을 보는 창. 앱의 [원격 제어] 와 `thuminal --host <이름> screen` 이 띄운다.
 //!
 //! 데몬 · 앱과 다른 프로세스라 여기가 죽어도 터미널은 산다.
@@ -12,6 +13,7 @@ use thuminal_protocol::paths::Paths;
 use tracing_subscriber::EnvFilter;
 
 mod adapters;
+mod clipboard;
 mod host;
 mod view;
 
@@ -26,6 +28,12 @@ struct Args {
 enum Command {
     /// 이 컴퓨터의 화면을 낸다 (데몬이 띄운다)
     Host {
+        /// 데이터 폴더
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+    /// 이 컴퓨터의 클립보드를 다른 컴퓨터와 나눈다 (데몬이 띄운다)
+    Clipboard {
         /// 데이터 폴더
         #[arg(long)]
         home: Option<PathBuf>,
@@ -50,6 +58,7 @@ fn main() {
     let done = match args.command {
         Command::Host { home } => host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
         Command::View { base, name } => view::run(view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() }),
+        Command::Clipboard { home } => clipboard::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
         Command::Monitors => monitors(),
     };
     if let Err(e) = done {

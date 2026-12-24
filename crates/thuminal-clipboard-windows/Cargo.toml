@@ -1,0 +1,10 @@
+[package]
+name = "thuminal-clipboard-windows"
+description = "Windows 클립보드 어댑터"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+thuminal-clipboard.workspace = true

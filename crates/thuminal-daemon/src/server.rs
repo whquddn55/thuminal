@@ -37,14 +37,23 @@ pub struct Server {
     pub teams: Arc<Teams>,
     pub remote: Arc<crate::remote::Remote>,
     pub screens: crate::screen::Screens,
+    pub clipboard: Arc<crate::clipboard::Clipboard>,
     pub shutdown: Arc<Notify>,
     pub started_at: u64,
     next_conn: AtomicU64,
 }
 
 impl Server {
-    pub fn new(manager: Arc<Manager>, workspace: Arc<Workspace>, layouts: Arc<Layouts>, teams: Arc<Teams>, remote: Arc<crate::remote::Remote>, screens: crate::screen::Screens) -> Arc<Self> {
-        Arc::new(Self { manager, workspace, layouts, teams, remote, screens, stop_mode: std::sync::Mutex::new(StopMode::Keep), shutdown: Arc::new(Notify::new()), started_at: now_ms(), next_conn: AtomicU64::new(1) })
+    pub fn new(
+        manager: Arc<Manager>,
+        workspace: Arc<Workspace>,
+        layouts: Arc<Layouts>,
+        teams: Arc<Teams>,
+        remote: Arc<crate::remote::Remote>,
+        screens: crate::screen::Screens,
+        clipboard: Arc<crate::clipboard::Clipboard>,
+    ) -> Arc<Self> {
+        Arc::new(Self { manager, workspace, layouts, teams, remote, screens, clipboard, stop_mode: std::sync::Mutex::new(StopMode::Keep), shutdown: Arc::new(Notify::new()), started_at: now_ms(), next_conn: AtomicU64::new(1) })
     }
 
     fn screen_status(&self) -> thuminal_protocol::ScreenStatus {
@@ -129,10 +138,14 @@ impl Server {
                                 // 이벤트는 hello 뒤부터 보낸다
                                 let mut sub = self.manager.events.subscribe();
                                 let etx = tx.clone();
+                                let (name, peer) = (client.clone(), remote.clone());
                                 events = Some(tokio::spawn(async move {
                                     loop {
                                         match sub.recv().await {
                                             Ok(event) => {
+                                                if !crate::clipboard::wants(&name, peer.as_ref(), &event) {
+                                                    continue;
+                                                }
                                                 if etx.send(Frame::json(&ServerMessage::Event { event })).is_err() {
                                                     break;
                                                 }
@@ -160,6 +173,10 @@ impl Server {
                     // 세션·배치 요청은 순서가 중요해(붙기 → 떼기 등) 받은 차례대로 처리한다
                     if remote.is_some() && local_only(&request) {
                         let _ = tx.send(err_frame(id, ErrorCode::InvalidRequest, "원격 연결에서는 원격 접속 설정을 바꿀 수 없어요".into()));
+                        continue;
+                    }
+                    if crate::clipboard::is_request(&request) && !crate::clipboard::allowed(remote.as_ref()) {
+                        let _ = tx.send(err_frame(id, ErrorCode::InvalidRequest, "클립보드는 같은 Tailscale 계정의 기기에서만 쓸 수 있어요".into()));
                         continue;
                     }
                     if is_slow(&request) {
@@ -198,6 +215,7 @@ impl Server {
         }
         self.manager.detach_all(conn);
         self.screens.leave(conn);
+        self.clipboard.leave(conn);
         self.manager.mark_seen(self.remote.push.clear_watching(conn));
         if let Some(e) = events {
             e.abort();
@@ -216,7 +234,7 @@ impl Server {
         // 화면 글 읽기도 대화 보기가 상태 줄을 옮기려고 2초마다 보내므로 남기지 않는다
         // git 상태 · 프로세스 목록은 화면이 몇 초마다 묻는 것이라 쓰임새를 세는 데 쓸모없고 로그만 키운다
         if !matches!(request, Request::AgentChat { offset, .. } if offset > 0)
-            && !matches!(request, Request::ReadScreen { .. } | Request::ReportAgentUsage { .. } | Request::GitStatus { .. } | Request::ListProcesses)
+            && !matches!(request, Request::ReadScreen { .. } | Request::ReportAgentUsage { .. } | Request::GitStatus { .. } | Request::ListProcesses | Request::SyncClips { .. } | Request::ClipboardTouched)
         {
             info!(event = "request", conn, client, kind);
         }
@@ -405,6 +423,20 @@ impl Server {
                 self.screens.set_watchers(conn, watchers);
                 Ok(Response::Ok)
             }
+            req @ (Request::GetClipboard
+            | Request::SetClipboard { .. }
+            | Request::SetClipboardDevice { .. }
+            | Request::ListClips { .. }
+            | Request::CopyClip { .. }
+            | Request::RemoveClips { .. }
+            | Request::PinClip { .. }
+            | Request::FetchClip { .. }
+            | Request::ClipImage { .. }
+            | Request::ClipText { .. }
+            | Request::ClipboardHost { .. }
+            | Request::ClipboardTouched
+            | Request::ClipboardCaptured { .. }
+            | Request::SyncClips { .. }) => self.clipboard_request(conn, remote, req, tx).await,
             Request::BrowserProxy { url } => {
                 let (port, ticket) = self.remote.browser_proxy(&url).unzip();
                 Ok(Response::BrowserProxy { port, ticket })
@@ -819,6 +851,20 @@ fn request_kind(r: &Request) -> &'static str {
         Request::ScreenHost => "screen_host",
         Request::ScreenListening { .. } => "screen_listening",
         Request::ScreenWatchers { .. } => "screen_watchers",
+        Request::GetClipboard => "get_clipboard",
+        Request::SetClipboard { .. } => "set_clipboard",
+        Request::SetClipboardDevice { .. } => "set_clipboard_device",
+        Request::ListClips { .. } => "list_clips",
+        Request::CopyClip { .. } => "copy_clip",
+        Request::RemoveClips { .. } => "remove_clips",
+        Request::PinClip { .. } => "pin_clip",
+        Request::FetchClip { .. } => "fetch_clip",
+        Request::ClipImage { .. } => "clip_image",
+        Request::ClipText { .. } => "clip_text",
+        Request::ClipboardHost { .. } => "clipboard_host",
+        Request::ClipboardTouched => "clipboard_touched",
+        Request::ClipboardCaptured { .. } => "clipboard_captured",
+        Request::SyncClips { .. } => "sync_clips",
         Request::StopClaudeSession { .. } => "stop_claude_session",
         Request::BrowserProxy { .. } => "browser_proxy",
         Request::GetAgentSettings => "get_agent_settings",
@@ -839,6 +885,9 @@ fn local_only(r: &Request) -> bool {
             | Request::ScreenHost
             | Request::ScreenListening { .. }
             | Request::ScreenWatchers { .. }
+            | Request::ClipboardHost { .. }
+            | Request::ClipboardTouched
+            | Request::ClipboardCaptured { .. }
     )
 }
 
@@ -871,6 +920,15 @@ fn is_slow(r: &Request) -> bool {
             | Request::ScanOrca
             | Request::TailnetHosts { .. }
             | Request::OpenScreen
+            | Request::ListClips { .. }
+            | Request::CopyClip { .. }
+            | Request::RemoveClips { .. }
+            | Request::PinClip { .. }
+            | Request::FetchClip { .. }
+            | Request::ClipImage { .. }
+            | Request::ClipText { .. }
+            | Request::ClipboardCaptured { .. }
+            | Request::SyncClips { .. }
             | Request::AgentImages { .. }
             | Request::AgentImage { .. }
             | Request::AgentChat { .. }

@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use thuminal_clipboard::ClipboardBackend;
+use thuminal_clipboard_x11::X11Clipboard;
 use thuminal_codec_openh264::OpenH264;
 use thuminal_screen_core::host::InputFactory;
 use thuminal_screen_core::{AudioSource, Codecs, ScreenSource};
@@ -27,4 +29,8 @@ pub fn input() -> InputFactory {
 
 pub fn audio() -> Option<Arc<dyn AudioSource>> {
     None
+}
+
+pub fn clipboard() -> Arc<dyn ClipboardBackend> {
+    Arc::new(X11Clipboard::new(x11()))
 }

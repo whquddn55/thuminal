@@ -323,6 +323,8 @@ export const WATCHING_PROTOCOL_MINOR = 25;
 export const COMPARE_PROTOCOL_MINOR = 26;
 /** 데몬 프로토콜 부 버전이 이 값 이상이어야 원격 제어(`open_screen` · `get_screen` · `set_screen` · `kick_screen`)가 된다 */
 export const SCREEN_PROTOCOL_MINOR = 28;
+/** 데몬 프로토콜 부 버전이 이 값 이상이어야 컴퓨터끼리 클립보드 공유(`get_clipboard` · `list_clips` …)가 된다 */
+export const CLIPBOARD_PROTOCOL_MINOR = 29;
 /** 데몬이 글 · 키를 틈을 두고 끝까지 넣어 주는(`send_keys`) 부 버전 */
 export const KEYS_PROTOCOL_MINOR = 26;
 
@@ -640,6 +642,10 @@ export type DaemonEvent =
   | { type: "tailnet_hosts_changed" }
   /** 이 컴퓨터 화면을 보고 있는 상대가 바뀌었다 (부 버전 28) */
   | { type: "screen_watchers_changed"; watchers: ScreenWatcher[] }
+  /** 클립보드 기록이나 공유 상태가 바뀌었다 (부 버전 29). `list_clips` · `get_clipboard` 로 다시 읽는다 */
+  | { type: "clipboard_changed"; head: number }
+  /** 받는 중인 클립보드 기록의 진행 (부 버전 29) */
+  | { type: "clip_progress"; id: number; received: number; size: number }
   /** 앱 껍데기가 데몬에 다시 붙었다 (데몬이 다시 떴다). 세션 목록을 다시 읽고 다시 붙는다 */
   | { type: "daemon_reconnected" };
 
@@ -790,6 +796,71 @@ export interface ScreenStatus {
   /** 같은 계정의 다른 컴퓨터가 이 화면을 보고 조작해도 된다 */
   allowed: boolean;
   watchers: ScreenWatcher[];
+}
+
+export type ClipKind = "text" | "image" | "files";
+
+/** 클립보드 기록 한 줄 (`list_clips`, 부 버전 29) */
+export interface Clip {
+  /** 이 데몬 안에서 쓰는 번호 */
+  id: number;
+  kind: ClipKind;
+  /** 글이면 앞부분, 파일이면 맨 위 이름들(줄마다 하나), 그림이면 빈 글 */
+  text: string;
+  /** `text` 가 전부가 아니다. 전부는 `clip_text` 로 읽는다 */
+  truncated: boolean;
+  size: number;
+  /** 파일 수 (폴더 안의 것까지) */
+  files: number;
+  /** 복사한 컴퓨터 */
+  device: string;
+  device_name: string;
+  mine: boolean;
+  /** 복사한 때 (데몬 시계의 ms) */
+  at: number;
+  pinned: boolean;
+  /** here: 내용이 이 데몬의 컴퓨터에 있다 · receiving: 받는 중이거나 받을 차례다 · remote: 커서 저절로 받지 않았다 */
+  state: "here" | "receiving" | "remote";
+  /** 받는 중이면 받은 바이트 */
+  received: number;
+  /** 받지 못한 까닭 */
+  error?: string | null;
+}
+
+/** 클립보드를 공유하는 컴퓨터 하나 */
+export interface ClipDevice {
+  /** 아직 만난 적이 없는 컴퓨터(옛 버전 등)는 빈 글 */
+  id: string;
+  name: string;
+  os: string;
+  /** 이 데몬의 컴퓨터다 */
+  me: boolean;
+  /** 공유하는지. 정한 적이 없으면 null */
+  on?: boolean | null;
+  link: "connected" | "offline" | "outdated";
+}
+
+/** 클립보드 공유 상태 (`get_clipboard`, 부 버전 29) */
+export interface ClipboardStatus {
+  /** 이 컴퓨터의 클립보드를 읽고 쓸 수 있다. 아니어도 기록은 맞추고 본다 */
+  available: boolean;
+  /** 이 컴퓨터가 공유하는지. 정한 적이 없으면 null (화면이 한 번 묻는다) */
+  on?: boolean | null;
+  paused: boolean;
+  /** 잠시 멈춤이 끝나는 때 (ms). 정하지 않고 멈췄으면 null */
+  paused_until?: number | null;
+  devices: ClipDevice[];
+  /** 기록이 쓰는 용량과 한도 (바이트). 디스크 여유가 적으면 `limit` 이 고른 한도 `limit_set` 보다 작다 */
+  used: number;
+  limit: number;
+  limit_set: number;
+  /** 고정하지 않은 기록을 두는 날 수 */
+  days: number;
+  count: number;
+  /** 마지막 복사를 공유하지 못한 까닭 */
+  notice?: string | null;
+  /** 다른 컴퓨터와 맞추지 못하는 까닭 */
+  offline?: string | null;
 }
 
 /**

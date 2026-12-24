@@ -1079,6 +1079,70 @@ pub enum Request {
     },
     /// 도우미가 지금 보고 있는 상대들을 알린다 (minor 28)
     ScreenWatchers { watchers: Vec<ScreenWatcher> },
+    /// 클립보드 공유 상태 (minor 29). 아래 클립보드 요청은 모두 같은 Tailscale 계정으로 확인한 상대에게만 답한다
+    GetClipboard,
+    /// 준 것만 바꾼다. `pause_minutes` 가 없이 `paused` 면 다시 켤 때까지 멈춘다 (minor 29)
+    SetClipboard {
+        #[serde(default)]
+        on: Option<bool>,
+        #[serde(default)]
+        paused: Option<bool>,
+        #[serde(default)]
+        pause_minutes: Option<u32>,
+        /// 기록에 쓸 용량 (바이트)
+        #[serde(default)]
+        limit: Option<u64>,
+    },
+    /// 다른 컴퓨터(`ClipDeviceStatus.id`)를 공유에 넣거나 뺀다. 모든 컴퓨터에 퍼진다 (minor 29)
+    SetClipboardDevice { device: String, on: bool },
+    /// 기록을 최근 것부터. `query` 는 글 · 파일 이름에서 찾는다 (minor 29)
+    ListClips {
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        skip: u32,
+        #[serde(default)]
+        limit: u32,
+    },
+    /// 이 기록을 다시 복사한다: 가장 최근 복사가 되어 모든 컴퓨터의 클립보드에 들어간다 (minor 29)
+    CopyClip { id: u64 },
+    /// 지운다. 다른 컴퓨터에서도 지워진다. `all` 이면 고정하지 않은 것 모두 (minor 29)
+    RemoveClips {
+        #[serde(default)]
+        ids: Vec<u64>,
+        #[serde(default)]
+        all: bool,
+    },
+    PinClip { id: u64, pinned: bool },
+    /// 커서 받지 않은 것을 이 데몬의 컴퓨터로 받는다. 다 받으면 클립보드에 넣는다. `stop` 이면 받던 것을 멈춘다 (minor 29)
+    FetchClip {
+        id: u64,
+        #[serde(default)]
+        stop: bool,
+    },
+    /// 그림 기록의 내용. `thumb` 이면 긴 변을 줄인 작은 그림이다. `AgentImageData` 로 답한다 (minor 29)
+    ClipImage {
+        id: u64,
+        #[serde(default)]
+        thumb: bool,
+    },
+    /// 글 기록의 전체 글 (`Clip.truncated` 일 때). `Text` 로 답한다 (minor 29)
+    ClipText { id: u64 },
+    /// 이 연결이 클립보드 도우미(`thuminal-screen clipboard`)다. 뒤로 `ClipboardPut` 이벤트를 이 연결에만 보낸다.
+    /// `empty` 면 지금 클립보드가 비었다 (minor 29)
+    ClipboardHost { empty: bool },
+    /// 도우미: 다른 프로그램이 클립보드를 바꿨다. 읽어도 되면 `ClipboardRead { read: true }` 로 답한다 (minor 29)
+    ClipboardTouched,
+    /// 도우미가 읽은 것. `ClipboardRead` 의 `read` 는 기록에 남겼는지다 (minor 29)
+    ClipboardCaptured { capture: crate::clipboard::ClipCapture },
+    /// 다른 데몬이 자기에게 없는 변화를 달라고 한다. `have` 는 기기마다 몇 번까지 보았는지 (minor 29)
+    SyncClips {
+        me: String,
+        #[serde(default)]
+        devices: Vec<crate::clipboard::ClipDevice>,
+        #[serde(default)]
+        have: BTreeMap<String, u64>,
+    },
     /// 세션 에이전트 대화 기록에서 사용자가 붙여 보낸 그림 목록 (보낸 차례대로). 에이전트가 없으면 빈 목록
     AgentImages { session: SessionId },
     /// 그림 하나의 내용. `thumb` 이면 긴 변을 줄인 작은 그림이다
@@ -1278,6 +1342,10 @@ pub enum Response {
     /// 화면을 내는 QUIC 포트(원격 접속과 같은 주소), 그 인증서의 SHA-256 지문, 30초 안에 한 번 쓰는 표
     ScreenOffer { port: u16, fingerprint: String, ticket: String },
     ScreenStatus { screen: ScreenStatus },
+    Clipboard { clipboard: crate::clipboard::ClipboardStatus },
+    Clips { clips: Vec<crate::clipboard::Clip>, more: bool },
+    ClipboardRead { read: bool },
+    ClipSync { sync: crate::clipboard::ClipSync },
     /// 새로 등록한 기기와 그 기기가 열 주소들 (주소마다 토큰이 들어 있다. 이 응답에서만 보인다)
     RemotePaired { device: RemoteDevice, urls: Vec<String> },
     Ok,
@@ -1321,6 +1389,13 @@ pub enum Event {
         #[serde(default)]
         id: Option<u64>,
     },
+    /// 클립보드 기록이나 상태가 바뀌었다. `ListClips` · `GetClipboard` 로 다시 읽는다. `head` 는 다른 데몬에 넘겨줄 변화가
+    /// 생길 때만 는다 (minor 29)
+    ClipboardChanged { head: u64 },
+    /// 받는 중인 기록의 진행. 초에 몇 번만 보낸다 (minor 29)
+    ClipProgress { id: u64, received: u64, size: u64 },
+    /// 클립보드 도우미에게만: 이것을 클립보드에 넣어라 (minor 29)
+    ClipboardPut { put: crate::clipboard::ClipPut },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

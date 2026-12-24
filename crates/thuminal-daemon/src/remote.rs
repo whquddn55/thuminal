@@ -198,6 +198,13 @@ impl FromRequestParts<Arc<Server>> for Caller {
     }
 }
 
+impl RemotePeer {
+    /// 같은 계정 기기면 그 Tailscale 기기 id
+    pub fn node(&self) -> Option<&str> {
+        self.device.strip_prefix(NODE)
+    }
+}
+
 impl Remote {
     pub fn load(home: &Path, web_root: Option<PathBuf>, tailnet: Option<Arc<dyn Tailnet>>) -> Arc<Self> {
         let file = home.join("remote.json");
@@ -616,6 +623,7 @@ fn router(server: Arc<Server>) -> Router {
         .route("/api/fonts", get(fonts))
         .route("/api/font/{id}", get(font))
         .route("/api/file", get(worktree_file))
+        .route("/api/clip/{hash}", get(clip))
         .route("/api/push", axum::routing::post(push_register))
         .route("/api/summary", get(summary))
         .route("/api/name", axum::routing::post(rename_computer))
@@ -666,8 +674,8 @@ async fn peers(State(server): State<Arc<Server>>, _: Caller) -> Response {
     axum::Json(serde_json::json!({ "hosts": server.remote.tailnet.hosts() })).into_response()
 }
 
-async fn ws(State(server): State<Arc<Server>>, ConnectInfo(peer): ConnectInfo<Peer>, Caller { device, .. }: Caller, upgrade: WebSocketUpgrade) -> Response {
-    let peer = RemotePeer { device, from: Some(peer.from.ip()), to: peer.to.map(|a| a.ip()) };
+async fn ws(State(server): State<Arc<Server>>, ConnectInfo(peer): ConnectInfo<Peer>, Caller { device, account }: Caller, upgrade: WebSocketUpgrade) -> Response {
+    let peer = RemotePeer { device, account, from: Some(peer.from.ip()), to: peer.to.map(|a| a.ip()) };
     upgrade.max_message_size(MAX_FRAME).max_frame_size(MAX_FRAME).on_upgrade(move |socket| bridge(server, socket, peer))
 }
 
@@ -905,11 +913,44 @@ const WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 /// 워크트리 안 파일 내용 (웹 화면의 그림 · 영상 · 소리). `Range` 를 받으면 그 구간만 206 으로 낸다.
 /// 경로 검사는 데몬 요청 `read_file_bytes` 와 같다 (워크트리 밖은 거절)
 async fn worktree_file(State(server): State<Arc<Server>>, _: Caller, Query(q): Query<FileQuery>, headers: HeaderMap) -> Response {
-    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
     let ws = server.workspace.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<Response, String> {
-        let kind = thuminal_protocol::media::content_type(&q.file);
+    ranged(&headers, move || {
         let (_, size, _) = ws.read_file_bytes(&q.worktree, &q.file, 0, 0).map_err(|e| e.to_string())?;
+        let kind = thuminal_protocol::media::content_type(&q.file);
+        Ok((kind, size, move |at, len| ws.read_file_bytes(&q.worktree, &q.file, at, len).map(|r| r.0).map_err(|e| e.to_string())))
+    })
+    .await
+}
+
+/// 클립보드 기록의 내용 하나 (clipboard/fetch.rs 가 받는다). 같은 계정 기기에만 준다
+async fn clip(State(server): State<Arc<Server>>, caller: Caller, UrlPath(hash): UrlPath<String>, headers: HeaderMap) -> Response {
+    if !caller.account {
+        return unauthorized();
+    }
+    ranged(&headers, move || {
+        use std::io::{Read, Seek, SeekFrom};
+        let path = server.clipboard.blob(&hash).ok_or("남아 있지 않은 내용이에요")?;
+        let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let read = move |at, len: u64| {
+            let mut out = Vec::new();
+            file.seek(SeekFrom::Start(at)).and_then(|_| (&mut file).take(len).read_to_end(&mut out)).map_err(|e| e.to_string())?;
+            Ok(out)
+        };
+        Ok(("application/octet-stream", size, read))
+    })
+    .await
+}
+
+/// 내용을 낸다. `Range` 를 받으면 그 구간만(최대 `MAX_READ_BYTES`) 206 으로 낸다.
+/// `open` 은 블로킹 스레드에서 불려 (형식, 크기, 읽는 길)을 준다. 열지 못하면 404
+async fn ranged<R>(headers: &HeaderMap, open: impl FnOnce() -> Result<(&'static str, u64, R), String> + Send + 'static) -> Response
+where
+    R: FnMut(u64, u64) -> Result<Vec<u8>, String>,
+{
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let res = tokio::task::spawn_blocking(move || -> Result<Response, String> {
+        let (kind, size, mut read) = open()?;
         let (start, end, partial) = match range {
             Some(r) => match thuminal_protocol::media::parse_range(&r, size) {
                 Some((a, b)) => (a, b.min(a + thuminal_workspace::MAX_READ_BYTES - 1), true),
@@ -923,7 +964,7 @@ async fn worktree_file(State(server): State<Arc<Server>>, _: Caller, Query(q): Q
         let mut body = Vec::with_capacity((end + 1 - start) as usize);
         while size > 0 && (body.len() as u64) < end + 1 - start {
             let at = start + body.len() as u64;
-            let (chunk, _, _) = ws.read_file_bytes(&q.worktree, &q.file, at, end + 1 - at).map_err(|e| e.to_string())?;
+            let chunk = read(at, end + 1 - at)?;
             if chunk.is_empty() {
                 break;
             }

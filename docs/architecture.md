@@ -36,10 +36,11 @@ crates/thuminal-daemon (thuminald)
       │    └─ crates/thuminal-vcs-git    (git 명령 어댑터)
       └─ crates/thuminal-protocol        (메시지, 프레이밍, 버전. 입출력 없음)
 
-crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
+crates/thuminal-screen (원격 제어 · 클립보드. host = 화면을 내는 도우미, clipboard = 클립보드 도우미. 둘 다 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
       ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
       ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
-      └─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
+      ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
+      └─ crates/thuminal-clipboard       (클립보드 인터페이스. 어댑터는 -x11, 뼈대만 있는 -windows · -macos)
 
 plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent report` → 데몬, thuminal 용 스킬 new-work · agenda-picker.
                                설치하지 않고 셸 통합의 `claude --plugin-dir` 로 thuminal 안의 실행에만 얹는다)
@@ -55,6 +56,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 앱 껍데기 | `term-core` 의 `HostApi` | Tauri, 브라우저(`apps/web`) | Electron |
 | 버전 관리 | `thuminal_workspace::Vcs` | git 명령 | libgit2, jj |
 | 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST) | Windows, macOS, Wayland |
+| 클립보드 | `thuminal_clipboard::ClipboardBackend` | X11 (XFixes · INCR) | Windows, macOS, Wayland |
 | 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264 | 하드웨어 (FFmpeg) |
 
 ## 데몬 (`thuminald`)
@@ -194,6 +196,24 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
 - **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키를 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다.
 
+### 클립보드 공유 (한 컴퓨터에서 복사, 다른 컴퓨터에서 붙여 넣기)
+
+```
+복사한 프로그램 → thuminal-screen clipboard → 데몬 ⇄ (/ws, 없는 것만 당기기) ⇄ 다른 데몬 → 도우미 → 붙여 넣는 프로그램
+                                               └ 그림 · 파일 내용은 뒤에서 /api/clip/<해시>
+```
+
+- **중앙 서버가 없다.** 데몬마다 기록 전체를 든다 (`daemon/src/clipboard/`, `clipboard.sqlite` + 해시 이름 파일). 변화(복사 · 지우기 · 고정)는 (기기 id, 순번)으로 가리키고, 데몬끼리 "기기마다 몇 번까지 봤는지"를 견줘 없는 것만 당겨 간다. 받은 것도 다시 넘겨주므로 복사한 컴퓨터가 꺼져 있어도 다른 컴퓨터에게서 받는다. 꺼져 있던 컴퓨터는 켜지면 같은 길로 따라잡는다.
+- **누구와 나누는가**: 같은 Tailscale 계정으로 확인한 컴퓨터뿐이다. 옛 토큰으로 붙은 상대는 요청 · 이벤트 · `/api/clip` 모두 받지 못한다 (`RemotePeer.account`).
+- **처음에는 꺼져 있고 화면이 한 번 묻는다.** 복사한 비밀번호 · 토큰이 모든 컴퓨터의 디스크에 남을 수 있어서다. 한 컴퓨터에서 켜면 아직 정하지 않은 컴퓨터도 함께 켜지고, 끈 적이 있는 컴퓨터는 그대로다. 컴퓨터마다 켜고 끈 것은 모든 컴퓨터에 퍼진다(마지막에 바꾼 것이 이긴다). 꺼진 컴퓨터에는 아무도 기록을 주지 않는다. 비밀번호 관리자가 비밀로 표시한 것은 읽지 않는다.
+- **"가장 최근"은 시계가 어긋나도 맞는다**: 시각 대신 "몇 ms 전"을 보내고 받는 쪽이 자기 시계로 바꾼다. 2초 안에 겹친 복사는 램포트 시계로 가려 모든 컴퓨터가 같은 답을 낸다. 클립보드에는 가장 최근 복사이면서 그 컴퓨터의 클립보드가 마지막으로 바뀐 뒤의 것만 넣는다 (비밀을 복사한 뒤 옛것이 덮지 않는다).
+- **되돌아오지 않게**: 어댑터는 자기가 넣은 것을 알리지 않고, 데몬은 내용의 지문(글자 · 화소 · 파일 해시)이 같으면 기록하지 않는다.
+- **파일 · 영상**: 목록에 이름과 크기를 먼저 싣는다. 합쳐서 200MB 까지는 보내는 쪽이 복사할 때 내용을 담아 두고 받는 쪽이 저절로 받는다. 더 크면 원래 자리에서 바로 내주고 [받기]를 눌러야 받는다 (그사이 파일이 바뀌면 주지 않는다). 4MB 씩 이어받고, 다 받으면 `clipboard/files/` 에 폴더 구조대로 펼쳐 파일로 넣는다. 다른 컴퓨터가 준 이름은 조각마다 걸러 그 폴더를 빠져나가지 못한다.
+- **한도**: 30일, 2GB(설정에서 바꾼다). 디스크 여유가 5GB 아래면 100MB. 고정하지 않은 것 가운데 오래된 것부터 그 컴퓨터에서만 지운다. 사용자가 지우면 모든 컴퓨터의 기록과, 우리가 넣어 둔 클립보드에서도 지운다.
+- **도우미**(`thuminal-screen clipboard`)는 공유가 켜진 동안만 돈다. X11 은 넣은 프로그램이 살아 있어야 붙여 넣을 수 있어, 데몬이 꺼지거나 업데이트되어도 넣은 것이 클립보드에 있는 동안 남아 있다. X 서버가 여럿이면 한 클립보드로 다룬다 (`THUMINAL_X11_DISPLAYS` 로 고를 수 있다).
+- 지금 클립보드를 읽고 쓰는 것은 Linux X11 뿐이다. 다른 OS 는 기록을 맞추고 보기만 한다. 어댑터가 지킬 것은 `thuminal-clipboard` 의 모듈 설명에 있다.
+- **시험**: `cargo test -p thuminal-screen --test clipboard` 가 데몬과 Xvfb 를 여럿 띄워 끝에서 끝까지 본다.
+
 ## 데이터 폴더
 
 `~/Library/Application Support/thuminal/` (환경 변수 `THUMINAL_HOME` 으로 바꿀 수 있다. 시험은 임시 폴더를 쓴다).
@@ -203,6 +223,8 @@ daemon-v1.sock      데몬 소켓
 daemon-v1.lock      한 개만 뜨게 하는 잠금 + pid
 logs/daemon.log     JSON 한 줄 로그
 logs/screen.log     원격 제어 도우미 로그 (`screen-view.log` 는 보는 창)
+logs/clipboard.log  클립보드 도우미 로그
+clipboard.sqlite    클립보드 기록 (0600). 내용은 clipboard/ (0700): blobs/ 해시 이름 파일, part/ 받는 중, files/ 붙여 넣게 펼친 것, in/ 도우미가 넘기는 그림
 workspace.json      등록한 저장소, 워크트리 이름·고정·부모·그룹, 사이드바 워크스페이스(groups), 워크트리 그룹(worktree_groups)
 sessions-v1.json    되살릴 세션 정보
 sessions/<번호>.vt  되살릴 화면 저장본

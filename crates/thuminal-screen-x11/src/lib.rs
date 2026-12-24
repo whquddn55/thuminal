@@ -8,5 +8,5 @@ mod capture;
 mod display;
 mod input;
 
-pub use display::X11;
+pub use display::{Display, X11};
 pub use input::X11Input;
