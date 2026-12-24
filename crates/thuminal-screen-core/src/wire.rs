@@ -73,6 +73,12 @@ pub enum ToViewer {
     Opened { monitor: u32, codec: Codec, width: u32, height: u32 },
     /// 이 모니터를 더 보내지 못한다
     Closed { monitor: u32, message: String },
+    /// 보일 모니터가 하나도 없는 까닭. `waiting` 이면 그 컴퓨터에서 허용하는 대로 모니터가 온다
+    NoMonitors {
+        message: String,
+        #[serde(default)]
+        waiting: bool,
+    },
     /// 화면은 나오지만 알려야 할 것 (입력을 넣지 못한다 등)
     Notice { message: String },
     /// 해상도를 맞추지 못했다. 화면은 그대로 온다

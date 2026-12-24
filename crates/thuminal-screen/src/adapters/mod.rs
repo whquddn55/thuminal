@@ -5,11 +5,24 @@
 #[cfg_attr(windows, path = "windows.rs")]
 mod os;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use thuminal_screen_core::sound::AudioOutput;
 
 pub use os::{audio, codecs, input, screen};
+
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// 어댑터가 적어 둘 것이 있으면 쓰는 데이터 폴더. 어댑터를 만들기 전에 한 번 정한다
+pub fn set_home(home: PathBuf) {
+    let _ = HOME.set(home);
+}
+
+#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "Wayland 허용 표만 쓴다"))]
+fn home() -> PathBuf {
+    HOME.get().cloned().unwrap_or_else(|| thuminal_protocol::paths::Paths::default_home().home)
+}
 
 /// 보는 쪽에서 상대의 소리를 낼 장치
 pub fn speakers() -> Arc<dyn AudioOutput> {

@@ -91,6 +91,7 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
         path: Path::Unknown,
         host_os: String::new(),
         toast: None,
+        no_monitors: None,
         down: HashSet::new(),
         held: HashSet::new(),
         quiet: false,
@@ -131,6 +132,8 @@ struct App {
     host_os: String,
     /// 잠깐 보이는 알림과 걷을 때
     toast: Option<(String, Instant)>,
+    /// 볼 모니터가 없는 까닭과, 기다리면 오는지
+    no_monitors: Option<(String, bool)>,
     /// 상대에게 눌렀다고 보낸 키와, 이 컴퓨터에서 눌린 키 (맞바꾸기 전 번호 → 보낸 번호)
     down: HashSet<u16>,
     held: HashSet<u16>,
@@ -312,6 +315,10 @@ impl Pane {
     /// 포인터가 막대나 열린 메뉴 위에 있다
     fn over_ui(&self) -> bool {
         let Some(p) = self.pointer else { return false };
+        // 보는 모니터가 없으면 가운데 안내의 단추만 있다
+        if self.monitor.is_none() {
+            return true;
+        }
         let scale = self.window.scale_factor() as f32;
         let p = egui::pos2(p.x as f32 / scale, p.y as f32 / scale);
         self.bar.is_some_and(|b| b.contains(p)) || egui::Popup::is_any_open(&self.egui)
@@ -668,6 +675,7 @@ impl App {
                 self.can = can;
                 self.status = Status::Live;
                 self.monitors = monitors;
+                self.no_monitors = None;
                 self.arrange();
                 if self.prefs.sound {
                     self.listen(true);
@@ -684,8 +692,25 @@ impl App {
                 }
             }
             Event::Monitors(monitors) => {
+                let first = self.monitors.is_empty();
                 self.monitors = monitors;
+                self.no_monitors = None;
+                if self.monitors.is_empty() {
+                    // 까닭은 바로 뒤에 온다. 모니터가 돌아오면 처음처럼 다시 연다
+                    self.panes.truncate(1);
+                    for p in &mut self.panes {
+                        p.monitor = None;
+                        p.message = None;
+                        p.canvas.clear();
+                    }
+                    self.asked.clear();
+                }
                 self.arrange();
+                if let (true, Some(p)) = (first, self.panes.first())
+                    && !p.fullscreen()
+                {
+                    let _ = p.window.request_inner_size(self.good_size(events, p.monitor));
+                }
             }
             Event::Opened { monitor, codec, width, height } => {
                 for p in self.panes.iter_mut().filter(|p| p.monitor == Some(monitor)) {
@@ -707,6 +732,11 @@ impl App {
                     p.message = Some(message.clone());
                     p.window.request_redraw();
                 }
+            }
+            Event::NoMonitors { message, waiting } => {
+                tracing::info!(event = "screen_no_monitors", waiting, message);
+                self.no_monitors = Some((message, waiting));
+                self.redraw_all();
             }
             Event::Notice(message) => {
                 tracing::warn!(event = "screen_notice", message);
@@ -751,6 +781,7 @@ impl App {
             path: &self.path,
             stats: &stats,
             toast: self.toast.as_ref().map(|(t, _)| t.as_str()),
+            no_monitors: self.no_monitors.as_ref().map(|(why, waiting)| (why.as_str(), *waiting)),
             latency: p.latency.now().map(|ms| (ms, true)).or_else(|| self.viewer.as_ref().map(|v| ((v.rtt().as_millis() as u32).max(1), false))),
             quiet: self.quiet,
             message: p.message.as_deref(),

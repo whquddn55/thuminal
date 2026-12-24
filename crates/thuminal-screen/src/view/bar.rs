@@ -74,6 +74,8 @@ pub struct Scene<'a> {
     pub latency: Option<(u32, bool)>,
     /// 상대가 한동안 답이 없다. 곧 돌아올 수도 있어 화면은 그대로 둔다
     pub quiet: bool,
+    /// 연결됐지만 볼 모니터가 없는 까닭과, 기다리면 오는지 (그 컴퓨터의 허용을 기다린다)
+    pub no_monitors: Option<(&'a str, bool)>,
     /// 이 모니터만 안 나오는 까닭
     pub message: Option<&'a str>,
     pub has_picture: bool,
@@ -385,6 +387,10 @@ fn center(ui: &mut Ui, screen: Rect, s: &Scene<'_>, actions: &mut Vec<Action>) {
         (Status::Retrying(why), _) if s.monitors.is_empty() => (format!("{}에 연결하는 중이에요", s.name), Some(why.as_str()), true),
         (Status::Retrying(why), _) => ("다시 연결하는 중이에요".to_string(), Some(why.as_str()), true),
         (Status::Stopped(why), _) => (why.clone(), None, false),
+        (Status::Live, _) if s.monitors.is_empty() => match s.no_monitors {
+            Some((why, false)) => ("그 컴퓨터의 화면을 볼 수 없어요".to_string(), Some(why), false),
+            why => ("그 컴퓨터의 화면을 기다리고 있어요".to_string(), why.map(|(why, _)| why), true),
+        },
         (Status::Live, Some(why)) => ("이 모니터를 볼 수 없어요".to_string(), Some(why), false),
         (Status::Live, None) if !s.has_picture => ("화면을 받는 중이에요".to_string(), None, true),
         (Status::Live, None) => return,
@@ -406,7 +412,7 @@ fn center(ui: &mut Ui, screen: Rect, s: &Scene<'_>, actions: &mut Vec<Action>) {
                 if let Some(detail) = detail {
                     ui.label(RichText::new(detail).color(DIM));
                 }
-                if !matches!(s.status, Status::Stopped(_)) {
+                if !matches!(s.status, Status::Stopped(_)) && !(matches!(s.status, Status::Live) && s.monitors.is_empty()) {
                     return;
                 }
                 ui.add_space(4.0);

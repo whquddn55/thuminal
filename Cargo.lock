@@ -6917,6 +6917,7 @@ dependencies = [
  "thuminal-pty-portable",
  "thuminal-screen-core",
  "thuminal-screen-macos",
+ "thuminal-screen-wayland",
  "thuminal-screen-windows",
  "thuminal-screen-x11",
  "thuminal-tailnet",
@@ -6950,6 +6951,20 @@ name = "thuminal-screen-macos"
 version = "0.3.4"
 dependencies = [
  "thuminal-screen-core",
+]
+
+[[package]]
+name = "thuminal-screen-wayland"
+version = "0.3.4"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "libloading 0.8.9",
+ "thuminal-screen-core",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

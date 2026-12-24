@@ -39,6 +39,7 @@ crates/thuminal-daemon (thuminald)
 crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
       ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
       ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
+      ├─ crates/thuminal-screen-wayland  (Wayland 어댑터: 포털 + PipeWire)
       ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
       └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
 
@@ -57,7 +58,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 렌더러 | `term-core` 의 `Renderer` | WebGL2 글자 그림판 | WebGPU, Canvas |
 | 앱 껍데기 | `term-core` 의 `HostApi` | Tauri, 브라우저(`apps/web`) | Electron |
 | 버전 관리 | `thuminal_workspace::Vcs` | git 명령 | libgit2, jj |
-| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST) | Windows, macOS, Wayland |
+| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), Wayland (포털 RemoteDesktop · ScreenCast + PipeWire) | Windows, macOS |
 | 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264 | Media Foundation, VideoToolbox, VAAPI · NVENC |
 | 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), Opus, cpal(보는 쪽 macOS · Windows) | WASAPI, ScreenCaptureKit |
 
@@ -199,9 +200,10 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **연결 상태**: 보는 창이 제 컴퓨터의 Tailscale 에 물어 직접 연결인지 중계(DERP)인지 보이고, 중계면 막대에 알린다. 설정의 [진단 정보 복사]에는 컴퓨터 이름과 주소를 넣지 않는다.
 - **막대와 상대 화면의 마우스를 섞지 않는다**: 상대 화면에서 누른 것을 egui 에 넘기면 다음에 그릴 때 포인터가 가 있는 단추가 눌린 것이 된다 (`view/mod.rs` `pressed_ui`).
 - **CPU 로 인코딩한다**. 그래서 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
-- 지금 화면을 내보내는 것은 Linux X11 뿐이다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면 · Wayland 는 아직 없다.
+- **Wayland** (`thuminal-screen-wayland`): 앱이 마음대로 화면을 읽지 못하므로, 누가 보러 올 때 데스크톱 포털에 청하고 그 컴퓨터에서 사람이 모니터를 골라 허용해야 보인다. 기다리는 동안 보는 창은 할 일을 알린다 (`ScreenError::Waiting` → 와이어 `no_monitors`). 포털 판 2(GNOME 43 쯤)부터는 한 번 허용하면 표를 `<데이터 폴더>/screen-portal` 에 적어 다음부터 묻지 않는다. Ubuntu 22.04 의 GNOME 42 는 기억하지 못해, 허용한 세션을 도우미가 도는 동안 열어 둔다 (위 막대에 공유 표시가 남고 거기서 끌 수 있다). 해상도 맞추기는 없다. PipeWire 는 실행 중에 불러와서 없는 컴퓨터에서도 X11 은 된다. Linux 어댑터는 X11 과 Wayland 를 함께 보고, Xwayland 는 뺀다 (`thuminal-screen/src/adapters/linux.rs`).
+- 지금 화면을 내보내는 것은 Linux 뿐이다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면은 아직 없다.
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
-- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다.
+- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. `-p thuminal-screen-wayland` 는 가짜 포털로 허용 · 거절 · 멈춤을 본다 (`dbus-daemon` 이 있어야 하고, 그림은 보지 않는다). 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있고, 비워 두면(`THUMINAL_X11_DISPLAYS=`) Wayland 만 본다.
 
 ## 데이터 폴더
 

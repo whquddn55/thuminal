@@ -25,6 +25,8 @@ pub enum Event {
     Cursor(Cursor),
     /// 이 모니터가 멈췄다
     Closed { monitor: u32, message: String },
+    /// 볼 모니터가 없는 까닭. `waiting` 이면 기다리면 온다
+    NoMonitors { message: String, waiting: bool },
     Notice(String),
     /// 해상도를 맞추지 못했다
     FitFailed { monitor: u32, message: String },
@@ -107,6 +109,7 @@ impl Viewer {
                         ToViewer::Monitors { monitors } => Event::Monitors(monitors),
                         ToViewer::Opened { monitor, codec, width, height } => Event::Opened { monitor, codec, width, height },
                         ToViewer::Closed { monitor, message } => Event::Closed { monitor, message },
+                        ToViewer::NoMonitors { message, waiting } => Event::NoMonitors { message, waiting },
                         ToViewer::Notice { message } => Event::Notice(message),
                         ToViewer::FitFailed { monitor, message } => Event::FitFailed { monitor, message },
                         ToViewer::Pong { t, now_us } => {

@@ -51,7 +51,11 @@ fn main() {
     let filter = EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let done = match args.command {
-        Command::Host { home } => host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
+        Command::Host { home } => {
+            let paths = home.map(Paths::new).unwrap_or_else(Paths::default_home);
+            adapters::set_home(paths.home.clone());
+            host::run(paths)
+        }
         Command::View { base, name, home } => {
             let target = view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() };
             view::run(target, home.map(Paths::new).unwrap_or_else(Paths::default_home))
