@@ -87,7 +87,8 @@ fn main() {
     {
         eprintln!("{e}");
     }
-    let filter = EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    // pulseaudio 크레이트는 우리가 소리를 끌 때마다 연결이 끊겼다고 오류를 남긴다. 진짜 오류는 어댑터가 적는다
+    let filter = EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info,pulseaudio=off"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let done = match args.command {
         // 창은 주 스레드에서 스스로 앱 루프를 돌린다

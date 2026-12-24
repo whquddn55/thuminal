@@ -632,6 +632,7 @@ mod live {
             codecs: codecs.clone(),
             audio: Some((Arc::new(Sounds), Arc::new(Opus))),
             secure_attention: false,
+            folders: Arc::new(|_| None),
         });
         let _guard = rt.enter();
         let id = Identity::generate().map_err(text)?;

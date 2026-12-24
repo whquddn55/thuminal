@@ -26,6 +26,7 @@ pub async fn run(paths: Paths) -> Result<(), String> {
         codecs: adapters::codecs(),
         audio: adapters::audio().map(|a| (a, Arc::new(Opus) as _)),
         secure_attention: adapters::SECURE_ATTENTION,
+        folders: Arc::new(adapters::folder),
     });
     let identity = Identity::generate().map_err(|e| text(&e))?;
     // 자기를 알리기 전에 듣기 시작해야 첫 표를 놓치지 않는다

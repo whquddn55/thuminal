@@ -29,7 +29,8 @@ fn transport() -> Arc<TransportConfig> {
     t.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(IDLE.as_millis() as u32))));
     t.keep_alive_interval(Some(Duration::from_secs(2)));
     t.max_concurrent_uni_streams(VarInt::from_u32(256));
-    t.max_concurrent_bidi_streams(VarInt::from_u32(1));
+    // 제어 하나와 파일 보내기 몇 개. 더 놓은 파일은 앞의 것이 끝나기를 기다린다
+    t.max_concurrent_bidi_streams(VarInt::from_u32(5));
     // 마우스 이동은 밀리면 옛것을 버린다. 큰 줄은 늦은 자리만 쌓는다
     t.datagram_send_buffer_size(4 * 1024);
     t.datagram_receive_buffer_size(Some(64 * 1024));

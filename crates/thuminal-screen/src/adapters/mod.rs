@@ -8,6 +8,7 @@ mod os;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use thuminal_screen_core::files::Place;
 use thuminal_screen_core::sound::AudioOutput;
 
 #[cfg(target_os = "linux")]
@@ -28,6 +29,14 @@ pub fn set_home(home: PathBuf) {
 #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "Wayland 허용 표만 쓴다"))]
 fn home() -> PathBuf {
     HOME.get().cloned().unwrap_or_else(|| thuminal_protocol::paths::Paths::default_home().home)
+}
+
+/// 끌어 놓은 파일을 받을 폴더
+pub fn folder(place: Place) -> Option<PathBuf> {
+    match place {
+        Place::Downloads => dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads"))),
+        Place::Desktop => dirs::desktop_dir().or_else(|| dirs::home_dir().map(|h| h.join("Desktop")).filter(|d| d.is_dir())),
+    }
 }
 
 /// 보는 쪽에서 상대의 소리를 낼 장치
