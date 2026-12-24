@@ -110,6 +110,8 @@ pub struct MonitorCapture {
     only: Option<Way>,
     /// 끊겨서 다시 여는 동안은 비어 있다
     open: Option<(Way, Box<dyn Grab>)>,
+    /// 여는 동안 받아 둔 첫 장을 아직 주지 않았다. 멈춘 화면이면 다음 장은 오지 않는다
+    unseen: bool,
     light: Light,
     lost_at: Option<Instant>,
     checked_at: Instant,
@@ -119,7 +121,7 @@ pub struct MonitorCapture {
 impl MonitorCapture {
     pub fn new(id: u32, only: Option<Way>) -> Result<Self> {
         com();
-        let mut me = Self { id, only, open: None, light: Light::default(), lost_at: None, checked_at: Instant::now(), cursor: Cursors::new() };
+        let mut me = Self { id, only, open: None, unseen: true, light: Light::default(), lost_at: None, checked_at: Instant::now(), cursor: Cursors::new() };
         me.start()?;
         Ok(me)
     }
@@ -220,7 +222,8 @@ impl MonitorCapture {
 
 impl Capture for MonitorCapture {
     fn next(&mut self, timeout: Duration) -> Result<Option<Picture<'_>>> {
-        Ok(if self.poll(timeout)? { self.last() } else { None })
+        let new = std::mem::take(&mut self.unseen) || self.poll(timeout)?;
+        Ok(if new { self.last() } else { None })
     }
 
     fn last(&mut self) -> Option<Picture<'_>> {

@@ -26,7 +26,7 @@ fn play(stop: Arc<AtomicBool>) -> windows::core::Result<()> {
             let free = size - client.GetCurrentPadding()?;
             if free > 0 {
                 let to = std::slice::from_raw_parts_mut(render.GetBuffer(free)?.cast::<f32>(), free as usize * 2);
-                for f in to.chunks_exact_mut(2) {
+                for f in to.as_chunks_mut::<2>().0 {
                     f[0] = (n as f32 * 440.0 * std::f32::consts::TAU / AUDIO_RATE as f32).sin() * 0.25;
                     f[1] = 0.0;
                     n += 1;

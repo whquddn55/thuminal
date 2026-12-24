@@ -174,6 +174,7 @@ fn every_way_sees_the_desktop() {
             }
         };
         let ready = opened.elapsed();
+        assert!(c.next(Duration::ZERO).unwrap().is_some(), "{} 의 첫 장은 화면이 멈춰 있어도 온다", way.name());
         let mut buffer = Vec::new();
         let gpu = c.last().unwrap().surface.is_some();
         board.paint(0xd03020);
@@ -519,6 +520,8 @@ fn grabs_the_keys_windows_would_take() {
 }
 
 /// 화면 잡기 → 인코딩 → QUIC → 풀기와 입력을 도우미가 쓰는 어댑터 그대로 끝까지 돌린다
+// 데스크톱 하나를 시험이 차례로 쓴다. 이 시험은 저 혼자의 런타임에서 돌아 기다리는 동안 들고 있어도 막히지 않는다
+#[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread")]
 async fn watches_and_controls_over_the_network() {
     let _one = alone();
