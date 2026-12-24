@@ -39,7 +39,9 @@ crates/thuminal-daemon (thuminald)
 crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
       ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
       ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
+      ├─ crates/thuminal-screen-wayland  (Wayland 어댑터: 포털 + PipeWire)
       ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
+      ├─ crates/thuminal-codec-vaapi     (Linux 그래픽 카드로 만드는 H.264. 안 되면 소프트웨어로)
       └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
 
 crates/thuminal-tailnet  (`tailscale status` 읽기. 데몬은 같은 계정인지, 보는 창은 직접 연결인지 본다)
@@ -57,8 +59,8 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 렌더러 | `term-core` 의 `Renderer` | WebGL2 글자 그림판 | WebGPU, Canvas |
 | 앱 껍데기 | `term-core` 의 `HostApi` | Tauri, 브라우저(`apps/web`) | Electron |
 | 버전 관리 | `thuminal_workspace::Vcs` | git 명령 | libgit2, jj |
-| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), Windows (WGC · DXGI · GDI, SendInput) | macOS, Wayland |
-| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, Media Foundation(Windows, H.264 · HEVC) | VideoToolbox, VAAPI · NVENC |
+| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), Wayland (포털 RemoteDesktop · ScreenCast + PipeWire), Windows (WGC · DXGI · GDI, SendInput) | macOS |
+| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, VA-API (Linux 인코더), Media Foundation (Windows, H.264 · HEVC) | VideoToolbox, NVENC |
 | 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), WASAPI(Windows 소리 잡기), Opus, cpal(보는 쪽 macOS · Windows) | ScreenCaptureKit |
 
 ## 데몬 (`thuminald`)
@@ -195,16 +197,19 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **꺼진 화면을 깨운다**: 상대가 붙으면 모니터를 읽기 전에 화면을 켜고, 보고 있는 동안 화면 보호기와 절전을 막는다 (`ScreenSource::keep_awake`). 모두 나가면 되돌리고, 도우미가 죽어도 남지 않는다. 잠금은 풀지 않는다.
 - **소리**는 보는 쪽이 켜 달라고 한 때만 보낸다 (막대의 스피커 단추). 20ms 씩 잘라 Opus 로 보내고, 잃어버린 조각은 코덱이 메운다. 보는 쪽은 40ms 쯤 쌓아 두고 틀며, 끊길 때마다 조금씩 더 쌓는다 (`screen-core/src/sound.rs`).
 - **해상도 맞추기**: 상대 모니터를 내 모니터와 가장 닮은 해상도로 바꾼다 (`ScreenSource::fit`, 고르기는 `closest_mode`). 연결이 끝나거나 도우미가 종료 신호를 받으면 되돌린 뒤에 꺼진다. 가상 화면이 아니면 모니터가 알려 준 해상도에서만 고른다.
+- **잠든 컴퓨터 깨우기** (`daemon/src/wake.rs`): 데몬끼리 `/api/hello` 로 실물 랜카드의 MAC 주소 · 네트워크를 알려 `wake.json` 에 적어 둔다. `wake_host`(부 버전 30)를 받으면 이 컴퓨터와 켜져 있는 다른 컴퓨터들(`/api/wake`)이 함께 매직 패킷을 뿌린다. 신호는 같은 공유기 안에서만 닿으므로, 같은 네트워크로 보이는 컴퓨터가 없었으면 그렇게 알린다.
 - **연결 상태**: 보는 창이 제 컴퓨터의 Tailscale 에 물어 직접 연결인지 중계(DERP)인지 보이고, 중계면 막대에 알린다. 설정의 [진단 정보 복사]에는 컴퓨터 이름과 주소를 넣지 않는다.
 - **막대와 상대 화면의 마우스를 섞지 않는다**: 상대 화면에서 누른 것을 egui 에 넘기면 다음에 그릴 때 포인터가 가 있는 단추가 눌린 것이 된다 (`view/mod.rs` `pressed_ui`).
-- **CPU 로 인코딩한다**. 그래서 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
-- 화면을 내보내는 것은 Linux X11 과 Windows 다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면 · Wayland 는 아직 없다.
+- **인코딩**: 그래픽 카드로 할 수 있으면 그것으로, 아니면 CPU(OpenH264)로 한다. CPU 로 할 때를 위해 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
+- **Linux 그래픽 카드** (`thuminal-codec-vaapi`): libva 를 실행 중에 불러와 H.264 를 만든다 (인텔 · AMD). 드라이버가 틀린 그림을 내거나 프로그램째 죽기도 해서(옛 인텔 i965), 처음 쓸 때 `thuminal-screen check-encoder` 를 따로 띄워 만든 것이 제대로 풀리는지 보고, 지나지 못하면 CPU 로 한다. 도중에 실패해도 CPU 로 이어 간다. 비트레이트를 맞추지 못하는 드라이버가 있어 장마다의 화질(QP)은 직접 고른다 (`quality.rs`). 푸는 것은 아직 CPU 로 하고, NVIDIA(NVENC)와 HEVC 는 없다.
+- **Wayland** (`thuminal-screen-wayland`): 앱이 마음대로 화면을 읽지 못하므로, 누가 보러 올 때 데스크톱 포털에 청하고 그 컴퓨터에서 사람이 모니터를 골라 허용해야 보인다. 기다리는 동안 보는 창은 할 일을 알린다 (`ScreenError::Waiting` → 와이어 `no_monitors`). 포털 판 2(GNOME 43 쯤)부터는 한 번 허용하면 표를 `<데이터 폴더>/screen-portal` 에 적어 다음부터 묻지 않는다. Ubuntu 22.04 의 GNOME 42 는 기억하지 못해, 허용한 세션을 도우미가 도는 동안 열어 둔다 (위 막대에 공유 표시가 남고 거기서 끌 수 있다). 해상도 맞추기는 없다. PipeWire 는 실행 중에 불러와서 없는 컴퓨터에서도 X11 은 된다. Linux 어댑터는 X11 과 Wayland 를 함께 보고, Xwayland 는 뺀다 (`thuminal-screen/src/adapters/linux.rs`).
 - **Windows 화면**은 셋 가운데 첫 장이 제때 오는 길로 잡는다 (`screen-windows/src/capture/`): Windows Graphics Capture → DXGI Desktop Duplication → GDI. WGC 는 노란 테두리를 끌 수 있는 Windows 에서만 쓰고, GPU 가 없는 VM 에서는 GDI 를 먼저 쓴다. 해상도가 바뀌거나 드라이버가 다시 시작돼 끊기면 다시 연다. WGC 는 GPU 를 잃은 채 다음 장을 받으면 `GraphicsCapture.dll` 이 프로세스를 죽이므로, 잃었다는 알림을 따로 지켜보다가 바로 닫는다 (`wgc.rs` `Guard`). 그림은 D3D11 텍스처째 인코더로 가고 HDR 은 SDR 로 바꾼다. `THUMINAL_SCREEN_CAPTURE=wgc|dxgi|gdi` 로 길을 정해 볼 수 있다.
 - **Windows 코덱**은 Media Foundation 의 하드웨어 인코더를 먼저 쓴다 (`src/codec/`). 드라이버가 된다고 하는 것을 믿지 않고 진짜 화면 몇 장으로 써 본 뒤 고르며, 도중에 오류가 나면 새로 고른다. 화면이 있는 GPU → 다른 GPU → OpenH264 차례다. 디코더도 내장 견본이 풀린 것만 된다고 알린다. `THUMINAL_SCREEN_CODEC=cpu` 이면 하드웨어를 쓰지 않는다.
 - **Windows 키보드**: 보는 창에 포커스가 있으면 저수준 훅으로 키를 모두 받아 Alt+Tab · Win · Alt+F4 · Ctrl+Esc 도 넘긴다 (`src/keygrab.rs`). Win+L 과 Ctrl+Alt+Del 은 Windows 가 프로그램에 주지 않는다. 같은 프로세스가 raw input 을 등록하면 훅이 불리지 않아 winit 의 장치 이벤트를 끈다. 관리자 권한으로 뜬 창 · UAC · 잠금 화면에는 도우미가 입력을 넣지 못하고 까닭을 알린다.
 - **Windows 방화벽**: 묻지 않는다. Tailscale 이 제 주소로 오는 것을 모두 받는 규칙(`Tailscale-In`)을 넣어 두고, 도우미는 상대가 붙어 온 그 주소에서만 받는다. 이 규칙이 없으면(로컬 네트워크 접속) 처음 온 UDP 에 확인 창이 뜨고, 허용할 때까지 막힌다. 설치본이 사용자 권한으로 깔려 규칙을 대신 넣지 못한다.
+- 화면을 내보내는 것은 Linux 와 Windows 다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면은 아직 없다.
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
-- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다.
+- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. `-p thuminal-screen-wayland` 는 가짜 포털로 허용 · 거절 · 멈춤을 본다 (`dbus-daemon` 이 있어야 하고, 그림은 보지 않는다). 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있고, 비워 두면(`THUMINAL_X11_DISPLAYS=`) Wayland 만 본다.
 
 ## 데이터 폴더
 
@@ -215,6 +220,7 @@ daemon-v1.sock      데몬 소켓
 daemon-v1.lock      한 개만 뜨게 하는 잠금 + pid
 logs/daemon.log     JSON 한 줄 로그
 logs/screen.log     원격 제어 도우미 로그 (`screen-view.log` 는 보는 창)
+wake.json           깨울 때 쓸 다른 컴퓨터들의 랜카드 주소
 screen-view.json    원격 제어 창에서 고른 화질 · 소리 · 단축키 설정
 workspace.json      등록한 저장소, 워크트리 이름·고정·부모·그룹, 사이드바 워크스페이스(groups), 워크트리 그룹(worktree_groups)
 sessions-v1.json    되살릴 세션 정보

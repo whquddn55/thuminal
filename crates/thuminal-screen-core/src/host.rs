@@ -19,7 +19,7 @@ use tracing::{info, warn};
 use crate::rate::Rate;
 use crate::sound::{self, AudioCodec, Cutter};
 use crate::wire::{Can, Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
-use crate::{AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenSource};
+use crate::{AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenError, ScreenSource};
 
 /// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다
 const IN_FLIGHT: usize = 3;
@@ -176,6 +176,7 @@ impl Host {
         let (_awake, can_fit) = tokio::task::spawn_blocking(move || (screen.keep_awake(), screen.can_fit())).await.map_err(std::io::Error::other)?;
         let monitors = self.monitors().await;
         let notice = monitors.as_ref().err().cloned();
+        let mut told = notice.clone();
         let monitors = monitors.unwrap_or_default();
         let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention };
         write_message(
@@ -189,8 +190,8 @@ impl Host {
         let _guard = Leave { host: self.clone(), id };
 
         let (say, mut said) = mpsc::unbounded_channel::<ToViewer>();
-        if let Some(message) = notice {
-            let _ = say.send(ToViewer::Notice { message });
+        if let Some(why) = notice {
+            let _ = say.send(no_monitors(&why));
         }
         let writer = tokio::spawn(async move {
             while let Some(m) = said.recv().await {
@@ -229,13 +230,24 @@ impl Host {
                 let mut last = monitors;
                 loop {
                     tokio::time::sleep(MONITORS_EVERY).await;
-                    if let Ok(now) = me.monitors().await
-                        && now != last
-                    {
-                        last = now.clone();
-                        if say.send(ToViewer::Monitors { monitors: now }).is_err() {
-                            break;
+                    let news = match me.monitors().await {
+                        Ok(now) if now != last || told.is_some() => {
+                            (last, told) = (now.clone(), None);
+                            ToViewer::Monitors { monitors: now }
                         }
+                        // 허용을 기다리다 거절된 것처럼 까닭이 바뀌면 다시 알린다
+                        Err(why) if told.as_ref() != Some(&why) => {
+                            told = Some(why.clone());
+                            // 보이던 모니터가 모두 없어졌다
+                            if !std::mem::take(&mut last).is_empty() && say.send(ToViewer::Monitors { monitors: Vec::new() }).is_err() {
+                                break;
+                            }
+                            no_monitors(&why)
+                        }
+                        _ => continue,
+                    };
+                    if say.send(news).is_err() {
+                        break;
                     }
                 }
             }
@@ -337,11 +349,11 @@ impl Host {
         result
     }
 
-    async fn monitors(&self) -> std::result::Result<Vec<Monitor>, String> {
+    async fn monitors(&self) -> Result<Vec<Monitor>> {
         let screen = self.parts.screen.clone();
         match tokio::task::spawn_blocking(move || screen.monitors()).await {
-            Ok(r) => r.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
+            Ok(r) => r,
+            Err(e) => Err(ScreenError::other(e)),
         }
     }
 
@@ -639,6 +651,10 @@ fn spawn_speak(source: Arc<dyn AudioSource>, codec: Arc<dyn AudioCodec>, conn: C
     if let Err(e) = std::thread::Builder::new().name("screen-audio".into()).spawn(run) {
         warn!(event = "screen_audio_failed", error = %e);
     }
+}
+
+fn no_monitors(why: &ScreenError) -> ToViewer {
+    ToViewer::NoMonitors { message: why.to_string(), waiting: matches!(why, ScreenError::Waiting(_)) }
 }
 
 /// 입력을 차례대로 넣는 스레드. 보내는 쪽이 모두 사라지면(연결이 끊기면) 눌린 것을 떼고 끝난다

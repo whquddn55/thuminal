@@ -33,6 +33,23 @@ pub fn bgra_to_i420(p: &Picture<'_>, out: &mut Decoded) {
 
 /// 두 줄씩 바꾼다
 fn band(src: &[u8], stride: usize, w: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: 이 CPU 에 AVX2 가 있는 것을 바로 위에서 봤다
+        return unsafe { band_avx2(src, stride, w, y, u, v) };
+    }
+    rows(src, stride, w, y, u, v);
+}
+
+/// 같은 코드를 AVX2 로 컴파일한 것. 기본 명령(SSE2)에는 32비트 곱셈이 없어 몇 배 느리다
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn band_avx2(src: &[u8], stride: usize, w: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    rows(src, stride, w, y, u, v);
+}
+
+#[inline(always)]
+fn rows(src: &[u8], stride: usize, w: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
     for (row, ((y, u), v)) in y.chunks_exact_mut(w * 2).zip(u.chunks_exact_mut(w / 2)).zip(v.chunks_exact_mut(w / 2)).enumerate() {
         let top = &src[row * 2 * stride..][..w * 4];
         let bottom = &src[(row * 2 + 1) * stride..][..w * 4];
@@ -43,19 +60,26 @@ fn band(src: &[u8], stride: usize, w: usize, y: &mut [u8], u: &mut [u8], v: &mut
     }
 }
 
+// 픽셀 하나를 u32 로 읽는다. 바이트로 갈라 읽으면 컴파일러가 여러 픽셀을 묶어 셈하지 못한다
+#[inline(always)]
 fn luma(src: &[u8], dst: &mut [u8]) {
     for (px, y) in src.as_chunks::<4>().0.iter().zip(dst) {
-        let (b, g, r) = (px[0] as u32, px[1] as u32, px[2] as u32);
+        let p = u32::from_le_bytes(*px);
+        let (b, g, r) = (p & 0xff, p >> 8 & 0xff, p >> 16 & 0xff);
         // 0.2126 · 0.7152 · 0.0722 에 219/255 를 곱한 값 (×65536)
         *y = ((11966 * r + 40254 * g + 4064 * b + (16 << 16) + (1 << 15)) >> 16) as u8;
     }
 }
 
+#[inline(always)]
 fn chroma(top: &[u8], bottom: &[u8], u: &mut [u8], v: &mut [u8]) {
-    let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+    let pairs = top.as_chunks::<4>().0.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<4>().0.as_chunks::<2>().0);
     for ((t, b), (u, v)) in pairs.zip(u.iter_mut().zip(v)) {
-        let sum = |i: usize| t[i] as i32 + t[i + 4] as i32 + b[i] as i32 + b[i + 4] as i32;
-        let (bl, g, r) = (sum(0), sum(1), sum(2));
+        let px = [u32::from_le_bytes(t[0]), u32::from_le_bytes(t[1]), u32::from_le_bytes(b[0]), u32::from_le_bytes(b[1])];
+        // 파랑과 빨강은 16비트씩 떨어져 있어 넷을 더해도 섞이지 않는다
+        let br = (px[0] & 0xff00ff) + (px[1] & 0xff00ff) + (px[2] & 0xff00ff) + (px[3] & 0xff00ff);
+        let g = ((px[0] >> 8 & 0xff) + (px[1] >> 8 & 0xff) + (px[2] >> 8 & 0xff) + (px[3] >> 8 & 0xff)) as i32;
+        let (bl, r) = ((br & 0xffff) as i32, (br >> 16) as i32);
         // 네 픽셀 합이라 ×65536 / 4
         *u = ((-1649 * r - 5547 * g + 7196 * bl + (128 << 16) + (1 << 15)) >> 16) as u8;
         *v = ((7196 * r - 6536 * g - 660 * bl + (128 << 16) + (1 << 15)) >> 16) as u8;
@@ -107,6 +131,20 @@ mod tests {
             bgra_to_i420(&Picture::new(w as u32, 2, w * 4, &data[row * 2 * w * 4..]), &mut two);
             assert_eq!(two.y, whole.y[row * 2 * w..][..w * 2], "{row}");
             assert_eq!((&two.u[..], &two.v[..]), (&whole.u[row * w / 2..][..w / 2], &whole.v[row * w / 2..][..w / 2]), "{row}");
+        }
+    }
+
+    /// `cargo test -p thuminal-screen-core -- --ignored --nocapture speed`
+    #[test]
+    #[ignore = "빠르기를 재기만 한다"]
+    fn speed() {
+        let (w, h) = (2560usize, 1440usize);
+        let data: Vec<u8> = (0..w * h * 4).map(|i| (i * 31 % 251) as u8).collect();
+        let (mut y, mut u, mut v) = (vec![0; w * h], vec![0; w * h / 4], vec![0; w * h / 4]);
+        for (name, f) in [("기본", rows as fn(&[u8], usize, usize, &mut [u8], &mut [u8], &mut [u8])), ("고른 것", band)] {
+            let at = std::time::Instant::now();
+            (0..40).for_each(|_| f(&data, w * 4, w, &mut y, &mut u, &mut v));
+            println!("{name}: 1440p 한 장에 {:.2}ms", at.elapsed().as_secs_f64() * 1000.0 / 40.0);
         }
     }
 

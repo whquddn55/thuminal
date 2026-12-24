@@ -21,11 +21,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScreenError {
     /// 이 컴퓨터에서 쓸 수 없다 (화면이 없다, 권한이 없다). 글은 보는 쪽 화면에 그대로 뜬다
     #[error("{0}")]
     Unavailable(String),
+    /// 지금은 안 되지만 그 컴퓨터에서 허용하면 저절로 된다. 글은 [`Self::Unavailable`] 처럼 쓴다
+    #[error("{0}")]
+    Waiting(String),
     #[error("{0}")]
     Other(String),
 }

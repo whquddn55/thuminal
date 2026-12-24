@@ -55,20 +55,31 @@ enum Command {
         #[arg(long, default_value_t = 1.5)]
         seconds: f32,
     },
+    /// 그래픽 카드로 인코딩한 것이 제대로 풀리는지 본다. 도우미가 따로 띄운다
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    CheckEncoder,
 }
 
 fn main() {
     let args = Args::parse();
-    let filter = EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    // pulseaudio 크레이트는 우리가 소리를 끌 때마다 연결이 끊겼다고 오류를 남긴다. 진짜 오류는 어댑터가 적는다
+    let filter = EnvFilter::try_from_env("THUMINAL_LOG").unwrap_or_else(|_| EnvFilter::new("info,pulseaudio=off"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let done = match args.command {
-        Command::Host { home } => host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
+        Command::Host { home } => {
+            let paths = home.map(Paths::new).unwrap_or_else(Paths::default_home);
+            adapters::set_home(paths.home.clone());
+            host::run(paths)
+        }
         Command::View { base, name, home } => {
             let target = view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() };
             view::run(target, home.map(Paths::new).unwrap_or_else(Paths::default_home))
         }
         Command::Monitors => monitors(),
         Command::Probe { save, seconds } => probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0))),
+        #[cfg(target_os = "linux")]
+        Command::CheckEncoder => adapters::check_encoder(),
     };
     if let Err(e) = done {
         eprintln!("{e}");

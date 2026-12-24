@@ -42,6 +42,18 @@ impl Display {
         self.screen().root
     }
 
+    /// Wayland 데스크톱이 X11 앱에 내주는 서버인지. 화면은 검게 잡히고 입력도 듣지 않아 쓰지 않는다
+    fn is_xwayland(&self) -> bool {
+        let c = &self.conn;
+        // 확장 이름은 21.1 부터 있다. 그 전 것은 모니터 이름(XWAYLAND0 …)으로 안다
+        let named = || {
+            let list = randr::get_monitors(c, self.root(), true).ok()?.reply().ok()?;
+            let name = c.get_atom_name(list.monitors.first()?.name).ok()?.reply().ok()?;
+            Some(name.name.starts_with(b"XWAYLAND"))
+        };
+        c.query_extension(b"XWAYLAND").is_ok_and(|r| r.reply().is_ok_and(|r| r.present)) || named().unwrap_or(false)
+    }
+
     pub fn monitors(&self) -> Result<Vec<Monitor>> {
         let c = &self.conn;
         c.randr_query_version(1, 5).map_err(ScreenError::other)?.reply().map_err(ScreenError::other)?;
@@ -126,7 +138,7 @@ impl X11 {
         let mut out = Vec::new();
         let mut last = ScreenError::Unavailable("이 컴퓨터에 X11 화면이 없어요".into());
         for n in self.numbers() {
-            match Display::open(n).and_then(|d| d.monitors().map(|m| (d, m))) {
+            match Display::open(n).and_then(|d| if d.is_xwayland() { Ok((d, Vec::new())) } else { d.monitors().map(|m| (d, m)) }) {
                 Ok((d, m)) if !m.is_empty() => out.push((d, m)),
                 Ok(_) => debug!(event = "x11_no_monitor", display = n),
                 Err(e) => {

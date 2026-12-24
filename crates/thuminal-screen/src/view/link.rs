@@ -102,6 +102,12 @@ async fn keep(target: Target, wake: EventLoopProxy<Wake>, frames: Frames, speake
                     e = ended => e,
                     // 끝나지 않는다
                     _ = watch_path(ip, &wake) => return,
+                    // 연결된 채로 [다시 연결]을 눌렀다. 그 컴퓨터가 허용을 다시 묻는다
+                    Some(()) = retries.recv() => {
+                        frames.lock().unwrap().clear();
+                        let _ = wake.send_event(Wake::Retrying("그 컴퓨터에 다시 물어보고 있어요".into()));
+                        continue;
+                    }
                 };
                 match ended {
                     Ok(None) | Err(_) => return,

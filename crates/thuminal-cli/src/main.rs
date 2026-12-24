@@ -197,6 +197,8 @@ enum HostCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 잠든 컴퓨터를 깨운다. 이 컴퓨터와 켜져 있는 다른 컴퓨터들이 신호를 보낸다 (같은 네트워크에 켜진 컴퓨터가 있어야 닿는다)
+    Wake { name: String },
 }
 
 #[derive(Subcommand)]
@@ -1054,6 +1056,7 @@ async fn run(cli: Cli) -> Res<ExitCode> {
         Command::Remote(cmd) => remote_cmd(&connect().await?, cmd).await?,
         Command::Screen { action } => screen_cmd(action).await?,
         Command::Host(HostCmd::Ls { json }) => host_ls(json).await?,
+        Command::Host(HostCmd::Wake { name }) => host_wake(&name).await?,
         Command::Run { cwd, timeout, stdin, json, command } => return run_command(cwd, timeout, stdin, json, command).await,
         Command::Ps { all, json } => ps(&connect().await?, all, json).await?,
         Command::Term(cmd) => return term(cmd).await,
@@ -1124,6 +1127,25 @@ async fn host_ls(json: bool) -> Res<()> {
             format!("연결 안 됨: {}", r["error"].as_str().unwrap_or(""))
         };
         println!("{}  {}  {}  {}", r["id"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""), r["address"].as_str().unwrap_or(""), state);
+    }
+    Ok(())
+}
+
+async fn host_wake(name: &str) -> Res<()> {
+    use thuminal_protocol::{Request, Response};
+    let c = connect().await?;
+    remote::need_minor(&c, thuminal_protocol::WAKE_PROTOCOL_MINOR, "host wake")?;
+    let Response::TailnetHosts { hosts, .. } = c.request(Request::TailnetHosts { refresh: false }).await? else { return Err("데몬이 다른 답을 했다".into()) };
+    let Some(h) = hosts.iter().find(|h| h.name == name || h.node == name) else {
+        let names: Vec<&str> = hosts.iter().filter(|h| h.wakeable).map(|h| h.name.as_str()).collect();
+        let known = if names.is_empty() { "깨울 수 있는 컴퓨터가 없다 (한 번은 함께 켜져 있어야 한다)".into() } else { format!("깨울 수 있는 컴퓨터: {}", names.join(", ")) };
+        return Err(format!("찾지 못했다: {name}. {known}").into());
+    };
+    let Response::HostWoken { by } = c.request(Request::WakeHost { node: h.node.clone() }).await? else { return Err("데몬이 다른 답을 했다".into()) };
+    if by.is_empty() {
+        println!("신호를 보냈지만 {} 와 같은 네트워크에 켜진 컴퓨터가 없어 닿지 않았을 수 있다", h.name);
+    } else {
+        println!("{} 를 깨우는 신호를 보냈다 (같은 네트워크: {})", h.name, by.join(", "));
     }
     Ok(())
 }

@@ -47,7 +47,7 @@ import {
   shortcutLabel,
   useShortcutOverrides,
 } from "./shortcuts";
-import { canOpenScreen, type SettingsSection, useApp, useModel, validProfileAlias, validProfileName } from "./store";
+import { canOpenScreen, canWake, type SettingsSection, useApp, useModel, validProfileAlias, validProfileName } from "./store";
 import { DEFAULT_TERMINAL_FONT, FONT_SIZE_MAX, FONT_SIZE_MIN, fontStack } from "./terminal-font";
 import { currentTheme } from "./theme";
 
@@ -1025,6 +1025,7 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
   useEffect(() => hosts.onChange(setList), [hosts]);
   const registered = (f: TailnetHost) => list.some((h) => h.node === f.node || h.address === f.address);
   const others = (found?.hosts ?? []).filter((f) => !registered(f));
+  const wakeable = (h: RemoteHost) => !!hosts.wake && !!h.node && !!found?.hosts.some((f) => f.node === h.node && canWake(f));
   const stateOf = (h: RemoteHost) => found?.hosts.find((f) => f.node === h.node || f.address === h.address)?.state;
   const add = async (address: string) => {
     setBusy(true);
@@ -1088,6 +1089,11 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
                   원격 제어
                 </button>
               )}
+              {h.state !== "connected" && wakeable(h) && (
+                <button className={button} title="잠자거나 꺼진 컴퓨터를 켜는 신호를 보내요" onClick={() => void model.wake(h.node!, h.name)}>
+                  깨우기
+                </button>
+              )}
               {h.state !== "connected" && (
                 <button className={button} onClick={() => void hosts.reconnect(h.id).catch(model.fail)}>
                   다시 연결
@@ -1131,6 +1137,11 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
                 </>
               }
             >
+              {hosts.wake && canWake(f) && (
+                <button className={button} title="잠자거나 꺼진 컴퓨터를 켜는 신호를 보내요" onClick={() => void model.wake(f.node, f.name)}>
+                  깨우기
+                </button>
+              )}
               {f.state === "ready" && (
                 <button className={button} disabled={busy} onClick={() => void add(f.address)}>
                   추가

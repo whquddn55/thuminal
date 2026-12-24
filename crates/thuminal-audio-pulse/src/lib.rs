@@ -48,7 +48,9 @@ impl Pulse {
     fn socket(&self) -> Option<PathBuf> {
         // 데몬이 로그인 셸 밖에서 떴으면 환경 변수가 비어 있다
         let usual = || std::fs::metadata("/proc/self").map(|m| PathBuf::from(format!("/run/user/{}/pulse/native", m.uid()))).ok().filter(|p| p.exists());
-        self.socket.clone().or_else(pulseaudio::socket_path_from_env).or_else(usual)
+        // 서버를 정해 두었으면 그것만 쓴다. 없다고 다른 서버의 소리를 잡으면 안 된다
+        let chosen = std::env::var_os("PULSE_SERVER").is_some_and(|v| !v.is_empty());
+        self.socket.clone().or_else(pulseaudio::socket_path_from_env).or_else(|| if chosen { None } else { usual() })
     }
 
     /// 소리 서버가 떠 있는가

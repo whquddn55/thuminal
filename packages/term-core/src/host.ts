@@ -240,6 +240,11 @@ export interface RemoteHostsApi {
   reconnect(id: string): Promise<void>;
   /** 그 컴퓨터의 화면을 보고 조작하는 창을 연다. 이미 떠 있으면 앞으로 부른다 (그 데몬 부 버전 `SCREEN_PROTOCOL_MINOR` 부터) */
   openScreen?(id: string): Promise<void>;
+  /**
+   * 잠든 컴퓨터를 깨운다. `node` 는 Tailscale 기기 id (`TailnetHost.wakeable` 인 것만). 이 컴퓨터와 켜져 있는 다른 컴퓨터가 신호를 보낸다.
+   * `by` 는 그 컴퓨터와 같은 네트워크로 보이는 켜진 컴퓨터 이름들. 비었으면 신호가 닿지 않았을 수 있다
+   */
+  wake?(node: string): Promise<{ by: string[] }>;
   /** 목록이나 연결 상태가 바뀔 때마다 목록 전체. 구독하자마자 지금 목록을 한 번 준다 */
   onChange(cb: (hosts: RemoteHost[]) => void): () => void;
   /**

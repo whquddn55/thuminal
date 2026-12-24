@@ -225,7 +225,7 @@ impl Remote {
             fonts: Mutex::new(None),
             proxies: Default::default(),
             push: crate::push::Push::load(home),
-            tailnet: Directory::new(tailnet),
+            tailnet: Directory::new(tailnet, crate::wake::Book::load(home)),
             web_ticket: random_hex(24),
         });
         if fresh {
@@ -615,6 +615,7 @@ fn router(server: Arc<Server>) -> Router {
         .route("/api/check", get(check))
         .route("/api/hello", get(hello))
         .route("/api/peers", get(peers))
+        .route("/api/wake", axum::routing::post(wake))
         .route("/api/fonts", get(fonts))
         .route("/api/font/{id}", get(font))
         .route("/api/file", get(worktree_file))
@@ -652,8 +653,10 @@ async fn hello(State(server): State<Arc<Server>>, caller: Result<Caller, Respons
         return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "app": "thuminal" }))).into_response();
     }
     let device = server.remote.state.lock().unwrap().device.clone();
+    let cards = tokio::task::spawn_blocking(crate::wake::cards).await.unwrap_or_default();
     axum::Json(serde_json::json!({
         "app": "thuminal",
+        "cards": cards,
         "device": device,
         "name": server.workspace.computer_name(),
         "os": std::env::consts::OS,
@@ -661,6 +664,23 @@ async fn hello(State(server): State<Arc<Server>>, caller: Result<Caller, Respons
         "protocol": [thuminal_protocol::PROTOCOL_MAJOR, thuminal_protocol::PROTOCOL_MINOR],
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct WakeBody {
+    macs: Vec<String>,
+}
+
+/// 같은 계정의 다른 컴퓨터가 잠든 컴퓨터를 대신 깨워 달라고 한다. 보내는 것은 정해진 깨우기 신호뿐이다
+async fn wake(caller: Caller, axum::Json(b): axum::Json<WakeBody>) -> Response {
+    if !caller.account {
+        return unauthorized();
+    }
+    let macs: Vec<_> = b.macs.iter().filter_map(|m| crate::wake::parse(m)).collect();
+    if macs.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    axum::Json(serde_json::json!({ "cards": crate::wake::send(&macs).await.len() })).into_response()
 }
 
 /// 폰 앱이 같은 계정의 다른 컴퓨터들을 받아 목록에 넣는다
