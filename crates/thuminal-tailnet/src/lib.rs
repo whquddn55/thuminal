@@ -180,6 +180,39 @@ fn parse_status(json: &[u8]) -> Result<Snapshot, String> {
     Ok(Snapshot { me, peers })
 }
 
+const STATUS_ARGS: &[&str] = &["status", "--json"];
+
+/// 이 실행 파일만 부른다. 권한 있는 도우미가 쓴다. `PATH` · `ProgramFiles` 같은 환경 변수는 사용자가 바꿀 수 있어 보지 않는다
+pub struct TailscaleAt(pub PathBuf);
+
+impl TailscaleAt {
+    pub async fn status(&self) -> Result<Snapshot, String> {
+        parse_status(&self.run(STATUS_ARGS).await?)
+    }
+
+    /// 로그인한 제어 서버의 주소. `status` 에는 없어서 `debug prefs` 를 읽는다. 모양이 바뀌어 읽지 못하면 오류다
+    pub async fn control(&self) -> Result<String, String> {
+        parse_control(&self.run(&["debug", "prefs"]).await?)
+    }
+
+    async fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        match TailscaleCli::run(&self.0, args).await {
+            Ok(out) if !out.stdout.is_empty() => Ok(out.stdout),
+            Ok(out) => Err(format!("Tailscale 상태를 읽지 못했어요: {}", String::from_utf8_lossy(&out.stderr).trim())),
+            Err(e) => Err(format!("Tailscale 상태를 읽지 못했어요: {e}")),
+        }
+    }
+}
+
+fn parse_control(json: &[u8]) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Prefs {
+        #[serde(rename = "ControlURL")]
+        control: String,
+    }
+    serde_json::from_slice::<Prefs>(json).map(|p| p.control).map_err(|e| format!("Tailscale 설정을 읽지 못했어요: {e}"))
+}
+
 /// `tailscale status --json` 을 돌려 읽는다
 pub struct TailscaleCli;
 
@@ -204,10 +237,10 @@ impl TailscaleCli {
         out
     }
 
-    async fn run(bin: &PathBuf) -> std::io::Result<std::process::Output> {
+    async fn run(bin: &PathBuf, args: &[&str]) -> std::io::Result<std::process::Output> {
         let mut cmd = tokio::process::Command::new(bin);
         // macOS 앱 안의 실행 파일은 이것이 있어야 창 대신 CLI 로 돈다
-        cmd.args(["status", "--json"]).env("TAILSCALE_BE_CLI", "1").stdin(std::process::Stdio::null()).kill_on_drop(true);
+        cmd.args(args).env("TAILSCALE_BE_CLI", "1").stdin(std::process::Stdio::null()).kill_on_drop(true);
         // 콘솔 창 없이 (CREATE_NO_WINDOW)
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
@@ -220,7 +253,7 @@ impl Tailnet for TailscaleCli {
         Box::pin(async {
             let mut last = String::from("이 컴퓨터에서 Tailscale을 찾지 못했어요");
             for bin in Self::candidates() {
-                match Self::run(&bin).await {
+                match Self::run(&bin, STATUS_ARGS).await {
                     // 로그인 전이면 종료 코드가 0 이 아니어도 상태 JSON 은 나온다
                     Ok(out) if !out.stdout.is_empty() => return parse_status(&out.stdout),
                     Ok(out) => last = format!("Tailscale 상태를 읽지 못했어요: {}", String::from_utf8_lossy(&out.stderr).trim()),
@@ -274,6 +307,13 @@ mod tests {
         let s = parse_status(STATUS.as_bytes()).unwrap();
         let path = |id: &str| s.peers.iter().find(|p| p.id == id).unwrap().path.clone();
         assert_eq!((path("n2"), path("n3"), path("n5")), (Path::Direct, Path::Relay("tok".into()), Path::Unknown));
+    }
+
+    #[test]
+    fn reads_the_control_server() {
+        assert_eq!(parse_control(br#"{"ControlURL":"https://controlplane.tailscale.com","WantRunning":true}"#).unwrap(), "https://controlplane.tailscale.com");
+        assert!(parse_control(br#"{"WantRunning":true}"#).is_err(), "모르면 모른다고 한다");
+        assert!(parse_control(b"").is_err());
     }
 
     #[test]

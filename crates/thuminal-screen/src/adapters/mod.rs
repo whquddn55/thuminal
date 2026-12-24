@@ -47,7 +47,7 @@ pub fn speakers() -> Arc<dyn AudioOutput> {
     return Arc::new(thuminal_audio_cpal::Speakers);
 }
 
-/// Ctrl+Alt+Del 을 보낼 수 있다. Windows 는 관리자 권한 서비스가 있어야 해서 아직 아니다
+/// 사용자 권한 도우미가 Ctrl+Alt+Del 을 보낼 수 있다. Windows 는 권한 높은 도우미(`service host`)만 된다
 pub const SECURE_ATTENTION: bool = cfg!(target_os = "linux");
 
 /// 주 스레드 · 권한에 까다롭지 않은 OS

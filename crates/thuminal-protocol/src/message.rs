@@ -1073,6 +1073,10 @@ pub enum Request {
         #[serde(default)]
         id: Option<u64>,
     },
+    /// 잠금 화면 · 관리자 승인 창까지 제어할 수 있는지 (minor 31)
+    GetScreenLock,
+    /// 그것을 켜고 끈다. 그 컴퓨터에 관리자 승인 창이 뜨고, 고를 때까지 답하지 않는다. 원격 연결에서는 받지 않는다 (minor 31)
+    SetScreenLock { on: bool },
     /// 이 연결이 화면 도우미(`thuminal-screen host`)다. 뒤로 `ScreenAdmit` · `ScreenKick` 이벤트를 이 연결에만 보낸다 (minor 28)
     ScreenHost,
     /// 도우미가 `ScreenAdmit` 에 답한다: 문을 연 포트와 인증서 지문, 또는 열지 못한 까닭 (minor 28)
@@ -1289,6 +1293,7 @@ pub enum Response {
     ScreenOffer { port: u16, fingerprint: String, ticket: String },
     ScreenStatus { screen: ScreenStatus },
     ScreenAccess { access: ScreenAccess },
+    ScreenLock { lock: ScreenLock },
     /// 새로 등록한 기기와 그 기기가 열 주소들 (주소마다 토큰이 들어 있다. 이 응답에서만 보인다)
     RemotePaired { device: RemoteDevice, urls: Vec<String> },
     Ok,
@@ -1332,6 +1337,8 @@ pub enum Event {
         #[serde(default)]
         id: Option<u64>,
     },
+    /// 도우미에게만: 보던 상대를 모두 닫고 꺼져라. 다음 것은 다른 권한으로 뜬다 (minor 31)
+    ScreenQuit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1492,6 +1499,32 @@ pub struct ScreenAccess {
     /// Windows 방화벽이 Tailscale 로 들어오는 연결을 받는다. Tailscale 이 꺼져 있으면 비운다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound: Option<bool>,
+}
+
+/// 잠금 화면 · 관리자 승인 창까지 보고 조작하게 하는 권한 높은 도우미의 상태 (`GetScreenLock`). 처음에는 꺼져 있다
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenLock {
+    pub state: ScreenLockState,
+    /// 켜면 이 컴퓨터에서 함께 바뀌는 설정. 켜기 전에 스위치 옆에 보인다
+    #[serde(default)]
+    pub notice: Option<String>,
+    /// 켜졌지만 안 되는 것과 그 까닭 (회사 정책이 Ctrl+Alt+Del 을 막았다, 서비스가 답하지 않는다)
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenLockState {
+    /// 이 OS · 설치본에는 없다. 스위치를 보이지 않는다
+    #[default]
+    Unsupported,
+    Off,
+    On,
+    /// 깔린 것이 이 앱보다 옛것(또는 새것)이라 쓰지 않는다. 다시 켜면(`SetScreenLock { on: true }`) 바꾼다
+    Outdated,
+    /// 깔렸지만 돌지 않는다. 그동안은 사용자 권한 도우미를 쓴다
+    Broken,
 }
 
 /// 이 컴퓨터 화면을 보고 있는 상대

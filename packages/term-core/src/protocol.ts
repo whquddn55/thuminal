@@ -325,6 +325,8 @@ export const COMPARE_PROTOCOL_MINOR = 26;
 export const SCREEN_PROTOCOL_MINOR = 28;
 /** 데몬 프로토콜 부 버전이 이 값 이상이어야 원격 제어에 필요한 OS 권한을 보고 묻는다 (`screen_access`) */
 export const ACCESS_PROTOCOL_MINOR = 32;
+/** 데몬 프로토콜 부 버전이 이 값 이상이어야 잠금 화면까지 제어하기(`get_screen_lock` · `set_screen_lock`)가 된다 */
+export const SCREEN_LOCK_PROTOCOL_MINOR = 31;
 /** 데몬이 글 · 키를 틈을 두고 끝까지 넣어 주는(`send_keys`) 부 버전 */
 export const KEYS_PROTOCOL_MINOR = 26;
 
@@ -802,6 +804,21 @@ export interface ScreenAccess {
   input?: boolean;
   /** Windows 방화벽이 Tailscale 로 들어오는 연결을 받는다. Tailscale 이 꺼져 있으면 빠진다 */
   inbound?: boolean;
+}
+
+/**
+ * unsupported: 이 OS · 설치본에는 없다 (스위치를 보이지 않는다) · outdated: 깔린 것이 이 앱과 버전이 달라 쓰지 않는다 (다시 켜면 바꾼다) ·
+ * broken: 깔렸지만 돌지 않는다
+ */
+export type ScreenLockState = "unsupported" | "off" | "on" | "outdated" | "broken";
+
+/** 잠금 화면 · 관리자 승인 창까지 제어하기의 상태 (`get_screen_lock` · `set_screen_lock`, 부 버전 31) */
+export interface ScreenLock {
+  state: ScreenLockState;
+  /** 켜면 이 컴퓨터에서 함께 바뀌는 설정. 켜기 전에 스위치 옆에 보인다 */
+  notice?: string | null;
+  /** 켜졌지만 안 되는 것과 그 까닭 */
+  problem?: string | null;
 }
 
 /**

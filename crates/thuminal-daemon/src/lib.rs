@@ -23,6 +23,7 @@ pub mod push;
 pub mod remote;
 pub mod repo_icon;
 pub mod screen;
+pub mod screen_helper;
 pub mod server;
 pub mod session;
 pub mod shell;
@@ -55,8 +56,8 @@ pub struct DaemonConfig {
     pub web_root: Option<std::path::PathBuf>,
     /// 같은 Tailscale 계정의 기기를 알아보는 길. 없으면 원격 접속은 토큰으로만 연다
     pub tailnet: Option<Arc<dyn tailnet::Tailnet>>,
-    /// 화면 도우미 실행 파일 (`thuminal-screen`). 없으면 원격 제어를 받지 않는다
-    pub screen_helper: Option<std::path::PathBuf>,
+    /// 화면 도우미(`thuminal-screen host`)를 띄우는 길. 없으면 원격 제어를 받지 않는다
+    pub screen_helper: Option<Arc<dyn screen_helper::ScreenHelper>>,
 }
 
 #[derive(Debug, thiserror::Error)]

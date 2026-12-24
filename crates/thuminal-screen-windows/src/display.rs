@@ -14,7 +14,7 @@ use windows::core::{BOOL, PCWSTR};
 
 use crate::awake::Awake;
 use crate::capture::{MonitorCapture, Way};
-use crate::system::{physical, text};
+use crate::system::{hidden, input_desktop, physical, text};
 
 /// 모니터 하나와, 이 OS 에서 그것을 가리키는 것들
 #[derive(Clone)]
@@ -220,6 +220,9 @@ impl Screens {
 
 impl ScreenSource for Screens {
     fn monitors(&self) -> Result<Vec<Monitor>> {
+        if input_desktop().is_none() {
+            return Err(hidden());
+        }
         Ok(displays()?.into_iter().map(|d| d.monitor).collect())
     }
 

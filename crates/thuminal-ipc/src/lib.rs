@@ -15,6 +15,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub type Reader = Box<dyn AsyncRead + Unpin + Send>;
 pub type Writer = Box<dyn AsyncWrite + Unpin + Send>;
 
+#[cfg(windows)]
+mod system;
+#[cfg(windows)]
+pub use system::connect_system;
+
 #[cfg(unix)]
 mod imp {
     use super::*;
@@ -53,6 +58,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
     use std::time::Duration;
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
 
@@ -96,6 +102,12 @@ mod imp {
     }
 
     pub async fn connect(endpoint: &Path) -> io::Result<(Reader, Writer)> {
+        connect_checked(endpoint, |_| Ok(())).await
+    }
+
+    /// 붙은 파이프를 `check` 가 받아들여야 쓴다. 권한 있는 도우미가 상대 데몬의 사용자를 볼 때 쓴다.
+    /// 상대는 이쪽이 누구인지 알기만 할 뿐 이쪽 권한으로 일하지 못한다 (tokio 는 `SECURITY_IDENTIFICATION` 으로 연다)
+    pub async fn connect_checked(endpoint: &Path, check: impl FnOnce(RawHandle) -> io::Result<()>) -> io::Result<(Reader, Writer)> {
         let name = pipe_name(endpoint);
         let mut tries = 0;
         let client = loop {
@@ -108,6 +120,7 @@ mod imp {
                 Err(e) => return Err(e),
             }
         };
+        check(client.as_raw_handle())?;
         let (rd, wr) = tokio::io::split(client);
         Ok((Box::new(rd), Box::new(wr)))
     }
@@ -119,6 +132,8 @@ mod imp {
     }
 }
 
+#[cfg(windows)]
+pub use imp::connect_checked;
 pub use imp::{Listener, connect};
 
 /// 데몬이 내려갈 때 연결 자리를 치운다 (유닉스 소켓 파일. named pipe 는 저절로 없어진다)

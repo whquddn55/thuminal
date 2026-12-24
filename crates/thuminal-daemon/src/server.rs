@@ -406,6 +406,8 @@ impl Server {
                 self.screens.kick(id);
                 Ok(Response::Ok)
             }
+            Request::GetScreenLock => self.screens.lock().await.map(|lock| Response::ScreenLock { lock }).map_err(|message| ErrorBody { code: ErrorCode::Internal, message }),
+            Request::SetScreenLock { on } => self.screens.set_lock(on).await.map(|lock| Response::ScreenLock { lock }).map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message }),
             Request::ScreenHost => {
                 self.screens.join(conn, tx.clone());
                 Ok(Response::Ok)
@@ -829,6 +831,8 @@ fn request_kind(r: &Request) -> &'static str {
         Request::OpenScreen => "open_screen",
         Request::GetScreen => "get_screen",
         Request::SetScreen { .. } => "set_screen",
+        Request::GetScreenLock => "get_screen_lock",
+        Request::SetScreenLock { .. } => "set_screen_lock",
         Request::ScreenAccess { .. } => "screen_access",
         Request::KickScreen { .. } => "kick_screen",
         Request::ScreenHost => "screen_host",
@@ -850,6 +854,7 @@ fn local_only(r: &Request) -> bool {
             | Request::RotateRemoteToken
             | Request::RemoveRemoteDevice { .. }
             | Request::SetScreen { .. }
+            | Request::SetScreenLock { .. }
             | Request::ScreenAccess { ask: Some(_) }
             | Request::KickScreen { .. }
             | Request::ScreenHost
@@ -888,6 +893,8 @@ fn is_slow(r: &Request) -> bool {
             | Request::TailnetHosts { .. }
             | Request::WakeHost { .. }
             | Request::OpenScreen
+            | Request::GetScreenLock
+            | Request::SetScreenLock { .. }
             | Request::ScreenAccess { .. }
             | Request::AgentImages { .. }
             | Request::AgentImage { .. }

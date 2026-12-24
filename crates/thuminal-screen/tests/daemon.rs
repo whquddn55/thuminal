@@ -9,6 +9,7 @@ use thuminal_client::Client;
 #[cfg(not(target_os = "macos"))]
 use thuminal_client::ClientError;
 use thuminal_codec_openh264::OpenH264;
+use thuminal_daemon::screen_helper::UserHelper;
 use thuminal_daemon::{Daemon, DaemonConfig};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::Paths;
@@ -61,7 +62,7 @@ async fn daemon(paths: &Paths, helper: PathBuf) -> Client {
         claude_plugin: None,
         web_root: None,
         tailnet: None,
-        screen_helper: Some(helper),
+        screen_helper: Some(Arc::new(UserHelper(helper))),
     };
     let daemon = Daemon::bind(config).unwrap();
     tokio::spawn(daemon.run());

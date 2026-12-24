@@ -9,6 +9,7 @@ pub mod layout;
 pub mod media;
 pub mod message;
 pub mod paths;
+pub mod screen_service;
 pub mod tickets;
 
 pub use frame::{Frame, FrameError, FrameKind};
@@ -39,10 +40,13 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 28: 원격 제어 (`OpenScreen` · `GetScreen` · `SetScreen` · `KickScreen` 요청, `ScreenWatchersChanged` 이벤트.
 ///     도우미와 데몬 사이: `ScreenHost` · `ScreenListening` · `ScreenWatchers` 요청, `ScreenAdmit` · `ScreenKick` 이벤트)
 /// 30: 잠든 컴퓨터 깨우기 (`WakeHost` 요청, `TailnetHost.wakeable`, `/api/hello` 의 `cards`, `/api/wake`)
+/// 31: 잠금 화면 · 관리자 승인 창까지 제어하기 (`GetScreenLock` · `SetScreenLock` 요청, `ScreenQuit` 이벤트)
 /// 32: 원격 제어에 필요한 OS 권한 (`ScreenAccess` 요청)
 pub const PROTOCOL_MINOR: u32 = 32;
 /// 원격 제어에 필요한 OS 권한 보기 · 묻기(`screen_access` 요청) 부터
 pub const ACCESS_PROTOCOL_MINOR: u32 = 32;
+/// 잠금 화면까지 제어하기(`get_screen_lock` · `set_screen_lock` 요청) 부터
+pub const SCREEN_LOCK_PROTOCOL_MINOR: u32 = 31;
 /// 잠든 컴퓨터 깨우기(`wake_host` 요청, `/api/wake`) 부터
 pub const WAKE_PROTOCOL_MINOR: u32 = 30;
 /// 구조화 claude 채팅 요청 부터 (`ChatSend` · `ChatAnswer` · `ChatControl` · `AgentChatPatch`)

@@ -471,6 +471,13 @@ fn grabs_the_keys_windows_would_take() {
     let board = Board::open(RECT { left: main.x + 100, top: main.y + 100, right: main.x + 500, bottom: main.y + 400 });
     let mut input = WindowsInput::new().unwrap();
     let heard = listen();
+    // 다른 프로그램이 막 창을 띄웠으면 SetForegroundWindow 가 듣지 않는다. 사람처럼 눌러 앞으로 낸다
+    let (x, y) = board.center();
+    input.move_to(main.id, (x - main.x) as f32 / main.width as f32, (y - main.y) as f32 / main.height as f32).unwrap();
+    for down in [true, false] {
+        input.button(MouseButton::Left, down).unwrap();
+    }
+    next(&heard, "뗌", |m| m == WM_LBUTTONUP);
     let code = |c: &str| keys::by_code(c).unwrap().hid;
     let front = || unsafe { GetForegroundWindow() }.0 as isize == board.hwnd;
     assert!(front());

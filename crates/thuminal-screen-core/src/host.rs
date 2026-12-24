@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -16,7 +17,7 @@ use quinn::{Connection, Endpoint, VarInt};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
-use crate::files::{self, Folders};
+use crate::files::{self, AsUser, Folders};
 use crate::nap::nap;
 use crate::rate::Rate;
 use crate::sound::{self, AudioCodec, Cutter};
@@ -40,6 +41,8 @@ const REFINE: u32 = 4;
 const ENCODER_TRIES: u32 = 3;
 /// 모니터를 꽂고 빼는 것을 보는 간격
 const MONITORS_EVERY: Duration = Duration::from_secs(2);
+/// 보는 동안 상대를 다시 확인하는 간격 ([`Guard`])
+const VET_EVERY: Duration = Duration::from_secs(5);
 
 /// 보는 쪽은 0.5초마다 핑을 보낸다. 이만큼 소식이 없으면 길이 멈춘 것이라 눌린 키를 뗀다.
 /// 그대로 두면 이 컴퓨터가 누른 키를 끊길 때까지 되풀이한다 (지우기 키를 누르던 중이면 글이 다 지워진다)
@@ -67,6 +70,16 @@ pub struct Parts {
     pub folders: Folders,
 }
 
+pub type Vetting = Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send>>;
+
+/// 권한 높은 도우미(잠금 화면까지 보는 것)가 더 지키는 것. 표를 주는 데몬은 사용자 권한이라 그 말만 믿지 않는다
+pub struct Guard {
+    /// 이 주소의 상대를 들여도 되나. 표를 받은 뒤와 보는 동안에 묻는다. 확인하지 못했으면 오류여야 한다
+    pub vet: Arc<dyn Fn(IpAddr) -> Vetting + Send + Sync>,
+    /// 받은 파일은 이 권한으로 쓴다
+    pub as_user: AsUser,
+}
+
 /// 지금 보고 있는 상대
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Watcher {
@@ -82,6 +95,7 @@ struct Ticket {
 
 pub struct Host {
     parts: Parts,
+    guard: Option<Guard>,
     tickets: Mutex<HashMap<String, Ticket>>,
     next: AtomicU64,
     watchers: watch::Sender<Vec<Watcher>>,
@@ -91,8 +105,17 @@ pub struct Host {
 
 impl Host {
     pub fn new(parts: Parts) -> Arc<Self> {
+        Self::build(parts, None)
+    }
+
+    pub fn guarded(parts: Parts, guard: Guard) -> Arc<Self> {
+        Self::build(parts, Some(guard))
+    }
+
+    fn build(parts: Parts, guard: Option<Guard>) -> Arc<Self> {
         Arc::new(Self {
             parts,
+            guard,
             tickets: Default::default(),
             next: AtomicU64::new(1),
             watchers: watch::channel(Vec::new()).0,
@@ -116,6 +139,12 @@ impl Host {
             return None;
         }
         tickets.remove(ticket).map(|t| t.name)
+    }
+
+    /// 이 주소로 준 표가 남아 있나
+    fn expects(&self, from: IpAddr) -> bool {
+        let now = Instant::now();
+        self.tickets.lock().unwrap().values().any(|t| t.from == from.to_canonical() && t.until > now)
     }
 
     pub fn watchers(&self) -> watch::Receiver<Vec<Watcher>> {
@@ -148,6 +177,12 @@ impl Host {
     /// 이 문으로 들어오는 연결을 받는다. 문이 닫히면 끝난다
     pub async fn serve(self: Arc<Self>, endpoint: Endpoint) {
         while let Some(incoming) = endpoint.accept().await {
+            // 권한 높은 도우미는 부르지 않은 상대와 말을 섞지 않는다
+            if self.guard.is_some() && !self.expects(incoming.remote_address().ip()) {
+                warn!(event = "screen_uninvited", from = %incoming.remote_address());
+                incoming.refuse();
+                continue;
+            }
             let me = self.clone();
             tokio::spawn(async move {
                 let Ok(conn) = incoming.await else { return };
@@ -177,6 +212,15 @@ impl Host {
             conn.close(VarInt::from_u32(CLOSE_REFUSED), b"ticket");
             return Ok(());
         };
+
+        // 표를 준 뒤에 사정이 바뀌었을 수 있다
+        if let Some(g) = &self.guard
+            && let Err(why) = (g.vet)(conn.remote_address().ip()).await
+        {
+            warn!(event = "screen_refused", from = %conn.remote_address(), why);
+            conn.close(VarInt::from_u32(CLOSE_REFUSED), b"guard");
+            return Ok(());
+        }
 
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         info!(event = "screen_connected", id, from = %conn.remote_address(), viewer = %name, version);
@@ -221,7 +265,8 @@ impl Host {
                 }
             }
         });
-        let receiving = tokio::spawn(files::serve(conn.clone(), self.parts.folders.clone()));
+        let receiving = tokio::spawn(files::serve(conn.clone(), self.parts.folders.clone(), self.guard.as_ref().map(|g| g.as_user.clone())));
+        let vetting = self.guard.as_ref().map(|g| tokio::spawn(keep_vetting(conn.clone(), g.vet.clone())));
         let heard = Arc::new(Mutex::new(Instant::now()));
         let guard = tokio::spawn({
             let (heard, input) = (heard.clone(), input.clone());
@@ -352,6 +397,9 @@ impl Host {
         }
         moves.abort();
         receiving.abort();
+        if let Some(v) = vetting {
+            v.abort();
+        }
         guard.abort();
         watch_monitors.abort();
         writer.abort();
@@ -393,6 +441,23 @@ impl Host {
                 let _ = say.send(ToViewer::Closed { monitor, message });
             })
             .expect("스레드를 만들지 못했다");
+    }
+}
+
+/// 보는 동안에도 들여도 되는 상대인지 본다. 묻는 데 한 번 실패하는 것은 봐주고, 잇달아 두 번이면 끊는다
+async fn keep_vetting(conn: Connection, vet: Arc<dyn Fn(IpAddr) -> Vetting + Send + Sync>) {
+    let mut failed = false;
+    loop {
+        tokio::time::sleep(VET_EVERY).await;
+        match vet(conn.remote_address().ip()).await {
+            Ok(()) => failed = false,
+            Err(_) if !failed => failed = true,
+            Err(why) => {
+                warn!(event = "screen_no_longer_allowed", from = %conn.remote_address(), why);
+                conn.close(VarInt::from_u32(CLOSE_REFUSED), b"guard");
+                return;
+            }
+        }
     }
 }
 

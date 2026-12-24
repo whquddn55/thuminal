@@ -42,6 +42,8 @@ pub struct Identity {
     cert: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
     pub fingerprint: String,
+    /// 붙은 뒤에 상대의 주소가 바뀌어도 받는다. 권한 높은 도우미는 끈다: 들일지 본 주소에서만 와야 한다
+    pub roaming: bool,
 }
 
 impl Identity {
@@ -49,7 +51,7 @@ impl Identity {
         let made = rcgen::generate_simple_self_signed(vec!["thuminal-screen".to_string()]).map_err(ScreenError::other)?;
         let cert = made.cert.der().clone();
         let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
-        Ok(Self { fingerprint: fingerprint(&cert), cert, key })
+        Ok(Self { fingerprint: fingerprint(&cert), cert, key, roaming: true })
     }
 
     /// 이 주소에서 받는다. 포트가 0 이면 빈 포트를 고른다
@@ -62,7 +64,7 @@ impl Identity {
             .map_err(ScreenError::other)?;
         tls.alpn_protocols = vec![ALPN.to_vec()];
         let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).map_err(ScreenError::other)?));
-        config.transport_config(transport());
+        config.transport_config(transport()).migration(self.roaming);
         Endpoint::server(config, addr).map_err(ScreenError::other)
     }
 }

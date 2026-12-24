@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
+use thuminal_daemon::screen_helper::{ScreenHelper, UserHelper};
 use thuminal_daemon::tailnet::TailscaleCli;
 use thuminal_daemon::{Daemon, DaemonConfig, DaemonError};
 use thuminal_engine_ghostty::GhosttyFactory;
@@ -16,6 +17,8 @@ use thuminal_vcs_git::GitCli;
 use tracing_subscriber::EnvFilter;
 
 mod log_file;
+#[cfg(windows)]
+mod screen_service;
 
 #[derive(Parser)]
 #[command(name = "thuminald", about = "thuminal 데몬. 보통은 앱이나 CLI 가 알아서 띄운다.")]
@@ -72,8 +75,18 @@ fn web_root(paths: &Paths) -> Option<PathBuf> {
     dir.ancestors().find(|a| a.join("apps/web/package.json").is_file()).map(|a| a.join("apps/web/dist"))
 }
 
-/// 화면 도우미. 1. `THUMINAL_SCREEN` 2. 이 데몬 옆의 `thuminal-screen`. macOS 는 권한이 붙는 도우미 앱(`.app`)을 먼저 찾는다
-fn screen_helper() -> Option<PathBuf> {
+/// 화면 도우미. Windows 는 잠금 화면까지 보는 서비스가 깔렸으면 그것에 먼저 부탁한다
+fn screen_helper() -> Option<Arc<dyn ScreenHelper>> {
+    let exe = screen_exe()?;
+    let user = Arc::new(UserHelper(exe.clone()));
+    #[cfg(windows)]
+    return Some(Arc::new(screen_service::ServiceHelper { exe, user }));
+    #[cfg(not(windows))]
+    Some(user)
+}
+
+/// 화면 도우미 실행 파일. 1. `THUMINAL_SCREEN` 2. 이 데몬 옆의 `thuminal-screen`. macOS 는 권한이 붙는 도우미 앱(`.app`)을 먼저 찾는다
+fn screen_exe() -> Option<PathBuf> {
     // 화면을 내보낼 수 있는 OS 만. 나머지의 도우미는 띄워도 보낼 화면이 없다
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return None;

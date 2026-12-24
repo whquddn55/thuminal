@@ -1,0 +1,54 @@
+[package]
+name = "thuminal-screen-service"
+description = "잠금 화면 · 관리자 승인 창까지 제어하게 하는 권한 높은 도우미. Windows 는 SYSTEM 서비스다. 권한을 다루는 코드는 모두 여기 둔다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+thuminal-tailnet.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+serde_json.workspace = true
+thuminal-ipc.workspace = true
+thuminal-protocol.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# 실제로 깔아 보는 시험 (tests/installed). 켠 기능은 시험을 빌드할 때만 붙는다
+[target.'cfg(windows)'.dev-dependencies]
+png = "0.18"
+thuminal-codec-openh264.workspace = true
+thuminal-screen-core.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Media_Audio",
+    "Win32_System_Shutdown",
+    "Win32_System_StationsAndDesktops",
+]

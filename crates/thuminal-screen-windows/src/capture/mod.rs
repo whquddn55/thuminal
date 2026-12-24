@@ -6,6 +6,9 @@
 //! 2. DXGI Desktop Duplication: Windows 10 과, 1 이 안 되는 곳.
 //! 3. GDI: GPU 가 없는 VM. 바뀌었는지 알 수 없어 앞 장과 견준다.
 //!
+//! 잠금 화면과 관리자 승인 창은 다른 데스크톱(`Winlogon`)에 있다. 권한 높은 도우미면 스레드를 그리로 옮겨 다시 연다. 1 은 거기서
+//! 되지 않고, 데스크톱이 바뀌어도 알려 주지 않으므로 이름을 스스로 본다.
+//!
 //! 화면이 잠기거나 해상도가 바뀌거나 드라이버가 다시 시작되면 어느 길이든 끊긴다. 그때는 오류로 끝내지 않고 다시 연다.
 
 mod dxgi;
@@ -23,7 +26,7 @@ use windows::core::Interface;
 use crate::cursor::Cursors;
 use crate::display::{Display, find};
 use crate::gpu::{adapters, is_software};
-use crate::system::{com, follow_desktop, physical};
+use crate::system::{USUAL_DESKTOP, com, follow_desktop, hidden, input_desktop, physical};
 
 /// 첫 화면이 이만큼 오지 않으면 다음 길로 간다
 const FIRST: Duration = Duration::from_millis(1200);
@@ -33,6 +36,8 @@ const GRACE: Duration = Duration::from_secs(6);
 const RETRY: Duration = Duration::from_millis(250);
 /// HDR 을 켜고 끄거나 밝기를 바꾸는 것을 보는 간격
 const RECHECK: Duration = Duration::from_secs(2);
+/// 데스크톱이 바뀌었는지 보는 간격
+const LOOK: Duration = Duration::from_millis(100);
 
 /// 잡는 길
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,13 +120,20 @@ pub struct MonitorCapture {
     light: Light,
     lost_at: Option<Instant>,
     checked_at: Instant,
+    /// 잡고 있는 데스크톱의 이름과 마지막으로 본 때
+    desktop: Option<String>,
+    looked_at: Instant,
     cursor: Cursors,
 }
 
 impl MonitorCapture {
     pub fn new(id: u32, only: Option<Way>) -> Result<Self> {
         com();
-        let mut me = Self { id, only, open: None, unseen: true, light: Light::default(), lost_at: None, checked_at: Instant::now(), cursor: Cursors::new() };
+        if !follow_desktop() {
+            return Err(hidden());
+        }
+        let now = Instant::now();
+        let mut me = Self { id, only, open: None, unseen: true, light: Light::default(), lost_at: None, checked_at: now, desktop: None, looked_at: now, cursor: Cursors::new() };
         me.start()?;
         Ok(me)
     }
@@ -132,12 +144,14 @@ impl MonitorCapture {
         let display = find(self.id)?;
         let output = output(&display);
         let mut last = None;
+        self.desktop = input_desktop();
+        let usual = self.desktop.as_deref() == Some(USUAL_DESKTOP);
         let ways = match (self.only, &output) {
             (Some(way), _) => vec![way],
             (None, Some(o)) if !is_software(&o.adapter) => Way::ALL.to_vec(),
             (None, _) => vec![Way::Gdi, Way::Dxgi, Way::Wgc],
         };
-        for way in ways {
+        for way in ways.into_iter().filter(|w| usual || *w != Way::Wgc) {
             let opened = Instant::now();
             let made: Result<Box<dyn Grab>> = match (way, &output) {
                 (Way::Wgc, _) => wgc::Wgc::new(&display, output.as_ref()).map(|g| Box::new(g) as _),
@@ -156,7 +170,7 @@ impl MonitorCapture {
             match first {
                 Ok(g) => {
                     let light = output.as_ref().map(|o| o.light).unwrap_or_default();
-                    info!(event = "screen_capture", monitor = self.id, way = way.name(), hdr = light.0.is_some(), first_ms = opened.elapsed().as_millis() as u64);
+                    info!(event = "screen_capture", monitor = self.id, way = way.name(), desktop = self.desktop, hdr = light.0.is_some(), first_ms = opened.elapsed().as_millis() as u64);
                     self.open = Some((way, g));
                     self.light = light;
                     self.checked_at = Instant::now();
@@ -174,6 +188,15 @@ impl MonitorCapture {
     fn poll(&mut self, timeout: Duration) -> Result<bool> {
         if self.open.is_none() {
             return self.reopen(timeout);
+        }
+        if self.looked_at.elapsed() > LOOK {
+            self.looked_at = Instant::now();
+            let now = input_desktop();
+            if now != self.desktop {
+                info!(event = "screen_desktop_changed", monitor = self.id, from = self.desktop, to = now);
+                (self.open, self.lost_at) = (None, None);
+                return self.reopen(Duration::ZERO);
+            }
         }
         if self.checked_at.elapsed() > RECHECK {
             self.checked_at = Instant::now();
