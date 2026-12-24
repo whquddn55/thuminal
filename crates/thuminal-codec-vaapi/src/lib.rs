@@ -91,6 +91,10 @@ impl VideoEncoder for Either {
         }
         Ok(())
     }
+
+    fn fast(&self) -> bool {
+        self.hard.is_some()
+    }
 }
 
 /// 그림판 차례: 넣을 그림 하나, 되살린 그림 둘(지금 것과 앞 것을 번갈아)

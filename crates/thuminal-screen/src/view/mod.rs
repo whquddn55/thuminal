@@ -455,8 +455,10 @@ impl App {
         }
         let wanted: HashSet<u32> = self.panes.iter().filter_map(|p| p.monitor).collect();
         if let Some(v) = &self.viewer {
+            // 창을 옮길 때마다 다시 열지 않게, 이 컴퓨터에서 가장 빠른 모니터에 맞춘다
+            let rate = self.panes.first().and_then(|p| p.window.available_monitors().filter_map(|m| m.refresh_rate_millihertz()).max());
             for m in wanted.difference(&self.asked) {
-                v.open(*m);
+                v.open(*m, rate.map_or(0, |r| r.div_ceil(1000)));
             }
             for m in self.asked.difference(&wanted) {
                 v.close(*m);

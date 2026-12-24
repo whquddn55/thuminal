@@ -309,10 +309,11 @@ mod live {
         Ok(None)
     }
 
-    /// 창 안 자리(왼쪽 위에서부터 pt)를 모니터 안 0~1 로
+    /// 창 안 자리(왼쪽 위에서부터 pt)를 모니터 안 0~1 로. 해상도를 바꾸면 macOS 가 창을 옮기므로 지금 자리를 본다
     fn spot(x: f64, y: f64) -> (f32, f32) {
         let b = CGDisplayBounds(CGMainDisplayID()).size;
-        (((FRAME.origin.x + x) / b.width) as f32, ((b.height - FRAME.origin.y - FRAME.size.height + y) / b.height) as f32)
+        let f = stage(|s, _| s.window.contentRectForFrameRect(s.window.frame()));
+        (((f.origin.x + x) / b.width) as f32, ((b.height - f.origin.y - f.size.height + y) / b.height) as f32)
     }
 
     fn settle() {
@@ -656,31 +657,40 @@ mod live {
             }
         };
         println!("  할 수 있는 것: {can:?}");
-        viewer.open(m.id);
+        viewer.open(m.id, 0);
         viewer.audio(true);
         let mut child = Command::new("afplay").arg("/System/Library/Sounds/Submarine.aiff").spawn().map_err(text)?;
         let (mut late, mut sounds, mut codec, mut turn, mut bytes) = (Vec::new(), 0, None, 0u32, 0);
-        // 첫 그림이 온 때부터 센다
-        let mut started = None;
-        while started.is_none_or(|t: Instant| t.elapsed() < Duration::from_secs(3)) {
+        // 소식을 기다리지 않고 스스로 창을 바꾼다. 소식이 올 때만 바꾸면, 한 장이 늦는 동안 서로 기다린다
+        let (asked, mut started, mut newest) = (Instant::now(), None::<Instant>, Instant::now());
+        while started.is_none_or(|t| t.elapsed() < Duration::from_secs(3)) {
             let v = (turn % 20) as f64 / 20.0;
             stage(move |s, _| s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(v, 1.0 - v, 0.5, 1.0))));
             turn += 1;
-            let event = next(15_000).inspect_err(|_| {
-                println!("  멈추기 전까지 화면 {}장, 소리 {sounds}조각, {codec:?}, 바뀐 횟수 {turn}", late.len());
+            let limit = if started.is_some() { 2 } else { 10 };
+            if newest.elapsed() > Duration::from_secs(limit) {
                 stacks("mac-stall.txt");
-            })?;
-            match event {
-                Event::Frame(f) => {
-                    started.get_or_insert_with(Instant::now);
-                    bytes += f.bytes;
-                    late.push(f.latency.map_or(0, |l| l.as_micros()));
+                return Err(format!("화면이 {limit}초 동안 오지 않는다. 화면 {}장, 소리 {sounds}조각, {codec:?}, 창을 {turn}번 바꿨다", late.len()));
+            }
+            let until = Instant::now() + Duration::from_millis(16);
+            while let Ok(event) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                match event {
+                    Event::Frame(f) => {
+                        if started.is_none() {
+                            started = Some(Instant::now());
+                            println!("  첫 화면까지 {}ms", asked.elapsed().as_millis());
+                        }
+                        newest = Instant::now();
+                        bytes += f.bytes;
+                        late.push(f.latency.map_or(0, |l| l.as_micros()));
+                    }
+                    Event::Sound(_) => sounds += 1,
+                    Event::Opened { codec: c, .. } => codec = Some(c),
+                    Event::Closed { message, .. } | Event::Notice(message) => return Err(message),
+                    Event::Disconnected(why) => return Err(format!("연결이 끊겼다: {why:?}")),
+                    Event::Cursor(_) => {}
+                    e => println!("  {e:?}"),
                 }
-                Event::Sound(_) => sounds += 1,
-                Event::Opened { codec: c, .. } => codec = Some(c),
-                Event::Closed { message, .. } | Event::Notice(message) => return Err(message),
-                Event::Cursor(_) => {}
-                e => println!("  {e:?}"),
             }
         }
         let _ = child.wait();
@@ -701,10 +711,14 @@ mod live {
             viewer.key(hid, true);
             viewer.key(hid, false);
         }
-        settle();
-        println!("  친 글: {:?}", written());
+        let at = Instant::now();
+        while written() != "ok" && at.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!("  친 글: {:?} ({}ms), 창 {:?}, 온 것 {:?}", written(), at.elapsed().as_millis(), stage(|s, _| s.window.frame()), take_seen());
         if written() != "ok" {
-            return Err("입력이 들어가지 않았다".into());
+            let news: Vec<_> = rx.try_iter().filter(|e| !matches!(e, Event::Frame(_) | Event::Sound(_) | Event::Cursor(_))).collect();
+            return Err(format!("입력이 들어가지 않았다. 입력 소스 {:?}, 소식 {news:?}", source::current()));
         }
 
         // 해상도를 맞추면 그 크기로 오고, 도우미가 끝나면 되돌아간다
@@ -747,8 +761,6 @@ mod live {
         std::thread::sleep(Duration::from_secs(1));
         let after = primary()?;
         println!("  되돌림 {}×{}", after.width, after.height);
-        // 창을 닫아 흐름을 끝까지 본다
-        stage(|s, _| s.window.orderOut(None));
         if (after.width, after.height, after.id) == (m.width, m.height, m.id) { Ok(None) } else { Err("되돌리지 못했다".into()) }
     }
 }

@@ -273,6 +273,10 @@ impl VideoEncoder for Encoder {
         limit(&self.session, bitrate, self.low_latency)
     }
 
+    fn fast(&self) -> bool {
+        self.hardware
+    }
+
     fn name(&self) -> String {
         let how = if self.hardware { "하드웨어" } else { "아무거나" };
         format!("VideoToolbox ({how}, {})", if self.low_latency { "저지연" } else { "실시간" })

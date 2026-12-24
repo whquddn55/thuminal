@@ -170,8 +170,9 @@ impl Viewer {
         let _ = self.say.send(m);
     }
 
-    pub fn open(&self, monitor: u32) {
-        self.send(ToHost::Open { monitor });
+    /// `max_fps` 는 이쪽 모니터의 주사율. 모르면 0
+    pub fn open(&self, monitor: u32, max_fps: u32) {
+        self.send(ToHost::Open { monitor, max_fps });
     }
 
     pub fn close(&self, monitor: u32) {

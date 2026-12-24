@@ -120,7 +120,7 @@ async fn run() {
     let Event::Welcome { monitors, .. } = next(&rx) else { panic!() };
     assert_eq!((monitors[0].width, monitors[0].height), (640, 480));
     assert_eq!(watching(1).await[0].name, "시험 앱");
-    v.open(monitors[0].id);
+    v.open(monitors[0].id, 0);
     while !matches!(next(&rx), Event::Frame(f) if f.picture.width == 640) {}
 
     // 둘째 창은 떠 있는 도우미를 그대로 쓴다
@@ -168,7 +168,7 @@ async fn daemon_launches_the_helper_app() {
     let Event::Welcome { monitors, .. } = next(&rx) else { panic!() };
     eprintln!("모니터: {monitors:?}");
     if let Some(m) = monitors.first() {
-        v.open(m.id);
+        v.open(m.id, 0);
         while !matches!(next(&rx), Event::Frame(f) if (f.picture.width, f.picture.height) == (m.width & !1, m.height & !1)) {}
     } else {
         let Event::NoMonitors { message, waiting } = next(&rx) else { panic!() };

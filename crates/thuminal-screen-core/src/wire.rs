@@ -29,7 +29,12 @@ pub enum ToHost {
         codecs: Vec<Codec>,
     },
     /// 이 모니터를 보내 달라
-    Open { monitor: u32 },
+    Open {
+        monitor: u32,
+        /// 보는 쪽 모니터가 1초에 그릴 수 있는 장수. 0 이면 모른다
+        #[serde(default)]
+        max_fps: u32,
+    },
     Close { monitor: u32 },
     /// 프레임을 놓쳐 앞 프레임 없이 풀리는 것이 필요하다
     KeyFrame { monitor: u32 },
