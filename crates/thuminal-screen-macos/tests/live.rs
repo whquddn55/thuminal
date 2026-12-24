@@ -19,12 +19,15 @@ mod live {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
-    use objc2::rc::Retained;
-    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2::rc::{Allocated, Retained};
+    use objc2::runtime::{AnyClass, NSObject};
+    use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSTextView, NSWindow, NSWindowStyleMask};
-    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-    use objc2_core_graphics::{CGEvent, CGMainDisplayID, CGDisplayBounds};
-    use objc2_foundation::NSString;
+    use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{
+        CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayMode, CGDisplaySetDisplayMode, CGEvent, CGMainDisplayID, kCGDisplayShowDuplicateLowResolutionModes,
+    };
+    use objc2_foundation::{NSArray, NSString};
     use thuminal_audio_opus::Opus;
     use thuminal_codec_openh264::OpenH264;
     use thuminal_screen_core::convert::rgb_at;
@@ -59,7 +62,7 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 10] = [
+            let steps: [(&str, fn() -> Outcome); 11] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
@@ -70,6 +73,7 @@ mod live {
                 ("시스템 단축키 잡기", system_keys),
                 ("해상도", fit),
                 ("끝에서 끝까지", whole),
+                ("배율 2 인 둘째 모니터", second),
             ];
             // 도우미가 무엇을 했는지 함께 본다
             let filter = tracing_subscriber::EnvFilter::new("info,thuminal_screen_core=debug,thuminal_screen_macos=debug");
@@ -740,6 +744,169 @@ mod live {
         rt.block_on(host.shut());
         settle();
         if size() != before { Err(format!("해상도가 되돌아오지 않았다: {:?}", size())) } else { Ok(None) }
+    }
+
+    /// 시험하는 동안만 있는 Retina 모니터. 버리면 빠진다. macOS 가 문서에 적지 않은 클래스라 시험에서만 쓴다
+    struct Plugged {
+        _display: Retained<NSObject>,
+        id: u32,
+    }
+
+    /// 다른 스레드에서 만들고 버린다
+    fn plug() -> Result<Plugged, String> {
+        let class = |name: &std::ffi::CStr| AnyClass::get(name).ok_or("가상 모니터 클래스가 없다");
+        let (about, settings, mode, display) =
+            (class(c"CGVirtualDisplayDescriptor")?, class(c"CGVirtualDisplaySettings")?, class(c"CGVirtualDisplayMode")?, class(c"CGVirtualDisplay")?);
+        let queue = dispatch2::DispatchQueue::new("dev.thuminal.screen.test", None);
+        // SAFETY: 위에서 있는지 본 클래스들이고, 서명은 디버그 빌드의 objc2 가 부를 때마다 실제 메서드와 맞는지 본다
+        unsafe {
+            let a: Retained<NSObject> = msg_send![about, new];
+            let _: () = msg_send![&*a, setQueue: &*queue];
+            let _: () = msg_send![&*a, setName: &*NSString::from_str("시험 모니터")];
+            let _: () = msg_send![&*a, setMaxPixelsWide: 2560u32];
+            let _: () = msg_send![&*a, setMaxPixelsHigh: 1600u32];
+            let _: () = msg_send![&*a, setSizeInMillimeters: CGSize::new(300.0, 188.0)];
+            let _: () = msg_send![&*a, setVendorID: 0x7468u32];
+            let _: () = msg_send![&*a, setProductID: 0x6d6eu32];
+            let _: () = msg_send![&*a, setSerialNum: 7u32];
+            let empty: Allocated<NSObject> = msg_send![display, alloc];
+            let d: Option<Retained<NSObject>> = msg_send![empty, initWithDescriptor: &*a];
+            let d = d.ok_or("가상 모니터를 만들지 못했다")?;
+            let modes: Vec<Retained<NSObject>> = [(2560u32, 1600u32), (1280, 800)]
+                .into_iter()
+                .filter_map(|(w, h)| {
+                    let empty: Allocated<NSObject> = msg_send![mode, alloc];
+                    msg_send![empty, initWithWidth: w, height: h, refreshRate: 60.0f64]
+                })
+                .collect();
+            let c: Retained<NSObject> = msg_send![settings, new];
+            let _: () = msg_send![&*c, setHiDPI: 1u32];
+            let _: () = msg_send![&*c, setModes: &*NSArray::from_retained_slice(&modes)];
+            let ok: bool = msg_send![&*d, applySettings: &*c];
+            let id: u32 = msg_send![&*d, displayID];
+            if ok && id != 0 { Ok(Plugged { _display: d, id }) } else { Err(format!("가상 모니터를 켜지 못했다 ({ok}, {id})")) }
+        }
+    }
+
+    impl Plugged {
+        /// 배율 2 로 둔다
+        fn retina(&self) -> Result<(), String> {
+            // SAFETY: 살아 있는 상수 글이다
+            let all = CFDictionary::<CFString, CFType>::from_slices(&[unsafe { kCGDisplayShowDuplicateLowResolutionModes }], &[CFBoolean::new(true)]);
+            // SAFETY: 문서가 정한 열쇠 하나를 담은 사전이고, 이 배열에는 CGDisplayMode 만 들어 있다
+            let modes = unsafe { CGDisplayCopyAllDisplayModes(self.id, Some(all.as_opaque())).map(|l| CFRetained::cast_unchecked::<CFArray<CGDisplayMode>>(l)) }.ok_or("해상도 목록이 없다")?;
+            let size = |m: &CGDisplayMode| (CGDisplayMode::pixel_width(Some(m)), CGDisplayMode::width(Some(m)));
+            println!("  해상도 (화소, 점): {:?}", modes.iter().map(|m| size(&m)).collect::<Vec<_>>());
+            let two = modes.iter().filter(|m| size(m).0 == size(m).1 * 2).max_by_key(|m| size(m).0).ok_or("배율 2 인 해상도가 없다")?;
+            // SAFETY: 이 모니터가 준 모드다
+            let done = unsafe { CGDisplaySetDisplayMode(self.id, Some(&two), None) };
+            if done.0 == 0 { Ok(()) } else { Err(format!("해상도를 바꾸지 못했다 ({})", done.0)) }
+        }
+    }
+
+    fn monitors_become(count: usize) -> Result<Vec<Monitor>, String> {
+        let at = Instant::now();
+        loop {
+            let now = Screens.monitors().map_err(text)?;
+            if now.len() == count || at.elapsed() > Duration::from_secs(5) {
+                return if now.len() == count { Ok(now) } else { Err(format!("모니터가 {count}개가 되지 않는다: {now:?}")) };
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Retina 모니터를 하나 더 꽂아 자리 · 화소 · 포인터 · 키가 맞는지, 뺐다 꽂아도 이어지는지
+    fn second() -> Outcome {
+        if input()?.is_none() || !access::now().screen {
+            return Ok(Some("권한이 없다".into()));
+        }
+        let before = Screens.monitors().map_err(text)?.len();
+        let plugged = match plug() {
+            Ok(p) => p,
+            Err(why) => return Ok(Some(why)),
+        };
+        monitors_become(before + 1)?;
+        if let Err(why) = plugged.retina() {
+            return Ok(Some(why));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        let all = monitors_become(before + 1)?;
+        for m in &all {
+            println!("  {m:?}");
+        }
+        let bounds = CGDisplayBounds(plugged.id);
+        println!("  둘째의 자리 (점) {bounds:?}");
+        let m = all.iter().find(|m| !m.primary).ok_or("둘째 모니터가 없다")?.clone();
+        if (m.scale, m.width, m.x) != (2.0, bounds.size.width as u32 * 2, bounds.origin.x as i32 * 2) {
+            return Err("배율이나 자리가 다르다".into());
+        }
+
+        // 창을 그리로 옮긴다. AppKit 은 주 모니터의 왼쪽 아래에서부터 센다
+        let corner = CGPoint::new(bounds.origin.x + 100.0, screen_height() - bounds.origin.y - bounds.size.height + 100.0);
+        let [r, g, b] = COLOR.map(|c| c as f64 / 255.0);
+        stage(move |s, _| {
+            s.window.setFrameOrigin(corner);
+            s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)));
+            s.text.setString(&NSString::from_str(""));
+        });
+        settle();
+        let (inside, scale) = stage(|s, _| (s.window.contentRectForFrameRect(s.window.frame()), s.window.backingScaleFactor()));
+        // 창 내용의 왼쪽 위. 화면 공간의 점, 아래로 커진다
+        let top = CGPoint::new(inside.origin.x, screen_height() - inside.origin.y - inside.size.height);
+        let mut c = Screens.open(m.id).map_err(text)?;
+        let (w, h, rgba) = shot(c.as_mut(), "mac-retina.png")?;
+        let (px, py) = ((top.x - bounds.origin.x + 480.0) * 2.0, (top.y - bounds.origin.y + 180.0) * 2.0);
+        let i = ((py as u32 * w + px as u32) * 4) as usize;
+        println!("  그림 {w}×{h}, 창 배율 {scale}, 창 색 {:?} (넣은 것 {COLOR:?})", &rgba[i..i + 3]);
+        if (w, h) != (m.width, m.height) || rgba[i..i + 3].iter().zip(COLOR).any(|(a, b)| a.abs_diff(b) > 4) {
+            return Err("그림이 다르다".into());
+        }
+
+        let mut to = MacInput::new().map_err(text)?;
+        let whole = |x: f64, y: f64| (((top.x - bounds.origin.x + x) / bounds.size.width) as f32, ((top.y - bounds.origin.y + y) / bounds.size.height) as f32);
+        let (x, y) = whole(160.0, 180.0);
+        to.move_to(m.id, x, y).map_err(text)?;
+        settle();
+        let at = CGEvent::location(CGEvent::new(None).as_deref());
+        // 보는 창이 끌어 놓을 자리를 묻는 셈법 (`view/pointer/macos.rs`): 창 안 화소
+        let within = (at.x * scale - top.x * scale, at.y * scale - top.y * scale);
+        println!("  포인터 {at:?}, 창 안 화소 {within:?} (넣은 것 320, 360)");
+        if (within.0 - 320.0).abs() > 2.0 || (within.1 - 360.0).abs() > 2.0 {
+            return Err("포인터가 다른 자리에 있다".into());
+        }
+        to.button(MouseButton::Left, true).map_err(text)?;
+        to.button(MouseButton::Left, false).map_err(text)?;
+        settle();
+        for code in ["KeyT", "KeyW", "KeyO"] {
+            tap(&mut to, code)?;
+        }
+        settle();
+        println!("  친 글: {:?}", written());
+        if written() != "two" {
+            return Err("둘째 모니터의 창에 글이 들어가지 않는다".into());
+        }
+        if let Some(p) = c.cursor() {
+            println!("  글 위의 포인터 {}×{} 끝 ({}, {})", p.width, p.height, p.hot_x, p.hot_y);
+            save("mac-cursor-retina.png", p.width as u32, p.height as u32, &p.rgba);
+        }
+
+        // 뺐다 다시 꽂는다. 번호가 같고, 열어 둔 화면이 이어져야 한다
+        drop(plugged);
+        monitors_become(before)?;
+        let gone = Instant::now();
+        while gone.elapsed() < Duration::from_secs(2) {
+            c.next(Duration::from_millis(50)).map_err(|e| format!("모니터를 빼자마자 끝났다: {e}"))?;
+        }
+        let back = plug()?;
+        let again = monitors_become(before + 1)?;
+        let same = again.iter().any(|n| n.id == m.id);
+        let (at, mut came) = (Instant::now(), false);
+        while !came && at.elapsed() < Duration::from_secs(8) {
+            came = c.next(Duration::from_millis(100)).map_err(|e| format!("다시 꽂아도 이어지지 않는다: {e}"))?.is_some();
+        }
+        println!("  다시 꽂은 뒤: 번호 같음 {same}, 화면이 이어짐 {came} ({}ms)", at.elapsed().as_millis());
+        drop(back);
+        if same && came { Ok(None) } else { Err("뺐다 꽂으면 이어지지 않는다".into()) }
     }
 
     /// 모든 스레드가 어디에 있는지 남긴다
