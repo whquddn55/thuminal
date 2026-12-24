@@ -21,7 +21,9 @@ use crate::keys::{Keyboard, modifier_flag, virtual_key};
 const SETTLE: Duration = Duration::from_secs(1);
 /// 직접 고른 뒤 바뀌기를 기다리는 한도
 const PICKED: Duration = Duration::from_millis(300);
-/// 이만큼 잇달아 듣지 않은 단축키는 다른 앱이 가로챈 것으로 보고, 한동안 누르지 않는다
+/// 다시 눌러 바뀐 뒤, 앞의 것이 늦게 들어 도로 뒤집혔는지 보기까지
+const TWICE: Duration = Duration::from_millis(150);
+/// 한/영을 이만큼 잇달아 눌러도 듣지 않은 단축키는 다른 앱이 가로챈 것으로 보고, 한동안 누르지 않는다
 const GIVE_UP: u32 = 2;
 const REST: Duration = Duration::from_secs(60);
 /// 직접 고른 뒤, 늦게 들은 단축키가 도로 뒤집었는지 보기까지
@@ -226,15 +228,14 @@ impl Switcher {
         let missed = self.missed.filter(|(s, ..)| Some(*s) == shortcut);
         let resting = missed.is_some_and(|(_, n, at)| n >= GIVE_UP && at.elapsed() < REST);
         if let Some(s) = shortcut.filter(|_| !resting) {
-            // macOS 는 키를 뗀 뒤에 바꾼다. 바뀌기 전에 다음 글자를 넣으면 옛 소스로 들어가므로 이 스레드(입력 전부)를 세운다
-            keyboard.chord(s.flags, s.key)?;
-            let Some(before) = &before else { return Ok(()) };
-            if wait_change(before, SETTLE) {
+            let Some(before) = &before else { return keyboard.chord(s.flags, s.key) };
+            let gone = missed.map_or(0, |(_, n, _)| n);
+            if strike(keyboard, s, before, gone < GIVE_UP)? {
                 self.missed = None;
                 self.remember(before);
                 return Ok(());
             }
-            self.missed = Some((s, missed.map_or(0, |(_, n, _)| n) + 1, Instant::now()));
+            self.missed = Some((s, gone + 1, Instant::now()));
         }
         drop(lent);
         let Some(before) = before else { return Ok(()) };
@@ -265,6 +266,31 @@ impl Switcher {
             self.other = Some(before.into());
         }
     }
+}
+
+/// 단축키를 누르고 바뀔 때까지 기다린다. macOS 는 키를 뗀 뒤에 바꾼다. 바뀌기 전에 다음 글자를 넣으면 옛 소스로 들어가므로
+/// 이 스레드(입력 전부)를 세운다. macOS 가 드물게 단축키를 흘려(CI 의 TextEdit 에서 수백 번에 한 번) `again` 이면 다시 누른다
+fn strike(keyboard: &Keyboard, s: Shortcut, before: &str, again: bool) -> Result<bool> {
+    let mut lost = false;
+    for _ in 0..if again { 3 } else { 1 } {
+        keyboard.chord(s.flags, s.key)?;
+        if !wait_change(before, SETTLE) {
+            if lost {
+                return Ok(false);
+            }
+            lost = true;
+            continue;
+        }
+        if !lost {
+            return Ok(true);
+        }
+        nap(TWICE);
+        if current().is_some_and(|now| now != before) {
+            tracing::info!(event = "shortcut_struck_again");
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn wait_change(before: &str, limit: Duration) -> bool {
