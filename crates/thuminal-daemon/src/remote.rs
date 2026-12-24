@@ -46,6 +46,7 @@ use crate::tailnet::{Directory, Tailnet};
 
 /// 원격 접속 기본 포트
 pub use thuminal_tailnet::DEFAULT_PORT;
+use thuminal_tailnet::is_tailnet;
 /// 웹소켓 메시지 하나를 이만큼 보내지 못하면 연결이 끊긴 것으로 친다 (느린 망에서 큰 저장본을 보내는 시간보다 넉넉히)
 const SEND_STALL: Duration = Duration::from_secs(60);
 
@@ -1021,19 +1022,6 @@ pub(crate) fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).expect("OS 난수를 얻지 못했다");
     buf.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn is_tailnet(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            o[0] == 100 && (o[1] & 0xc0) == 64
-        }
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
-        }
-    }
 }
 
 /// 이 컴퓨터의 네트워크 주소들 (루프백·링크 로컬 빼고)

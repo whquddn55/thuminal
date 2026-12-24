@@ -40,13 +40,18 @@ impl Output {
             if info.crtc == 0 {
                 break;
             }
+            let now = c.randr_get_crtc_info(info.crtc, res.config_timestamp).map_err(failed)?.reply().map_err(failed)?;
+            // 출력 하나를 나눠 만든 모니터(`xrandr --setmonitor`)는 해상도를 바꿔도 크기가 그대로다
+            if (now.width, now.height) != (m.width, m.height) {
+                break;
+            }
             let label = String::from_utf8_lossy(&info.name).to_lowercase();
             return Ok(Self {
                 id,
                 is_virtual: VIRTUAL.iter().any(|v| label.starts_with(v)),
                 modes: res.modes.iter().filter(|m| info.modes.contains(&m.id)).copied().collect(),
                 crtc: info.crtc,
-                now: c.randr_get_crtc_info(info.crtc, res.config_timestamp).map_err(failed)?.reply().map_err(failed)?,
+                now,
             });
         }
         Err(ScreenError::Unavailable("이 모니터는 해상도를 바꿀 수 없어요".into()))

@@ -199,7 +199,8 @@ async fn watches_and_controls_two_monitors() {
     let (viewer, seen) = view(addr, &fingerprint, "표").await;
 
     let (monitors, can) = seen.wait("환영", |e| if let Event::Welcome { monitors, can, .. } = e { Some((monitors, can)) } else { None });
-    assert!(can.fit && can.audio && can.secure_attention);
+    // 출력 하나를 나눠 만든 모니터라 해상도는 맞출 수 없다
+    assert!(!can.fit && can.audio && can.secure_attention);
     assert_eq!(monitors.iter().map(|m| (m.x, m.width, m.primary)).collect::<Vec<_>>(), [(0, 600, false), (600, 400, true)]);
     let (left, right) = (monitors[0].id, monitors[1].id);
     watchers.wait_for(|w| w.len() == 1 && w[0].name == "내 맥").await.unwrap();

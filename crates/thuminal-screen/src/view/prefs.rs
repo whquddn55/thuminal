@@ -22,6 +22,14 @@ impl Quality {
             Quality::Low => 3_000_000,
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Quality::Auto => "자동",
+            Quality::Medium => "보통 (최대 8Mbps)",
+            Quality::Low => "데이터 절약 (최대 3Mbps)",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

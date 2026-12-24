@@ -47,6 +47,8 @@ const GREET: Duration = Duration::from_secs(3);
 const REGRAB: Duration = Duration::from_millis(200);
 /// 상대가 이만큼 답이 없으면 막대에 알린다
 const QUIET: Duration = Duration::from_secs(2);
+/// 이만큼 새 그림이 없으면 멈춘 화면이다
+const STILL: Duration = Duration::from_secs(2);
 /// 알림이 떠 있는 시간
 const TOAST: Duration = Duration::from_secs(4);
 
@@ -149,6 +151,8 @@ struct Pane {
     pointer: Option<PhysicalPosition<f64>>,
     /// 그림 위에서 눌러 상대에게 보낸 단추. 밖에서 떼도 상대에게 뗐다고 알린다
     buttons: HashSet<MouseButton>,
+    /// 지금 누르고 있는 단추를 막대에서 눌렀다
+    pressed_ui: bool,
     focused: bool,
     grabbed: bool,
     /// 막대가 차지한 자리 (논리 픽셀)
@@ -158,6 +162,9 @@ struct Pane {
     bar_from: Option<Instant>,
     repaint_at: Option<Instant>,
     latency: Latency,
+    still: bool,
+    /// 해상도를 바꿔 달라고 했다. 다음 그림의 모양에 창을 맞춘다
+    follow_size: bool,
     codec: Option<Codec>,
     flow: Flow,
 }
@@ -168,8 +175,8 @@ struct Flow {
     count: u32,
     bytes: usize,
     since: Option<Instant>,
-    /// (프레임 수, Mbps)
-    shown: Option<(u32, f32)>,
+    /// (프레임 수, Mbps) 와 잰 때
+    shown: Option<(u32, f32, Instant)>,
 }
 
 impl Flow {
@@ -179,9 +186,15 @@ impl Flow {
         self.count += count;
         self.bytes += bytes;
         if took >= 1.0 {
-            // 오래 멈춘 화면이 다시 움직이면 쉰 시간까지 나눠져 작게 나온다. 다음 1초가 바로잡는다
-            *self = Self { shown: Some(((self.count as f32 / took).round() as u32, self.bytes as f32 * 8.0 / took / 1e6)), since: Some(Instant::now()), ..Default::default() };
+            // 멈춰 있던 화면이 다시 움직이면 쉰 시간까지 나눠져 작게 나온다. 그것은 버리고 다음 1초를 본다
+            let shown = (took < 2.0).then(|| ((self.count as f32 / took).round() as u32, self.bytes as f32 * 8.0 / took / 1e6, Instant::now()));
+            *self = Self { shown, since: Some(Instant::now()), ..Default::default() };
         }
+    }
+
+    /// 멈춘 화면이면 `None`. 바뀌는 것이 없으면 프레임도 오지 않는다
+    fn now(&self) -> Option<(u32, f32)> {
+        self.shown.filter(|(.., at)| at.elapsed() < STILL).map(|(fps, mbps, _)| (fps, mbps))
     }
 }
 
@@ -190,18 +203,31 @@ impl Flow {
 struct Latency {
     sum: Duration,
     count: u32,
-    shown: Option<u32>,
+    shown: Option<(u32, Instant)>,
     since: Option<Instant>,
+    /// 첫 그림은 인코더를 켜는 시간이 들어 늘 늦다. 세지 않는다
+    begun: bool,
 }
 
 impl Latency {
     fn add(&mut self, l: Duration) {
+        if !std::mem::replace(&mut self.begun, true) {
+            return;
+        }
         self.sum += l;
         self.count += 1;
         let since = *self.since.get_or_insert_with(Instant::now);
         if self.shown.is_none() || since.elapsed() > Duration::from_millis(500) {
-            *self = Self { shown: Some((self.sum / self.count).as_millis() as u32), since: Some(Instant::now()), ..Default::default() };
+            let now = Instant::now();
+            *self = Self { shown: Some(((self.sum / self.count).as_millis() as u32, now)), since: Some(now), begun: true, ..Default::default() };
         }
+    }
+}
+
+impl Latency {
+    /// 멈춘 화면이면 `None`
+    fn now(&self) -> Option<u32> {
+        self.shown.filter(|(_, at)| at.elapsed() < STILL).map(|(ms, _)| ms)
     }
 }
 
@@ -224,6 +250,7 @@ impl Pane {
             message: None,
             pointer: None,
             buttons: HashSet::new(),
+            pressed_ui: false,
             focused: false,
             grabbed: false,
             bar: None,
@@ -231,6 +258,8 @@ impl Pane {
             bar_from: None,
             repaint_at: None,
             latency: Latency::default(),
+            still: true,
+            follow_size: false,
             codec: None,
             flow: Flow::default(),
         })
@@ -255,9 +284,9 @@ impl Pane {
         if let Some((w, h)) = self.canvas.picture_size() {
             out.push(format!("{w}×{h}"));
         }
-        if let Some((fps, mbps)) = self.flow.shown {
-            out.push(format!("{fps}fps"));
-            out.push(format!("{mbps:.1}Mbps"));
+        match self.flow.now() {
+            Some((fps, mbps)) => out.extend([format!("{fps}fps"), format!("{mbps:.1}Mbps")]),
+            None => out.push("멈춘 화면".into()),
         }
         if let Some(c) = self.codec {
             out.push(match c {
@@ -340,9 +369,13 @@ impl App {
 
     /// 이 컴퓨터 화면의 85% 안에서 상대 모니터를 되도록 1:1 로 담는 창 크기
     fn good_size(&self, events: &ActiveEventLoop, monitor: Option<u32>) -> PhysicalSize<u32> {
+        let wanted = self.monitors.iter().find(|m| Some(m.id) == monitor).map_or((1920, 1080), |m| (m.width, m.height));
+        Self::size_for(events, wanted)
+    }
+
+    fn size_for(events: &ActiveEventLoop, wanted: (u32, u32)) -> PhysicalSize<u32> {
         let Some(mine) = events.primary_monitor().or_else(|| events.available_monitors().next()) else { return PhysicalSize::new(1280, 720) };
         let (screen, bar) = (mine.size(), (f64::from(bar::HEIGHT) * mine.scale_factor()).round() as u32);
-        let wanted = self.monitors.iter().find(|m| Some(m.id) == monitor).map_or((1920, 1080), |m| (m.width, m.height));
         let room = Area { x: 0.0, y: 0.0, width: screen.width as f32 * 0.85, height: screen.height as f32 * 0.85 - bar as f32 };
         let fit = if wanted.0 as f32 <= room.width && wanted.1 as f32 <= room.height { (wanted.0, wanted.1) } else { (room.fit(wanted).width as u32, room.fit(wanted).height as u32) };
         PhysicalSize::new(fit.0, fit.1 + bar)
@@ -498,8 +531,9 @@ impl App {
             }
             Action::Fullscreen => self.spread(events, i),
             Action::Fit(on) => {
-                let p = &self.panes[i];
+                let p = &mut self.panes[i];
                 let (Some(v), Some(id)) = (&self.viewer, p.monitor) else { return };
+                p.follow_size = true;
                 if on {
                     let (w, h) = p.mine();
                     v.fit(id, w, h);
@@ -577,12 +611,12 @@ impl App {
             let fitted = self.fitted.get(&m.id).map_or(String::new(), |(w, h)| format!(" · {w}×{h}에 맞춤"));
             out.push(format!("모니터 {}: {}×{} {:.0}Hz 배율 {}{fitted}", i + 1, m.width, m.height, m.refresh, m.scale));
             for p in self.panes.iter().filter(|p| p.monitor == Some(m.id)) {
-                let late = p.latency.shown.map_or(String::new(), |ms| format!(" · 지연 {ms}ms"));
+                let late = p.latency.now().map_or(String::new(), |ms| format!(" · 지연 {ms}ms"));
                 out.push(format!("  받는 화면: {}{late}", p.stats()));
                 out.extend(p.message.as_ref().map(|m| format!("  오류: {m}")));
             }
         }
-        out.push(format!("화질: {:?} · 소리: {}", self.prefs.quality, if !self.can.audio { "없음" } else if self.prefs.sound { "켬" } else { "끔" }));
+        out.push(format!("화질: {} · 소리: {}", self.prefs.quality.label(), if !self.can.audio { "없음" } else if self.prefs.sound { "켬" } else { "끔" }));
         out.join("\n")
     }
 
@@ -653,9 +687,12 @@ impl App {
                 self.monitors = monitors;
                 self.arrange();
             }
-            Event::Opened { monitor, codec, .. } => {
+            Event::Opened { monitor, codec, width, height } => {
                 for p in self.panes.iter_mut().filter(|p| p.monitor == Some(monitor)) {
                     p.codec = Some(codec);
+                    if std::mem::take(&mut p.follow_size) && !p.fullscreen() {
+                        let _ = p.window.request_inner_size(Self::size_for(events, (width, height)));
+                    }
                     p.message = None;
                 }
             }
@@ -705,6 +742,7 @@ impl App {
             elsewhere: &elsewhere,
             prefs: self.prefs,
             fullscreen: p.fullscreen(),
+            height: p.canvas.size().1 as f32 / p.window.scale_factor() as f32,
             bar: p.bar_shown(),
             mixed: self.mixed,
             can: self.can,
@@ -713,7 +751,7 @@ impl App {
             path: &self.path,
             stats: &stats,
             toast: self.toast.as_ref().map(|(t, _)| t.as_str()),
-            latency_ms: p.latency.shown,
+            latency: p.latency.now().map(|ms| (ms, true)).or_else(|| self.viewer.as_ref().map(|v| ((v.rtt().as_millis() as u32).max(1), false))),
             quiet: self.quiet,
             message: p.message.as_deref(),
             has_picture: p.canvas.picture_size().is_some(),
@@ -788,9 +826,22 @@ impl ApplicationHandler<Wake> for App {
         // 키는 모두 상대 것이다. 막대에는 글을 쓰는 칸이 없다
         if !matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::RedrawRequested) {
             let p = &mut self.panes[i];
-            let was = p.over_ui();
-            let r = p.input.on_window_event(&p.window, &event);
-            if r.repaint && (was || p.over_ui() || self.status != Status::Live) {
+            let mut ui = self.status != Status::Live || p.over_ui();
+            if let WindowEvent::CursorMoved { position, .. } = &event {
+                p.pointer = Some(*position);
+                ui |= p.over_ui();
+            }
+            // 상대 화면에서 누른 것은 막대에 넘기지 않는다. 넘기면 다음에 그릴 때 포인터가 가 있는 단추가 눌린 것이 된다
+            let pass = match &event {
+                WindowEvent::MouseInput { state: ElementState::Pressed, .. } => {
+                    p.pressed_ui = ui;
+                    ui
+                }
+                WindowEvent::MouseInput { .. } => std::mem::take(&mut p.pressed_ui),
+                WindowEvent::CursorMoved { .. } | WindowEvent::MouseWheel { .. } => ui,
+                _ => true,
+            };
+            if pass && p.input.on_window_event(&p.window, &event).repaint && ui {
                 p.window.request_redraw();
             }
         }
@@ -822,7 +873,6 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => self.key(events, i, &event),
             WindowEvent::CursorMoved { position, .. } => {
                 let p = &mut self.panes[i];
-                p.pointer = Some(position);
                 p.follow_bar();
                 if let (Some(v), Some(m)) = (&self.viewer, p.monitor) {
                     // 누른 채 끌면 그림 밖에서도 끝에 붙어 따라간다
@@ -894,6 +944,12 @@ impl ApplicationHandler<Wake> for App {
         let toast = self.toast.as_ref().map(|(_, until)| *until);
         let mut next: Option<Instant> = [self.viewer.as_ref().map(|_| now + QUIET / 4), toast].into_iter().flatten().min();
         for p in &mut self.panes {
+            // 화면이 멈추면 그릴 일이 없어 막대의 숫자도 옛것으로 남는다
+            let still = p.latency.now().is_none();
+            if still != p.still {
+                p.still = still;
+                p.window.request_redraw();
+            }
             if p.bar_from.is_some_and(|t| t <= now) {
                 p.bar_from = None;
                 p.bar_until = Some(now + HIDE);
