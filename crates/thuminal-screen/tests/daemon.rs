@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use thuminal_client::{Client, ClientError};
 use thuminal_codec_openh264::OpenH264;
+use thuminal_daemon::screen_helper::UserHelper;
 use thuminal_daemon::{Daemon, DaemonConfig};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::Paths;
@@ -76,7 +77,7 @@ async fn run() {
         claude_plugin: None,
         web_root: None,
         tailnet: None,
-        screen_helper: Some(env!("CARGO_BIN_EXE_thuminal-screen").into()),
+        screen_helper: Some(Arc::new(UserHelper(env!("CARGO_BIN_EXE_thuminal-screen").into()))),
     };
     let daemon = Daemon::bind(config).unwrap();
     tokio::spawn(daemon.run());

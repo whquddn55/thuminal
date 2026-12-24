@@ -11,14 +11,21 @@ use thuminal_protocol::{Event, Request, ScreenWatcher};
 use thuminal_screen_core::host::{Host, Parts};
 use thuminal_screen_core::net::Identity;
 use tokio::sync::broadcast::error::RecvError;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::adapters;
 
+/// 데몬이 들이라고 한 상대
+pub struct Admit {
+    pub ticket: String,
+    pub from: IpAddr,
+    pub listen: IpAddr,
+    pub name: String,
+}
+
 #[tokio::main]
 pub async fn run(paths: Paths) -> Result<(), String> {
-    let text = |e: &dyn std::fmt::Display| e.to_string();
-    let client = Client::connect(&paths, "screen").await.map_err(|e| text(&e))?;
+    let client = Client::connect(&paths, "screen").await.map_err(|e| e.to_string())?;
     let host = Host::new(Parts {
         screen: adapters::screen(),
         input: adapters::input(),
@@ -27,15 +34,20 @@ pub async fn run(paths: Paths) -> Result<(), String> {
         secure_attention: adapters::SECURE_ATTENTION,
         folders: Arc::new(adapters::folder),
     });
-    let identity = Identity::generate().map_err(|e| text(&e))?;
+    let identity = Identity::generate().map_err(|e| e.to_string())?;
+    // 데몬과 같은 권한이라 데몬이 본 것으로 충분하다
+    serve(client, host, identity, async |_| Ok(()), asked_to_end()).await
+}
+
+/// 데몬이 주는 표를 받고 문을 연다. `vet` 이 거절한 상대는 까닭을 돌려준다. 데몬이 꺼지거나 `ended` 가 끝나면 모두 닫고 돌아온다
+pub async fn serve(client: Client, host: Arc<Host>, identity: Identity, vet: impl AsyncFn(&mut Admit) -> Result<(), String>, ended: impl Future<Output = ()>) -> Result<(), String> {
     // 자기를 알리기 전에 듣기 시작해야 첫 표를 놓치지 않는다
     let mut events = client.events();
-    client.request(Request::ScreenHost).await.map_err(|e| text(&e))?;
+    client.request(Request::ScreenHost).await.map_err(|e| e.to_string())?;
     info!(event = "screen_host_ready");
 
     let mut doors: HashMap<IpAddr, u16> = HashMap::new();
     let mut watchers = host.watchers();
-    let ended = asked_to_end();
     tokio::pin!(ended);
     loop {
         tokio::select! {
@@ -50,6 +62,13 @@ pub async fn run(paths: Paths) -> Result<(), String> {
             }
             event = events.recv() => match event {
                 Ok(Event::ScreenAdmit { ticket, from, listen, name }) => {
+                    let mut admit = Admit { ticket, from, listen, name };
+                    if let Err(why) = vet(&mut admit).await {
+                        warn!(event = "screen_admit_refused", %from, %listen, why);
+                        let _ = client.request(Request::ScreenListening { ticket: admit.ticket, port: 0, fingerprint: String::new(), error: Some(why) }).await;
+                        continue;
+                    }
+                    let Admit { ticket, from, listen, name } = admit;
                     host.admit(ticket.clone(), from, name);
                     let opened = match doors.get(&listen) {
                         Some(port) => Ok(*port),
@@ -68,6 +87,7 @@ pub async fn run(paths: Paths) -> Result<(), String> {
                     let _ = client.request(reply).await;
                 }
                 Ok(Event::ScreenKick { id }) => host.kick(id),
+                Ok(Event::ScreenQuit) => break,
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             }

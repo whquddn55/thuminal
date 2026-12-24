@@ -6867,6 +6867,7 @@ version = "0.3.4"
 dependencies = [
  "tempfile",
  "tokio",
+ "windows",
 ]
 
 [[package]]
@@ -6930,6 +6931,7 @@ dependencies = [
  "thuminal-pty-portable",
  "thuminal-screen-core",
  "thuminal-screen-macos",
+ "thuminal-screen-service",
  "thuminal-screen-wayland",
  "thuminal-screen-windows",
  "thuminal-screen-x11",
@@ -6967,6 +6969,23 @@ name = "thuminal-screen-macos"
 version = "0.3.4"
 dependencies = [
  "thuminal-screen-core",
+]
+
+[[package]]
+name = "thuminal-screen-service"
+version = "0.3.4"
+dependencies = [
+ "png",
+ "serde",
+ "serde_json",
+ "thuminal-codec-openh264",
+ "thuminal-ipc",
+ "thuminal-protocol",
+ "thuminal-screen-core",
+ "thuminal-tailnet",
+ "tokio",
+ "tracing",
+ "windows",
 ]
 
 [[package]]
@@ -7046,8 +7065,11 @@ version = "0.3.4"
 dependencies = [
  "clap",
  "dunce",
+ "serde_json",
+ "thuminal-client",
  "thuminal-daemon",
  "thuminal-engine-ghostty",
+ "thuminal-ipc",
  "thuminal-protocol",
  "thuminal-pty-portable",
  "thuminal-vcs-git",

@@ -14,15 +14,20 @@ pub fn user_home() -> Option<PathBuf> {
 /// 없으면 macOS 는 `~/Library/Application Support/thuminal`, Windows 는 `%LOCALAPPDATA%\dev.thuminal.app`,
 /// 그 밖은 `$XDG_DATA_HOME/thuminal`(없으면 `~/.local/share/thuminal`)
 pub fn home() -> PathBuf {
-    if let Some(p) = std::env::var_os("THUMINAL_HOME") {
-        return PathBuf::from(p);
-    }
+    std::env::var_os("THUMINAL_HOME").map_or_else(standard_home, PathBuf::from)
+}
+
+/// Windows 의 `%LOCALAPPDATA%` 안 데이터 폴더 이름.
+/// `%LOCALAPPDATA%\thuminal` 은 NSIS 설치본(사용자 설치)의 프로그램 폴더라 겹치지 않게 앱 식별자를 쓴다.
+/// 웹뷰 데이터(EBWebView)도 이 폴더에 있고, 지울 때 "앱 데이터 지우기" 를 고르면 함께 지워진다
+pub const WINDOWS_HOME: &str = "dev.thuminal.app";
+
+/// `THUMINAL_HOME` 을 보지 않은, 설치본이 쓰는 자리
+pub fn standard_home() -> PathBuf {
     if cfg!(windows)
         && let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())
     {
-        // `%LOCALAPPDATA%\thuminal` 은 NSIS 설치본(사용자 설치)의 프로그램 폴더라 겹치지 않게 앱 식별자 폴더를 쓴다.
-        // 웹뷰 데이터(EBWebView)도 이 폴더에 있고, 지울 때 "앱 데이터 지우기" 를 고르면 함께 지워진다
-        return PathBuf::from(local).join("dev.thuminal.app");
+        return PathBuf::from(local).join(WINDOWS_HOME);
     }
     let base = user_home().unwrap_or_else(std::env::temp_dir);
     if cfg!(target_os = "macos") {

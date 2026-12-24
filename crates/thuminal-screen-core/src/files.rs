@@ -41,6 +41,9 @@ pub enum Place {
 /// 이 컴퓨터에서 그 폴더가 어디인가
 pub type Folders = Arc<dyn Fn(Place) -> Option<PathBuf> + Send + Sync>;
 
+/// 돌려준 값이 사는 동안 이 스레드가 파일을 로그인한 사용자의 권한으로 다룬다. 권한 높은 도우미만 쓴다
+pub type AsUser = Arc<dyn Fn() -> std::result::Result<Box<dyn std::any::Any>, String> + Send + Sync>;
+
 /// 보내는 일이 어디까지 됐나
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
@@ -265,16 +268,20 @@ enum Cut {
 // ───────────── 받기 ─────────────
 
 /// 이 연결에서 오는 파일을 모두 받는다. 연결이 끊기면 끝난다
-pub(crate) async fn serve(conn: Connection, folders: Folders) {
+pub(crate) async fn serve(conn: Connection, folders: Folders, as_user: Option<AsUser>) {
     while let Ok((tx, rx)) = conn.accept_bi().await {
-        let (on, folders) = (Handle::current(), folders.clone());
-        tokio::task::spawn_blocking(move || receive(&on, tx, rx, &folders));
+        let (on, folders, as_user) = (Handle::current(), folders.clone(), as_user.clone());
+        tokio::task::spawn_blocking(move || receive(&on, tx, rx, &folders, as_user.as_ref()));
     }
 }
 
 /// 스트림 하나로 온 것을 받는다. 블로킹 스레드에서 부른다
-fn receive(on: &Handle, mut tx: SendStream, mut rx: RecvStream, folders: &Folders) {
-    let answer = match take(on, &mut rx, folders) {
+fn receive(on: &Handle, mut tx: SendStream, mut rx: RecvStream, folders: &Folders, as_user: Option<&AsUser>) {
+    let taken = as_user.map(|become_user| become_user()).transpose().map_err(|why| {
+        warn!(event = "screen_files_user", why);
+        "그 컴퓨터에 로그인한 사용자의 폴더를 쓸 수 없어요".to_string()
+    });
+    let answer = match taken.and_then(|_user| take(on, &mut rx, folders)) {
         Ok(names) => Answer::Done { names },
         Err(message) => {
             warn!(event = "screen_files_failed", message);
@@ -478,6 +485,10 @@ mod tests {
 
     impl Pair {
         fn new() -> Self {
+            Self::with(None)
+        }
+
+        fn with(as_user: Option<AsUser>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let rt = tokio::runtime::Runtime::new().unwrap();
             let (home, _guard) = (dir.path().to_path_buf(), rt.enter());
@@ -487,7 +498,7 @@ mod tests {
             let accepting = door.clone();
             rt.spawn(async move {
                 let conn = accepting.accept().await.unwrap().await.unwrap();
-                serve(conn, folders).await;
+                serve(conn, folders, as_user).await;
             });
             let (_client, conn) = rt.block_on(net::connect(door.local_addr().unwrap(), &id.fingerprint)).unwrap();
             Self { conn, _door: door, _client, dir, rt }
@@ -541,6 +552,35 @@ mod tests {
         assert_eq!(fs::read(p.at("받는 곳/폴더/빈 파일")).unwrap(), b"");
         assert!(p.at("받는 곳/폴더/빈 폴더").is_dir());
         assert_eq!(p.received(), ["사진 (1).png", "사진.png", "폴더"]);
+    }
+
+    #[test]
+    fn writes_only_while_acting_as_the_user() {
+        struct Acting;
+        impl Drop for Acting {
+            fn drop(&mut self) {
+                ACTING.with(|a| a.set(false));
+            }
+        }
+        thread_local!(static ACTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        static BACK: AtomicU64 = AtomicU64::new(0);
+        let p = Pair::with(Some(Arc::new(|| {
+            assert!(!ACTING.with(|a| a.replace(true)), "앞의 것이 되돌아왔다");
+            BACK.fetch_add(1, Ordering::Relaxed);
+            Ok(Box::new(Acting))
+        })));
+        let a = p.put("보낼 것/a.txt", b"a");
+        for _ in 0..3 {
+            assert!(matches!(p.send(vec![a.clone()], Place::Downloads), Progress::Done { .. }));
+        }
+        assert_eq!(BACK.load(Ordering::Relaxed), 3);
+
+        // 사용자가 될 수 없으면 아무것도 쓰지 않는다
+        let p = Pair::with(Some(Arc::new(|| Err("로그인한 사람이 없다".into()))));
+        let a = p.put("보낼 것/a.txt", b"a");
+        let Progress::Failed(why) = p.send(vec![a], Place::Downloads) else { panic!() };
+        assert!(why.contains("로그인한 사용자"), "{why}");
+        assert!(!p.at("받는 곳").exists());
     }
 
     #[test]

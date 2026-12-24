@@ -43,13 +43,15 @@ impl WindowsInput {
     }
 
     fn send(&self, inputs: &[INPUT]) -> Result<()> {
+        // 잠금 화면이나 관리자 승인 창으로 넘어갔으면 따라간다. 옛 데스크톱에 넣은 것은 아무 데도 가지 않는다
+        if !follow_desktop() {
+            return Err(ScreenError::Unavailable("잠금 화면이나 관리자 승인 창은 원격으로 조작할 수 없어요".into()));
+        }
         // SAFETY: 입력 배열과 하나의 크기를 넘긴다
-        let sent = || unsafe { SendInput(inputs, size_of::<INPUT>() as i32) } as usize == inputs.len();
-        // 다른 데스크톱으로 넘어갔으면(잠금 화면 등) 따라가서 다시 넣는다
-        if sent() || (follow_desktop() && sent()) {
+        if unsafe { SendInput(inputs, size_of::<INPUT>() as i32) } as usize == inputs.len() {
             return Ok(());
         }
-        Err(ScreenError::Unavailable(if follow_desktop() { format!("Windows 가 입력을 받지 않았어요 ({})", windows::core::Error::from_thread().message()) } else { "잠금 화면이나 관리자 승인 창은 원격으로 조작할 수 없어요".into() }))
+        Err(ScreenError::Unavailable(format!("Windows 가 입력을 받지 않았어요 ({})", windows::core::Error::from_thread().message())))
     }
 
     /// 권한이 더 높은 창에 넣은 입력은 Windows 가 말없이 버린다

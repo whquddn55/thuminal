@@ -12,19 +12,23 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::process::Stdio;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use thuminal_protocol::frame::Frame;
-use thuminal_protocol::{Event, ScreenWatcher, ServerMessage};
+use thuminal_protocol::{Event, ScreenLock, ScreenWatcher, ServerMessage};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tracing::{info, warn};
+
+use crate::screen_helper::ScreenHelper;
 
 /// 도우미가 떠서 붙을 때까지
 const START: Duration = Duration::from_secs(10);
 /// 도우미가 문을 열 때까지
 const LISTEN: Duration = Duration::from_secs(5);
+/// 대신 쓸 것이 있는 도우미가 떠서 이만큼도 못 살았으면, 한동안([`AVOID`]) 대신 쓸 것으로 바로 간다
+const STEADY: Duration = Duration::from_secs(20);
+const AVOID: Duration = Duration::from_secs(300);
 
 /// 원격 연결의 상대. 이 컴퓨터 안의 연결에는 없다
 #[derive(Debug, Clone)]
@@ -56,8 +60,10 @@ struct Inner {
 
 pub struct Screens {
     home: PathBuf,
-    /// `thuminal-screen` 실행 파일. 없으면 이 컴퓨터는 화면을 내지 못한다
-    helper: Option<PathBuf>,
+    /// 화면 도우미를 띄우는 길. 없으면 이 컴퓨터는 화면을 내지 못한다
+    helper: Option<Arc<dyn ScreenHelper>>,
+    /// 대신 쓸 것이 있는 도우미가 금방 죽은 때
+    unsteady: Arc<Mutex<Option<Instant>>>,
     inner: Mutex<Inner>,
     ready: watch::Sender<bool>,
     /// 도우미를 한 번에 하나만 띄운다
@@ -66,8 +72,8 @@ pub struct Screens {
 }
 
 impl Screens {
-    pub fn new(home: PathBuf, helper: Option<PathBuf>, events: broadcast::Sender<Event>) -> Self {
-        Self { home, helper, inner: Default::default(), ready: watch::channel(false).0, starting: Default::default(), events }
+    pub fn new(home: PathBuf, helper: Option<Arc<dyn ScreenHelper>>, events: broadcast::Sender<Event>) -> Self {
+        Self { home, helper, unsteady: Default::default(), inner: Default::default(), ready: watch::channel(false).0, starting: Default::default(), events }
     }
 
     pub fn available(&self) -> bool {
@@ -105,39 +111,75 @@ impl Screens {
     /// 도우미가 붙어 있게 한다
     async fn ensure(&self) -> Result<(), String> {
         let _one = self.starting.lock().await;
-        let mut ready = self.ready.subscribe();
-        if *ready.borrow_and_update() {
+        if *self.ready.borrow() {
             return Ok(());
         }
-        let helper = self.helper.as_ref().ok_or("그 컴퓨터의 thuminal에는 원격 제어가 들어 있지 않아요")?;
-        let log = std::fs::create_dir_all(self.home.join("logs")).and_then(|_| std::fs::File::create(self.home.join("logs/screen.log")));
-        let (out, err) = match log.and_then(|f| Ok((f.try_clone()?, f))) {
-            Ok((a, b)) => (Stdio::from(a), Stdio::from(b)),
-            Err(_) => (Stdio::null(), Stdio::null()),
-        };
-        let mut cmd = tokio::process::Command::new(helper);
-        cmd.arg("host").arg("--home").arg(&self.home).stdin(Stdio::null()).stdout(out).stderr(err);
-        #[cfg(windows)]
-        // 콘솔 창 없이 (CREATE_NO_WINDOW)
-        cmd.creation_flags(0x0800_0000);
-        let mut child = cmd.spawn().map_err(|e| format!("화면 도우미를 실행하지 못했어요: {e}"))?;
-        info!(event = "screen_helper_started", pid = child.id());
+        let mut next = Some(self.helper.clone().ok_or("그 컴퓨터의 thuminal에는 원격 제어가 들어 있지 않아요")?);
+        let mut last = Ok(());
+        while let Some(helper) = next {
+            next = helper.fallback();
+            if next.is_some() && self.unsteady.lock().unwrap().is_some_and(|at| at.elapsed() < AVOID) {
+                continue;
+            }
+            last = self.start(helper.as_ref(), next.is_some()).await;
+            match &last {
+                Ok(()) => break,
+                Err(why) => info!(event = "screen_helper_unavailable", why, fallback = next.is_some()),
+            }
+        }
+        last
+    }
+
+    /// 이 길로 띄우고 데몬에 붙을 때까지 기다린다
+    async fn start(&self, helper: &dyn ScreenHelper, has_fallback: bool) -> Result<(), String> {
+        let mut ready = self.ready.subscribe();
+        let running = helper.launch(&self.home).await?;
         let (gone, exited) = oneshot::channel();
-        tokio::spawn(async move {
-            let status = child.wait().await;
-            info!(event = "screen_helper_exited", ?status);
+        let (unsteady, born) = (self.unsteady.clone(), Instant::now());
+        let task = tokio::spawn(async move {
+            let status = running.await;
+            info!(event = "screen_helper_exited", status);
+            if has_fallback && born.elapsed() < STEADY {
+                *unsteady.lock().unwrap() = Some(Instant::now());
+            }
             let _ = gone.send(());
         });
         tokio::select! {
             r = tokio::time::timeout(START, ready.wait_for(|r| *r)) => match r {
                 Ok(Ok(_)) => Ok(()),
-                _ => Err("화면 도우미가 응답하지 않아요".into()),
+                _ => {
+                    // 서비스가 띄운 것은 이것을 버리면 내려간다. 늦게 붙어 새것과 다투지 않게 한다
+                    task.abort();
+                    Err("화면 도우미가 응답하지 않아요".into())
+                }
             },
             _ = exited => {
                 warn!(event = "screen_helper_failed");
                 Err("화면 도우미가 바로 꺼졌어요. 그 컴퓨터의 logs/screen.log 를 확인해 주세요".into())
             }
         }
+    }
+
+    /// 잠금 화면까지 제어하는 도우미가 깔렸는지
+    pub async fn lock(&self) -> Result<ScreenLock, String> {
+        match &self.helper {
+            Some(h) => h.lock().await,
+            None => Ok(ScreenLock::default()),
+        }
+    }
+
+    /// 그것을 깔거나 지운다. 떠 있던 도우미는 내려, 다음 것이 알맞은 권한으로 뜨게 한다. 보던 상대는 저절로 다시 붙는다
+    pub async fn set_lock(&self, on: bool) -> Result<ScreenLock, String> {
+        let helper = self.helper.as_ref().ok_or("이 컴퓨터에서는 잠금 화면을 제어할 수 없어요")?;
+        let lock = helper.set_lock(on).await?;
+        let _one = self.starting.lock().await;
+        *self.unsteady.lock().unwrap() = None;
+        let mut ready = self.ready.subscribe();
+        if let Some((_, host)) = &self.inner.lock().unwrap().host {
+            let _ = host.send(Frame::json(&ServerMessage::Event { event: Event::ScreenQuit }));
+        }
+        let _ = tokio::time::timeout(LISTEN, ready.wait_for(|r| !*r)).await;
+        Ok(lock)
     }
 
     /// 이 연결이 도우미다

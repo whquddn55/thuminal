@@ -40,6 +40,7 @@ crates/thuminal-screen (원격 제어. host = 화면을 내는 도우미, 데몬
       ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
       ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
       ├─ crates/thuminal-screen-wayland  (Wayland 어댑터: 포털 + PipeWire)
+      ├─ crates/thuminal-screen-service  (잠금 화면까지 보는 권한 높은 도우미. 권한을 다루는 코드는 여기만 둔다)
       ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
       ├─ crates/thuminal-codec-vaapi     (Linux 그래픽 카드로 만드는 H.264. 안 되면 소프트웨어로)
       └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
@@ -208,11 +209,24 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **Wayland** (`thuminal-screen-wayland`): 앱이 마음대로 화면을 읽지 못하므로, 누가 보러 올 때 데스크톱 포털에 청하고 그 컴퓨터에서 사람이 모니터를 골라 허용해야 보인다. 기다리는 동안 보는 창은 할 일을 알린다 (`ScreenError::Waiting` → 와이어 `no_monitors`). 포털 판 2(GNOME 43 쯤)부터는 한 번 허용하면 표를 `<데이터 폴더>/screen-portal` 에 적어 다음부터 묻지 않는다. Ubuntu 22.04 의 GNOME 42 는 기억하지 못해, 허용한 세션을 도우미가 도는 동안 열어 둔다 (위 막대에 공유 표시가 남고 거기서 끌 수 있다). 해상도 맞추기는 없다. PipeWire 는 실행 중에 불러와서 없는 컴퓨터에서도 X11 은 된다. Linux 어댑터는 X11 과 Wayland 를 함께 보고, Xwayland 는 뺀다 (`thuminal-screen/src/adapters/linux.rs`).
 - **Windows 화면**은 셋 가운데 첫 장이 제때 오는 길로 잡는다 (`screen-windows/src/capture/`): Windows Graphics Capture → DXGI Desktop Duplication → GDI. WGC 는 노란 테두리를 끌 수 있는 Windows 에서만 쓰고, GPU 가 없는 VM 에서는 GDI 를 먼저 쓴다. 해상도가 바뀌거나 드라이버가 다시 시작돼 끊기면 다시 연다. WGC 는 GPU 를 잃은 채 다음 장을 받으면 `GraphicsCapture.dll` 이 프로세스를 죽이므로, 잃었다는 알림을 따로 지켜보다가 바로 닫는다 (`wgc.rs` `Guard`). 그래도 드물게 죽는데(CI 에서 74번 가운데 3번), 보는 창이 8초쯤 뒤에 알고 다시 연결하면 데몬이 도우미를 새로 띄운다. 그림은 D3D11 텍스처째 인코더로 가고 HDR 은 SDR 로 바꾼다. `THUMINAL_SCREEN_CAPTURE=wgc|dxgi|gdi` 로 길을 정해 볼 수 있다.
 - **Windows 코덱**은 Media Foundation 의 하드웨어 인코더를 먼저 쓴다 (`src/codec/`). 드라이버가 된다고 하는 것을 믿지 않고 진짜 화면 몇 장으로 써 본 뒤 고르며, 도중에 오류가 나면 새로 고른다. 화면이 있는 GPU → 다른 GPU → OpenH264 차례다. 디코더도 내장 견본이 풀린 것만 된다고 알린다. `THUMINAL_SCREEN_CODEC=cpu` 이면 하드웨어를 쓰지 않는다.
-- **Windows 키보드**: 보는 창에 포커스가 있으면 저수준 훅으로 키를 모두 받아 Alt+Tab · Win · Alt+F4 · Ctrl+Esc 도 넘긴다 (`src/keygrab.rs`). Win+L 과 Ctrl+Alt+Del 은 Windows 가 프로그램에 주지 않는다. 같은 프로세스가 raw input 을 등록하면 훅이 불리지 않아 winit 의 장치 이벤트를 끈다. 관리자 권한으로 뜬 창 · UAC · 잠금 화면에는 도우미가 입력을 넣지 못하고 까닭을 알린다.
+- **Windows 키보드**: 보는 창에 포커스가 있으면 저수준 훅으로 키를 모두 받아 Alt+Tab · Win · Alt+F4 · Ctrl+Esc 도 넘긴다 (`src/keygrab.rs`). Win+L 과 Ctrl+Alt+Del 은 Windows 가 프로그램에 주지 않는다. 같은 프로세스가 raw input 을 등록하면 훅이 불리지 않아 winit 의 장치 이벤트를 끈다. 관리자 권한으로 뜬 창에는 사용자 권한 도우미가 입력을 넣지 못하고 까닭을 알린다.
 - **Windows 방화벽**: 묻지 않는다. Tailscale 이 제 주소로 오는 것을 모두 받는 규칙(`Tailscale-In`)을 넣어 두고, 도우미는 상대가 붙어 온 그 주소에서만 받는다. 이 규칙이 없으면(로컬 네트워크 접속) 처음 온 UDP 에 확인 창이 뜨고, 허용할 때까지 막힌다. 설치본이 사용자 권한으로 깔려 규칙을 대신 넣지 못한다.
-- 화면을 내보내는 것은 Linux 와 Windows 다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면은 아직 없다.
+- **잠금 화면 · 관리자 승인 창 (Windows)**: 처음엔 꺼져 있다. 사용자 권한 도우미는 볼 수 없어 까닭을 알린다. `set_screen_lock`(부 버전 31, 로컬 연결만)으로 켜면 관리자 승인을 한 번 받아 SYSTEM 서비스를 깔고, 끄면 바꾼 것을 모두 되돌린다. 데몬은 도우미가 필요할 때 서비스에 먼저 부탁하고, 없거나 거절하거나 금방 죽으면 사용자 권한 도우미를 띄운다 (`daemon/src/screen_helper.rs` 의 `ScreenHelper`, Windows 어댑터는 `thuminald/src/screen_service.rs`).
+  ```
+  thuminal-screen service run     서비스 (세션 0, SYSTEM). 화면은 만지지 않는다. 도우미를 띄우고 Ctrl+Alt+Del(SendSAS)을 보낸다
+     └ service host               이 컴퓨터 앞의 세션에서 도는 SYSTEM 도우미. 잠금 화면(Winlogon 데스크톱)까지 따라간다
+          └ service sound         소리만 잡는 사용자 권한 프로세스
+  ```
+  - **데몬을 믿지 않는다.** 데몬은 사용자 권한이라 이 컴퓨터의 아무 프로그램이나 그 자리에 앉을 수 있다. 자기를 들이게 해 승인 창을 스스로 누르면 UAC 우회가 되므로, 도우미가 상대를 스스로 다시 본다 (`guard.rs`): 이 컴퓨터의 주소(OS 의 목록)와 127.0.0.1 은 거절하고, Tailscale 에 직접 물어 켤 때 적어 둔 계정(제어 서버 + 사용자)의 다른 기기만 들인다. 확인하지 못하면 거절한다. 보는 동안에도 5초마다 다시 본다. 그래서 켠 컴퓨터에는 로컬 네트워크 주소로 원격 제어를 할 수 없다.
+  - **관리자만 쓸 수 있는 자리의 것만 실행한다** (`trust.rs`). 켤 때 실행 파일을 `C:\Program Files\thuminal-screen` 에 복사해 그것만 돌린다. Tailscale CLI 도 같은 검사를 지나야 부른다. DLL 은 시스템 폴더에서만 찾는다.
+  - 서비스 파이프는 SYSTEM · 관리자 · 이 컴퓨터에 로그인한 사용자만 붙고, 도우미는 이 컴퓨터 앞의 세션에 로그인한 그 사용자가 부탁할 때만 뜬다. 도우미는 데몬 파이프를 낸 쪽이 그 사용자인지 본다. 받은 파일과 소리는 그 사용자의 권한으로 다룬다. 암호와 키 입력은 어디에도 적지 않는다.
+  - Ctrl+Alt+Del 은 Windows 정책 `SoftwareSASGeneration` 이 허용해야 간다. 정해져 있지 않을 때만 켜면서 3 으로 바꾸고 끌 때 지운다. 회사 정책이 막아 두었으면 바꾸지 않고 그렇다고 알린다.
+  - 앱을 업데이트해도 깔린 복사본은 그대로다. 말이 바뀌어 `thuminal_protocol::screen_service::VERSION` 이 다르면 `outdated` 로 알리고, 다시 켜면(승인 한 번) 바뀐다. **이 크레이트의 보안을 고쳤으면 말이 그대로여도 이 번호를 올린다.** 안 그러면 이미 켠 컴퓨터에 옛것이 남는다. 앱을 지우면 설치본이 승인을 받아 함께 지운다.
+  - 막지 못하는 것: 이 컴퓨터의 프로그램이 같은 계정의 다른 컴퓨터에서 명령을 돌릴 수 있으면, 그 컴퓨터를 거쳐 이쪽의 승인 창을 누를 수 있다. 같은 계정의 기기끼리는 서로 믿는다.
+  - 로그인하기 전 화면(부팅 직후)은 볼 수 없다. 데몬이 로그인한 뒤에 뜬다. 원격 데스크톱(RDP) 세션은 이 컴퓨터 앞의 세션이 아니라 사용자 권한 도우미를 쓴다.
+- 화면을 내보내는 것은 Linux 와 Windows 다. 보는 창은 세 OS 에서 빌드된다. Linux 의 잠금 화면은 아직 없다.
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
-- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. `-p thuminal-screen-wayland` 는 가짜 포털로 허용 · 거절 · 멈춤을 본다 (`dbus-daemon` 이 있어야 하고, 그림은 보지 않는다). 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있고, 비워 두면(`THUMINAL_X11_DISPLAYS=`) Wayland 만 본다.
+- **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. `-p thuminal-screen-wayland` 는 가짜 포털로 허용 · 거절 · 멈춤을 본다 (`dbus-daemon` 이 있어야 하고, 그림은 보지 않는다). 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있고, 비워 두면(`THUMINAL_X11_DISPLAYS=`) Wayland 만 본다. 서비스를 실제로 까는 시험(`thuminal-screen-service/tests/installed`)은 사용자 암호와 정책까지 바꾸므로 CI 의 Windows 에서만 돈다. 컨테이너 하나를 tailnet 의 다른 기기로 삼아 잠금 화면을 풀고 승인 창에 답한다.
 
 ## 데이터 폴더
 
