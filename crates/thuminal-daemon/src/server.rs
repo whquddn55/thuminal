@@ -188,7 +188,7 @@ impl Server {
             }
         }
         self.manager.detach_all(conn);
-        self.remote.push.clear_watching(conn);
+        self.manager.mark_seen(self.remote.push.clear_watching(conn));
         if let Some(e) = events {
             e.abort();
         }
@@ -247,12 +247,13 @@ impl Server {
             Request::Detach { session } => m.detach(session, conn).map(|_| Response::Ok),
             Request::Resize { session, cols, rows } => m.resize(session, cols, rows).await.map(|session| Response::Session { session }),
             Request::SendText { session, text } => m.send_text(session, text).await.map(|()| Response::Ok),
+            Request::SendKeys { session, keys, asked_at } => m.send_keys(session, keys, asked_at).await.map(|()| Response::Ok),
             Request::ReadScreen { session, format, scrollback } => {
                 m.read_screen(session, format, scrollback).await.map(|text| Response::Screen { text })
             }
             Request::SetLabels { session, labels } => m.set_labels(session, labels).map(|session| Response::Session { session }),
             Request::SetWatching { sessions } => {
-                self.remote.push.set_watching(conn, sessions);
+                m.mark_seen(self.remote.push.set_watching(conn, sessions));
                 Ok(Response::Ok)
             }
             Request::ReportAgentUsage { session, usage } => m.report_usage(session, usage).map(|()| Response::Ok),
@@ -499,6 +500,7 @@ impl Server {
             | Request::SetWorktreeGroups { .. }
             | Request::GitStatus { .. }
             | Request::GitDiff { .. }
+            | Request::GitCompare { .. }
             | Request::GitStage { .. }
             | Request::GitUnstage { .. }
             | Request::GitDiscard { .. }
@@ -597,7 +599,9 @@ impl Server {
                 }
                 Request::SetWorktreeGroups { repo, groups } => Response::Repo { repo: ws.set_worktree_groups(&repo, groups)? },
                 Request::GitStatus { worktree } => Response::GitStatus { status: ws.status(&worktree)? },
-                Request::GitDiff { worktree, file, staged } => Response::Text { text: ws.diff(&worktree, &file, staged)? },
+                Request::GitDiff { worktree, file, committed: true, .. } => Response::Text { text: ws.diff_committed(&worktree, &file)? },
+                Request::GitDiff { worktree, file, staged, .. } => Response::Text { text: ws.diff(&worktree, &file, staged)? },
+                Request::GitCompare { worktree } => Response::GitCompare { compare: ws.compare(&worktree)? },
                 Request::GitStage { worktree, files } => {
                     ws.stage(&worktree, &files)?;
                     Response::Ok
@@ -683,6 +687,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::Detach { .. } => "detach",
         Request::Resize { .. } => "resize",
         Request::SendText { .. } => "send_text",
+        Request::SendKeys { .. } => "send_keys",
         Request::ReadScreen { .. } => "read_screen",
         Request::SetLabels { .. } => "set_labels",
         Request::SetWatching { .. } => "set_watching",
@@ -700,6 +705,7 @@ fn request_kind(r: &Request) -> &'static str {
         Request::SetWorktreeGroups { .. } => "set_worktree_groups",
         Request::GitStatus { .. } => "git_status",
         Request::GitDiff { .. } => "git_diff",
+        Request::GitCompare { .. } => "git_compare",
         Request::GitStage { .. } => "git_stage",
         Request::GitUnstage { .. } => "git_unstage",
         Request::GitDiscard { .. } => "git_discard",
@@ -765,6 +771,7 @@ fn is_slow(r: &Request) -> bool {
         r,
         Request::GitStatus { .. }
             | Request::GitDiff { .. }
+            | Request::GitCompare { .. }
             | Request::ListBranches { .. }
             | Request::ListDir { .. }
             | Request::ReadFile { .. }
@@ -810,6 +817,7 @@ fn queue_key(r: &Request) -> Option<String> {
         Request::CreateWorktree { repo, .. } | Request::RemoveWorktree { repo, .. } => format!("repo:{repo}"),
         Request::AddRepo { .. } | Request::AddRepos { .. } => "repos".into(),
         Request::Ticket { .. } => "ticket".into(),
+        Request::SendKeys { session, .. } => format!("keys:{}", session.0),
         _ => return None,
     })
 }

@@ -26,7 +26,7 @@ use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use thuminal_protocol::frame::MAX_FRAME;
-use thuminal_protocol::{RemoteDevice, RemoteStatus};
+use thuminal_protocol::{RemoteDevice, RemoteStatus, WorktreeInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
@@ -487,6 +487,7 @@ fn router(server: Arc<Server>) -> Router {
         .route("/api/push", axum::routing::post(push_register))
         .route("/api/summary", get(summary))
         .route("/api/name", axum::routing::post(rename_computer))
+        .route("/api/seen", axum::routing::post(seen))
         .fallback(get(static_file))
         .with_state(server)
 }
@@ -626,6 +627,23 @@ async fn rename_computer(State(server): State<Arc<Server>>, Query(q): Query<Toke
     }
 }
 
+#[derive(Deserialize)]
+struct SeenBody {
+    sessions: Vec<thuminal_protocol::SessionId>,
+}
+
+/// 폰 앱 첫 화면이 새 결과를 열지 않고 읽은 것으로 한다
+async fn seen(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>, axum::Json(b): axum::Json<SeenBody>) -> Response {
+    if server.remote.device_for(&q.token).is_none() {
+        return unauthorized();
+    }
+    server.manager.mark_seen(b.sessions);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// 요약이 주는 최근 워크트리 수
+const SUMMARY_RECENT: usize = 30;
+
 /// 폰 앱 컴퓨터 목록이 보는 요약: 칸에 있는 세션마다 워크스페이스 · 상태 · 마지막 말
 async fn summary(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>) -> Response {
     if server.remote.device_for(&q.token).is_none() {
@@ -633,12 +651,14 @@ async fn summary(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>)
     }
     let s = server.clone();
     let body = tokio::task::spawn_blocking(move || {
-        use crate::push::{Place, place_name, place_of, status_of};
+        use crate::push::{Place, place_name, place_of, status_of, unread};
         let layouts = s.layouts.get(None);
         // 폰 앱이 5초마다 묻는다. 워크트리 목록은 git 을 띄우므로 세션마다가 아니라 한 번만 읽는다
         let worktrees = s.workspace.worktrees(None).unwrap_or_default();
         let repos = s.workspace.repos();
         let mut places: HashMap<String, Place> = HashMap::new();
+        // 워크트리마다 마지막으로 일한 때: 커밋 · 브랜치 옮기기와 그 안 세션의 일 가운데 늦은 것
+        let mut worked: HashMap<String, u64> = worktrees.iter().map(|w| (w.path.clone(), w.changed_at)).collect();
         let sessions: Vec<serde_json::Value> = s
             .manager
             .list()
@@ -646,6 +666,9 @@ async fn summary(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>)
             .filter_map(|x| {
                 let (ws, tab) = place_of(&layouts, x.id)?;
                 let place = places.entry(ws.clone()).or_insert_with(|| place_name(&worktrees, &repos, &ws)).clone();
+                if let Some(at) = worked.get_mut(&ws) {
+                    *at = x.last_worked().max(*at);
+                }
                 let a = x.agent.as_ref();
                 Some(serde_json::json!({
                     "id": x.id,
@@ -657,14 +680,26 @@ async fn summary(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>)
                     "worktree": place.worktree,
                     // 탭 이름과 따로 준다: claude 가 정한 주제는 터미널 제목에 있다
                     "topic": x.title,
-                    "prompt": a.and_then(|a| a.prompt.clone()).map(|m| m.chars().take(160).collect::<String>()),
+                    "prompt": a.and_then(|a| a.prompt.clone().or_else(|| x.last_prompt.clone())).map(|m| m.chars().take(160).collect::<String>()),
                     "tool_name": a.and_then(|a| a.tool_name.clone()),
                     "background_tasks": a.map(|a| a.background_tasks).unwrap_or(0),
                     "status": status_of(&x),
+                    "unread": unread(&x),
                     "agent": a.map(|a| a.kind.clone()),
                     "message": a.and_then(|a| a.last_assistant_message.clone().or(a.prompt.clone())).map(|m| m.chars().take(160).collect::<String>()),
                     "updated_at": a.map(|a| a.updated_at).unwrap_or(x.last_output_at),
                 }))
+            })
+            .collect();
+        // 최근에 일한 워크트리 차례 (터미널이 없는 것도). 폰 첫 화면이 "최근 프로젝트"로 보인다
+        let mut recent: Vec<(u64, &WorktreeInfo)> = worktrees.iter().map(|w| (worked[&w.path], w)).filter(|(at, _)| *at > 0).collect();
+        recent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let recent: Vec<serde_json::Value> = recent
+            .into_iter()
+            .take(SUMMARY_RECENT)
+            .map(|(at, w)| {
+                let place = place_name(&worktrees, &repos, &w.path);
+                serde_json::json!({ "workspace": w.path, "project": place.project, "worktree": place.worktree, "at": at })
             })
             .collect();
         serde_json::json!({
@@ -672,6 +707,8 @@ async fn summary(State(server): State<Arc<Server>>, Query(q): Query<TokenQuery>)
             "name": s.workspace.computer_name(),
             "push": s.remote.push.configured(),
             "sessions": sessions,
+            "projects": repos.len(),
+            "recent": recent,
         })
     })
     .await

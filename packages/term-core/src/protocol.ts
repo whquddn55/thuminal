@@ -29,6 +29,12 @@ export interface SessionInfo {
   bell_at: number;
   /** claude 를 터미널 TUI 대신 `--print --output-format stream-json` 구조화 채팅으로 띄운 세션 (부 버전 24. 옛 데몬은 보내지 않는다) */
   structured?: boolean;
+  /** 어느 화면에서든 마지막으로 본 때 (ms, 부 버전 26) */
+  seen_at?: number;
+  /** 마지막으로 일한 때의 바탕 값 (ms, 부 버전 26). 읽을 때는 화면의 `lastWorked` 를 쓴다 */
+  worked_at?: number;
+  /** 에이전트에게 마지막으로 시킨 말. 데몬을 다시 시작해 대화를 이어 붙여도 남는다 (부 버전 26) */
+  last_prompt?: string | null;
 }
 
 export type AgentState = "idle" | "working" | "needs_attention" | "failed";
@@ -184,9 +190,22 @@ export interface WorktreeInfo {
   parent?: string | null;
   /** 든 워크트리 그룹 id (`RepoInfo.groups`). 하위 워크트리는 화면이 맨 위 부모의 그룹을 따른다 */
   group?: string | null;
+  /** 마지막으로 커밋하거나 브랜치를 옮긴 때 (ms, 모르면 0. 부 버전 26) */
+  changed_at?: number;
 }
 
 export type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "type_changed" | "untracked" | "conflicted";
+
+/** 워크트리 브랜치가 기준 브랜치보다 앞선 것 (`git_compare`). 커밋하지 않은 변경은 `GitStatus` 가 준다 */
+export interface BranchCompare {
+  /** 견준 브랜치 (`main`, `origin/main`). 견줄 브랜치가 없으면 null */
+  base: string | null;
+  /** 앞선 커밋 수 (`commits` 는 최근 것부터 일부만 담는다) */
+  ahead: number;
+  commits: { id: string; title: string; at: number }[];
+  /** 갈라진 뒤 커밋으로 바뀐 파일. 줄 수는 바이너리면 null */
+  files: { path: string; kind: ChangeKind; added: number | null; removed: number | null }[];
+}
 
 export interface FileChange {
   path: string;
@@ -299,6 +318,17 @@ export const STRUCTURED_CHAT_PROTOCOL_MINOR = 24;
 
 /** 데몬 프로토콜 부 판이 이 값 이상이어야 화면이 보고 있는 세션(`set_watching`)을 알려 폰 알림에서 거른다 */
 export const WATCHING_PROTOCOL_MINOR = 25;
+
+/** 데몬 프로토콜 부 버전이 이 값 이상이어야 커밋한 변경 견주기(`git_compare`, `git_diff` 의 `committed`)와 시킬 말과 함께 실행하기(`Spawn.prompt`)가 된다 */
+export const COMPARE_PROTOCOL_MINOR = 26;
+/** 데몬이 글 · 키를 틈을 두고 끝까지 넣어 주는(`send_keys`) 부 버전 */
+export const KEYS_PROTOCOL_MINOR = 26;
+
+/** `send_keys` 의 한 걸음: 글을 넣고 다음 것까지 `wait_ms` 만큼 기다린다 */
+export interface KeyStep {
+  text: string;
+  wait_ms?: number;
+}
 
 /** `exec` 결과 (Rust `ExecResult`). 출력은 하나마다 4MB 까지 */
 export interface ExecResult {
@@ -657,6 +687,8 @@ export interface WorkspaceLayout {
 export interface Spawn {
   command?: string[];
   input?: string | null;
+  /** input 이 `claude` 일 때 처음 시킬 말 (부 버전 26) */
+  prompt?: string | null;
   cwd?: string | null;
   env?: Record<string, string>;
 }

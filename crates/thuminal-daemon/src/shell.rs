@@ -180,6 +180,22 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// 처음 시킬 말을 `claude` 뒤에 붙일 인자 하나로 만든다. 셸 줄 편집기에 치는 글이라 탭(자동 완성)과 제어 글자는 뺀다.
+/// `-` 로 시작하거나 한 낱말이면 앞에 빈칸을 둔다 (claude 가 옵션이나 `update` 같은 하위 명령으로 읽지 않게)
+pub(crate) fn prompt_arg(text: &str) -> String {
+    let keep_lines = !cfg!(windows);
+    let clean: String = text
+        .trim()
+        .replace("\r\n", "\n")
+        .chars()
+        .map(|c| if c == '\t' || (c == '\n' && !keep_lines) { ' ' } else { c })
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect();
+    let lead = if clean.starts_with('-') || !clean.contains(char::is_whitespace) { " " } else { "" };
+    let arg = format!("{lead}{clean}");
+    if cfg!(windows) { ps_quote(&arg) } else { sh_quote(&arg) }
+}
+
 /// 명령 첫 낱말이 claude 인지 (`/…/claude`, `C:\…\claude.exe`, `claude.cmd` 도)
 pub(crate) fn is_claude(program: &str) -> bool {
     program_name(program) == "claude"
@@ -1408,5 +1424,24 @@ mod launcher_tests {
         assert!(script.contains("\"label\":\"Model One\""), "{script}");
         assert!(script.contains("\"description\":\"first model\""), "{script}");
         assert!(script.contains("\"model\":\"m-2\""), "{script}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod prompt_tests {
+    use super::prompt_arg;
+
+    #[test]
+    fn prompt_becomes_one_argument() {
+        for (text, want) in [
+            ("로그인이 왜 풀려?\r\n'refresh' 를 봐 줘 $HOME `ls`", "로그인이 왜 풀려?\n'refresh' 를 봐 줘 $HOME `ls`"),
+            // 하위 명령 · 옵션으로 읽히지 않게 앞을 띄우고, 자동 완성을 부르는 탭은 빈칸으로
+            ("update", " update"),
+            ("--help 를 고쳐", " --help 를 고쳐"),
+            ("a\tb\u{1b}c", "a bc"),
+        ] {
+            let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", prompt_arg(text))).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), want);
+        }
     }
 }

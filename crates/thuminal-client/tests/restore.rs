@@ -53,6 +53,7 @@ async fn restores_sessions_after_signal_stop_but_not_after_user_stop() {
     let d1 = Daemon::bind(config(dir.path())).unwrap();
     let server1 = d1.server.clone();
     let run1 = tokio::spawn(d1.run());
+    let worked;
     let old_id = {
         let c = Client::connect(&paths, "test").await.unwrap();
         let s = c
@@ -61,23 +62,28 @@ async fn restores_sessions_after_signal_stop_but_not_after_user_stop() {
             .unwrap();
         c.send_text(s.id, "echo before-reboot\n").await.unwrap();
         wait_screen(&c, s.id, "before-reboot\n").await;
-        c.request(Request::ReportAgent {
+        let report = |event: &str, prompt: Option<&str>| Request::ReportAgent {
             session: s.id,
             kind: "claude".into(),
             profile: None,
-            event: "SessionStart".into(),
+            event: event.into(),
             agent_session_id: Some("abc-123".into()),
             transcript: None,
-            prompt: None,
+            prompt: prompt.map(str::to_string),
             last_assistant_message: None,
             tool_name: None,
             notification_type: None,
-            source: Some("startup".into()),
+            source: (event == "SessionStart").then(|| "startup".into()),
             model: None,
             cwd: Some(project.clone()),
-        })
-        .await
-        .unwrap();
+        };
+        c.request(report("SessionStart", None)).await.unwrap();
+        c.request(report("UserPromptSubmit", Some("로그인 고쳐 줘"))).await.unwrap();
+        c.request(report("Stop", None)).await.unwrap();
+        c.request(Request::SetWatching { sessions: vec![s.id] }).await.unwrap();
+        let now = c.list().await.unwrap().remove(0);
+        assert!(now.seen_at >= now.last_worked() && now.last_worked() > 0, "보면 읽은 것이 된다: {now:?}");
+        worked = now.last_worked();
         s.id
     };
     // 2. 종료 신호처럼 내린다 (기록을 남긴다)
@@ -96,6 +102,9 @@ async fn restores_sessions_after_signal_stop_but_not_after_user_stop() {
     assert_eq!(s.cwd, project, "claude 가 돌던 폴더에서 되살려야 한다");
     assert_eq!(s.labels.get("worktree").map(String::as_str), Some("/tmp"));
     assert_eq!((s.cols, s.rows), (70, 12));
+    // 다시 시작해도 최근에 일한 차례와 하던 일이 남는다
+    assert_eq!((s.last_worked(), s.last_prompt.as_deref()), (worked, Some("로그인 고쳐 줘")));
+    assert!(s.seen_at >= worked);
     let screen = wait_screen(&c, s.id, "claude --resume abc-123").await;
     assert!(screen.contains("before-reboot"), "이전 화면이 없다:\n{screen}");
     assert!(screen.contains("이전 화면을 되살렸어요"));

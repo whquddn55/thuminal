@@ -32,7 +32,9 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 24: claude 구조화 채팅 세션 (`SessionInfo.structured`, `CreateSession.structured`, `AgentInfo.permission_mode`,
 ///     `ChatSend` · `ChatAnswer` · `ChatControl` 요청, `ChatControl` 응답, `AgentChatPatch` 이벤트, `AgentChat.seq` · `structured` · `pending`)
 /// 25: 화면이 보고 있는 세션(`SetWatching` 요청). 폰 알림은 이 세션은 보내지 않는다
-pub const PROTOCOL_MINOR: u32 = 25;
+/// 26: 커밋한 변경 견주기(`GitCompare` 요청, `GitDiff.committed`), 시킬 말과 함께 띄우기(`Spawn.prompt`),
+///     본 때 · 일한 때(`SessionInfo.seen_at` · `worked_at`), 워크트리가 바뀐 때(`WorktreeInfo.changed_at`)
+pub const PROTOCOL_MINOR: u32 = 26;
 /// 구조화 claude 채팅 요청 부터 (`ChatSend` · `ChatAnswer` · `ChatControl` · `AgentChatPatch`)
 pub const STRUCTURED_CHAT_PROTOCOL_MINOR: u32 = 24;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터
@@ -41,3 +43,5 @@ pub const CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR: u32 = 19;
 pub const TICKETS_PROTOCOL_MINOR: u32 = 22;
 /// 화면이 보고 있는 세션(`set_watching` 요청, 폰 알림 거르기) 부터
 pub const WATCHING_PROTOCOL_MINOR: u32 = 25;
+/// 커밋한 변경 견주기(`git_compare` 요청, `git_diff` 의 `committed`)와 `Spawn.prompt` 부터
+pub const COMPARE_PROTOCOL_MINOR: u32 = 26;

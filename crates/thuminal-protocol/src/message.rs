@@ -103,6 +103,25 @@ pub struct SessionInfo {
     /// claude 를 터미널 TUI 대신 `--print --output-format stream-json` 구조화 채팅으로 띄운 세션 (minor 24). 옛 데몬은 보내지 않는다
     #[serde(default)]
     pub structured: bool,
+    /// 어느 화면에서든 마지막으로 본 때 (유닉스 시간 ms, 없으면 0). 폰에서 읽은 것이 데스크톱에 안 읽음으로 남지 않게 데몬이 든다 (minor 26)
+    #[serde(default)]
+    pub seen_at: u64,
+    /// 마지막으로 일한 때의 바탕 값 (유닉스 시간 ms, 없으면 0). 읽을 때는 [`SessionInfo::last_worked`] 를 쓴다 (minor 26)
+    #[serde(default)]
+    pub worked_at: u64,
+    /// 에이전트에게 마지막으로 시킨 말. 에이전트 상태의 `prompt` 는 이어 붙이면 비므로, 데몬을 다시 시작해도 무슨 일을 하던 대화인지 보이게 따로 든다.
+    /// 새 대화를 시작하면 비운다 (minor 26)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<String>,
+}
+
+impl SessionInfo {
+    /// 마지막으로 일한 때: 에이전트에게 시켰거나 답이 끝난 때, 셸이면 명령을 친 때. 출력은 세지 않는다 (로그를 계속 내는 서버가 늘 맨 위에 온다).
+    /// `updated_at` 은 데몬을 다시 시작해 대화를 이어 붙이기만 해도 바뀌므로 시킨 말이 있을 때만 본다
+    pub fn last_worked(&self) -> u64 {
+        let agent = self.agent.as_ref().map_or(0, |a| a.turn_ended_at.unwrap_or(0).max(if a.prompt.is_some() { a.updated_at } else { 0 }));
+        self.worked_at.max(agent)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -561,6 +580,9 @@ pub struct WorktreeInfo {
     /// 든 워크트리 그룹 id (`RepoInfo.groups`). 하위 워크트리는 화면이 맨 위 부모의 그룹을 따른다 (minor 11)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// 마지막으로 커밋하거나 브랜치를 옮긴 때 (유닉스 시간 ms, 모르면 0). 터미널이 없는 프로젝트도 최근 차례로 세운다 (minor 26)
+    #[serde(default)]
+    pub changed_at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -594,6 +616,34 @@ pub struct GitStatus {
     pub ahead: u32,
     pub behind: u32,
     pub files: Vec<FileChange>,
+}
+
+/// 워크트리 브랜치가 기준 브랜치보다 앞선 것 (`git_compare`). 커밋하지 않은 변경은 [`GitStatus`] 가 준다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BranchCompare {
+    /// 견준 브랜치 (`main`, `origin/main`). 견줄 브랜치가 없으면 None
+    pub base: Option<String>,
+    /// 앞선 커밋 수 (`commits` 는 최근 것부터 일부만 담는다)
+    pub ahead: u32,
+    pub commits: Vec<CommitInfo>,
+    pub files: Vec<ComparedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitInfo {
+    pub id: String,
+    pub title: String,
+    /// 유닉스 시간 ms
+    pub at: u64,
+}
+
+/// 기준 브랜치와 갈라진 뒤 커밋으로 바뀐 파일 하나. 줄 수는 바이너리면 None
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparedFile {
+    pub path: String,
+    pub kind: ChangeKind,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -739,6 +789,14 @@ pub enum ChatControlOp {
     },
 }
 
+/// `SendKeys` 의 한 걸음: 글을 넣고 다음 것까지 `wait_ms` 만큼 기다린다 (받는 프로그램이 화면을 다시 그릴 시간)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyStep {
+    pub text: String,
+    #[serde(default)]
+    pub wait_ms: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Request {
@@ -753,6 +811,15 @@ pub enum Request {
     Resize { session: SessionId, cols: u16, rows: u16 },
     /// 글자로 입력을 보낸다 (CLI 용). 바이트는 Input 프레임으로 보낸다.
     SendText { session: SessionId, text: String },
+    /// 글 · 키를 차례로 넣는다. 사이 틈은 데몬이 둔다: 화면이 하나씩 보내면 도중에 화면을 닫았을 때 반만 들어간다.
+    /// `asked_at` 이 있으면 에이전트가 그때(`AgentInfo::updated_at`)부터 묻던 것을 아직 묻고 있을 때만 넣고,
+    /// 아니면 아무것도 하지 않는다 (이미 답한 창에 다시 답한 키가 새 메시지로 들어가지 않게) (minor 26)
+    SendKeys {
+        session: SessionId,
+        keys: Vec<KeyStep>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_at: Option<u64>,
+    },
     ReadScreen {
         session: SessionId,
         #[serde(default)]
@@ -862,7 +929,12 @@ pub enum Request {
         file: String,
         #[serde(default)]
         staged: bool,
+        /// 기준 브랜치와 갈라진 뒤 커밋한 변경 (`git_compare` 의 파일, minor 26). `staged` 는 보지 않는다
+        #[serde(default)]
+        committed: bool,
     },
+    /// 워크트리 브랜치가 기준 브랜치보다 앞선 커밋과 파일 (minor 26)
+    GitCompare { worktree: String },
     GitStage { worktree: String, files: Vec<String> },
     GitUnstage { worktree: String, files: Vec<String> },
     /// 작업 폴더 변경을 버린다 (새 파일은 지운다)
@@ -1121,6 +1193,7 @@ pub enum Response {
     SearchHits { hits: Vec<SearchHit>, truncated: bool },
     FileList { files: Vec<String>, truncated: bool },
     LineCounts { counts: Vec<LineCount> },
+    GitCompare { compare: BranchCompare },
     Worktrees { worktrees: Vec<WorktreeInfo> },
     Worktree { worktree: WorktreeInfo },
     Layouts { layouts: Vec<WorkspaceLayout> },

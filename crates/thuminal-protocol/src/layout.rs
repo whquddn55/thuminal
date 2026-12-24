@@ -148,6 +148,9 @@ pub struct Spawn {
     /// 셸이 뜬 뒤 입력할 글. 끝에 Enter(\r)를 데몬이 붙인다. 예: "claude", "npm run dev"
     #[serde(default)]
     pub input: Option<String>,
+    /// `input` 이 에이전트 명령(`claude`)일 때 처음 시킬 말. 데몬이 그 셸에 맞게 감싸 인자로 붙인다 (minor 26)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
     /// 비우면: 대상 칸 세션의 지금 작업 폴더 → 없으면 workspace 경로(워크트리) → 홈
     #[serde(default)]
     pub cwd: Option<String>,

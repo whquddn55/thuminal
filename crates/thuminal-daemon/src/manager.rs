@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use thuminal_engine::EngineFactory;
 use thuminal_protocol::{
-    AgentInfo, AgentSettings, AgentState, ChatControlOp, ClaudeProfile, CreateSession, ErrorBody, ErrorCode, Event, ScreenFormat, SessionId,
+    AgentInfo, AgentSettings, AgentState, ChatControlOp, ClaudeProfile, CreateSession, ErrorBody, ErrorCode, Event, KeyStep, ScreenFormat, SessionId,
     SessionInfo, SessionState, SnapshotFormat, TEAM_LEADER_LABEL, TEAM_PANE_LABEL, TerminalColors, valid_profile_alias, valid_profile_name,
 };
 use thuminal_pty::{PtySystem, SpawnSpec};
@@ -20,6 +21,9 @@ use crate::shell::ShellIntegration;
 /// 데몬 환경에서 셸로 물려주지 않을 변수 앞머리.
 /// 데몬을 띄운 터미널(예: Orca 안의 셸, tmux)의 정보가 새 세션에 새지 않게 한다.
 const SCRUBBED_ENV_PREFIXES: &[&str] = &["ORCA_", "THUMINAL_", "CLAUDE_CODE_", "CLAUDECODE", "TMUX"];
+
+/// `SendKeys` 의 한 걸음이 기다릴 수 있는 가장 긴 때
+const KEY_WAIT_MAX_MS: u32 = 2_000;
 
 /// 훅 알림 하나 (`Request::ReportAgent` 의 필드)
 #[derive(Debug, Clone, Default)]
@@ -396,6 +400,8 @@ pub struct Manager {
     home: PathBuf,
     /// 구조화 세션에 `SendText`(CLI `term send` 같은 키 입력)로 들어온 글을 줄 단위로 모아 보낸다 (세션마다)
     line_inputs: Mutex<BTreeMap<SessionId, String>>,
+    /// `SendKeys` 를 세션마다 한 번에 하나씩 넣는 차례 (여러 화면이 보낸 키가 섞이지 않게)
+    typing: Mutex<BTreeMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
     /// 티켓 상태에 맞춰 워크트리 그룹을 옮긴다
     workspace: Arc<thuminal_workspace::Workspace>,
 }
@@ -433,6 +439,7 @@ impl Manager {
             tickets: crate::tickets::Tickets::open(&home.join("tickets.sqlite")).expect("tickets.sqlite 를 열지 못했어요"),
             home: home.to_path_buf(),
             line_inputs: Mutex::new(BTreeMap::new()),
+            typing: Mutex::new(BTreeMap::new()),
             workspace,
         }
     }
@@ -559,7 +566,10 @@ impl Manager {
 
     /// 세션을 띄우고, `input` 이 있으면 셸이 첫 출력을 낸 뒤 입력하고 Enter 를 친다 (되살리기 입력과 같은 방식).
     /// `input` 이 `claude …` · 프로파일 별칭 명령 한 줄이면 셸 대신 claude 구조화 세션으로 띄운다 (프로토콜 부 버전 24 부터)
-    pub fn create_with_input(&self, req: CreateSession, input: Option<String>) -> Result<SessionInfo, ErrorBody> {
+    /// 그때 `prompt` 가 있으면 처음 시킬 말로 넘긴다
+    pub fn create_with_input(&self, req: CreateSession, input: Option<String>, prompt: Option<String>) -> Result<SessionInfo, ErrorBody> {
+        let words = input.as_deref().and_then(claude_shell_words);
+        let prompt = prompt.filter(|p| !p.trim().is_empty() && words.as_ref().is_some_and(|w| self.shell.claude_command(w).is_some()));
         if req.command.is_empty()
             && let Some(line) = input.as_deref().map(str::trim).filter(|l| !l.is_empty())
             && let Some(words) = claude_shell_words(line)
@@ -569,9 +579,17 @@ impl Manager {
             let mut req = req;
             req.command = words;
             req.structured = Some(true);
-            return self.create_with(req, Restore::default(), None);
+            let info = self.create_with(req, Restore::default(), None)?;
+            if let Some(text) = prompt {
+                let (reply, _) = oneshot::channel();
+                self.send(info.id, Cmd::StructuredSend { text, images: Vec::new(), uuid: None, priority: None, reply })?;
+            }
+            return Ok(info);
         }
-        let input = input.filter(|i| !i.is_empty()).map(|i| format!("{i}\r").into_bytes());
+        let input = input.filter(|i| !i.is_empty()).map(|i| match prompt {
+            Some(p) => format!("{} {}\r", i.trim_end(), crate::shell::prompt_arg(&p)).into_bytes(),
+            None => format!("{i}\r").into_bytes(),
+        });
         self.create_with(req, Restore { replay: None, input, structured: None }, None)
     }
 
@@ -669,6 +687,9 @@ impl Manager {
             restored_from,
             bell_at: 0,
             structured: false,
+            seen_at: 0,
+            worked_at: 0,
+            last_prompt: None,
         };
         let colors = self.colors.lock().unwrap().clone();
         let handle = session::start(id, info.clone(), spawned, self.engine.clone(), self.events.clone(), restore, colors);
@@ -838,6 +859,9 @@ impl Manager {
             restored_from,
             bell_at: 0,
             structured: true,
+            seen_at: 0,
+            worked_at: 0,
+            last_prompt: None,
         };
         let config = crate::structured::StructuredConfig {
             common_args,
@@ -913,6 +937,9 @@ impl Manager {
             if !paths.is_empty() {
                 self.images.note_paste(id, paths);
             }
+        }
+        if data.contains(&b'\r') {
+            self.note_shell_work(id);
         }
         self.send(id, Cmd::Input(data))
     }
@@ -1004,6 +1031,34 @@ impl Manager {
         self.input(id, text.into_bytes())
     }
 
+    /// `SendKeys` 요청: 글 · 키를 틈을 두고 차례로 넣는다. 보낸 화면이 닫혀도 끝까지 넣는다
+    pub async fn send_keys(&self, id: SessionId, keys: Vec<KeyStep>, asked_at: Option<u64>) -> Result<(), ErrorBody> {
+        self.handle(id)?;
+        let turn = self.typing.lock().unwrap().entry(id).or_default().clone();
+        let _turn = turn.lock().await;
+        let asking = || {
+            self.info(id)
+                .map(|i| i.agent.is_some_and(|a| a.state == AgentState::NeedsAttention && Some(a.updated_at) == asked_at))
+        };
+        if asked_at.is_some() && !asking()? {
+            return Ok(());
+        }
+        for k in keys {
+            self.send_text(id, k.text).await?;
+            tokio::time::sleep(Duration::from_millis(k.wait_ms.min(KEY_WAIT_MAX_MS).into())).await;
+        }
+        // 답했다는 훅이 올 때까지 다음 차례를 잡아 둔다. 그 전에 들어온 두 번째 답이 아직 묻는 줄 알고 들어가지 않게
+        if asked_at.is_some() {
+            for _ in 0..20 {
+                if !asking()? {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn resize(&self, id: SessionId, cols: u16, rows: u16) -> Result<SessionInfo, ErrorBody> {
         let (reply, rx) = oneshot::channel();
         self.send(id, Cmd::Resize { cols: cols.max(2), rows: rows.max(2), reply })?;
@@ -1044,7 +1099,15 @@ impl Manager {
         let (info, changed) = {
             let h = self.handle(id)?;
             let mut i = h.info.lock().unwrap();
+            // 새 대화를 시작하거나 에이전트를 끝내면 상태가 비므로 일한 때를 따로 남긴다
+            i.worked_at = i.last_worked();
+            let resumed = !matches!(report.source.as_deref(), Some("startup" | "clear"));
             let next = next_agent(i.agent.clone(), report, now_ms());
+            if let Some(p) = next.as_ref().and_then(|a| a.prompt.clone()) {
+                i.last_prompt = Some(p);
+            } else if hook == "SessionStart" && !resumed {
+                i.last_prompt = None;
+            }
             let changed = next != i.agent;
             i.agent = next;
             (i.clone(), changed)
@@ -1068,6 +1131,45 @@ impl Manager {
             let _ = self.events.send(Event::SessionUpdated { session: info.clone() });
         }
         Ok(info)
+    }
+
+    /// 화면이 이 세션들을 봤다. 다른 화면(폰 · 데스크톱)도 읽은 것으로 보게 알린다
+    pub fn mark_seen(&self, ids: impl IntoIterator<Item = SessionId>) {
+        let now = now_ms();
+        for id in ids {
+            let Ok(h) = self.handle(id) else { continue };
+            let info = {
+                let mut i = h.info.lock().unwrap();
+                i.seen_at = now;
+                i.clone()
+            };
+            let _ = self.events.send(Event::SessionUpdated { session: info });
+        }
+    }
+
+    /// 셸에서 명령을 쳤다. 에이전트가 든 세션은 훅이 알리는 때를 쓴다. 이벤트가 잦지 않게 1분에 한 번만 바꾼다
+    fn note_shell_work(&self, id: SessionId) {
+        let Ok(h) = self.handle(id) else { return };
+        let now = now_ms();
+        let info = {
+            let mut i = h.info.lock().unwrap();
+            if i.agent.is_some() || now.saturating_sub(i.worked_at) < 60_000 {
+                return;
+            }
+            i.worked_at = now;
+            i.clone()
+        };
+        let _ = self.events.send(Event::SessionUpdated { session: info });
+    }
+
+    /// 되살린 세션이 앞 데몬에서 일한 때 · 본 때 · 시킨 말을 잇는다 (안 하면 다시 시작할 때마다 최근 차례와 하던 일이 사라진다)
+    fn carry_work(&self, id: SessionId, old: &SessionInfo) {
+        if let Ok(h) = self.handle(id) {
+            let mut i = h.info.lock().unwrap();
+            i.worked_at = i.worked_at.max(old.last_worked());
+            i.seen_at = i.seen_at.max(old.seen_at);
+            i.last_prompt = i.last_prompt.take().or_else(|| old.agent.as_ref().and_then(|a| a.prompt.clone())).or_else(|| old.last_prompt.clone());
+        }
     }
 
     /// claude 상태 줄 명령이 알린 모델 · 컨텍스트 · 사용량을 남긴다. 바뀐 것이 있을 때만 알린다
@@ -1366,6 +1468,7 @@ impl Manager {
     pub fn remove(&self, id: SessionId) -> Result<(), ErrorBody> {
         let h = self.sessions.lock().unwrap().remove(&id).ok_or_else(|| not_found(id))?;
         self.line_inputs.lock().unwrap().remove(&id);
+        self.typing.lock().unwrap().remove(&id);
         {
             let mut drafts = self.drafts.lock().unwrap();
             if drafts.remove(&id).is_some() {
@@ -1427,6 +1530,7 @@ impl Manager {
                 match self.create_with(req, restore, Some(old.id)) {
                     Ok(new) => {
                         info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes, structured = true);
+                        self.carry_work(new.id, &old);
                         if let Some(d) = old_drafts.get(&old.id) {
                             moved.insert(new.id, d.clone());
                         }
@@ -1457,6 +1561,7 @@ impl Manager {
             match self.create_with(req, Restore { replay, input, structured: None }, Some(old.id)) {
                 Ok(new) => {
                     info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes);
+                    self.carry_work(new.id, &old);
                     if let Some(d) = old_drafts.get(&old.id) {
                         moved.insert(new.id, d.clone());
                     }

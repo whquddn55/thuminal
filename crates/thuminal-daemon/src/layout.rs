@@ -65,7 +65,7 @@ impl Spawner for SessionSpawner<'_> {
             .or_else(|| is_worktree_workspace(&workspace).then(|| workspace.clone()).filter(|w| Path::new(w).is_dir()));
         let labels = labels_for(&workspace).into_iter().filter(|(_, v)| !v.is_empty()).collect();
         let req = CreateSession { command: spawn.command, cwd, env: spawn.env, cols: SPAWN_COLS, rows: SPAWN_ROWS, labels, structured: None };
-        let info = self.manager.create_with_input(req, spawn.input).map_err(|e| LayoutError::Spawn(e.message))?;
+        let info = self.manager.create_with_input(req, spawn.input, spawn.prompt).map_err(|e| LayoutError::Spawn(e.message))?;
         self.created.push(info.id);
         Ok(info.id)
     }

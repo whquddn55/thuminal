@@ -141,20 +141,21 @@ impl Push {
         }
     }
 
-    /// 이 연결의 화면이 지금 보고 있는 세션들을 바꾼다. 빈 목록이면 지운다
-    pub fn set_watching(&self, conn: u64, sessions: Vec<SessionId>) {
+    /// 이 연결의 화면이 지금 보고 있는 세션들을 바꾼다. 빈 목록이면 지운다. 방금 보기 시작했거나 그만 본 세션을 돌려준다
+    pub fn set_watching(&self, conn: u64, sessions: Vec<SessionId>) -> Vec<SessionId> {
         let sessions: HashSet<SessionId> = sessions.into_iter().collect();
         let mut all = self.watching.lock().unwrap();
-        if sessions.is_empty() {
-            all.remove(&conn);
-        } else {
+        let old = all.remove(&conn).unwrap_or_default();
+        let changed = old.symmetric_difference(&sessions).copied().collect();
+        if !sessions.is_empty() {
             all.insert(conn, sessions);
         }
+        changed
     }
 
-    /// 연결이 끝났다. 그 연결이 보고 있다고 알린 세션을 뺀다
-    pub fn clear_watching(&self, conn: u64) {
-        self.watching.lock().unwrap().remove(&conn);
+    /// 연결이 끝났다. 그 연결이 보고 있다고 알린 세션을 빼고 돌려준다
+    pub fn clear_watching(&self, conn: u64) -> Vec<SessionId> {
+        self.set_watching(conn, Vec::new())
     }
 
     /// 어느 연결이든 이 세션을 보고 있으면 폰 알림을 보내지 않는다 (데스크톱 화면이 띄운 알림과 겹치지 않게)
@@ -474,6 +475,11 @@ pub fn place_name(worktrees: &[WorktreeInfo], repos: &[RepoInfo], ws: &str) -> P
     }
 }
 
+/// 아직 아무 화면에서도 보지 않은 답이 있는지
+pub fn unread(s: &SessionInfo) -> bool {
+    s.agent.as_ref().is_some_and(|a| !a.interrupted && a.turn_ended_at.is_some_and(|t| t > s.seen_at))
+}
+
 /// 세션 상태 한 낱말 (사이드바 `agentStatus` · `statusOf` 와 같은 이름)
 pub fn status_of(s: &SessionInfo) -> &'static str {
     if let Some(a) = &s.agent {
@@ -551,6 +557,10 @@ pub async fn watch(server: Arc<Server>) {
             ),
             _ => continue,
         };
+        // 보고 있는 사이에 끝난 답은 다른 화면에서도 읽은 것이다
+        if push.is_watched(session) {
+            server.manager.mark_seen([session]);
+        }
         if push.phones.lock().unwrap().is_empty()
             || now_ms().saturating_sub(push.desk_input_at.load(Ordering::Relaxed)) < DESK_QUIET_MS
             || push.is_watched(session)
@@ -687,10 +697,36 @@ mod tests {
     }
 
     #[test]
+    fn unread_until_any_screen_sees_it() {
+        let mut s = session(Some(agent(AgentState::Idle, Some(100))));
+        assert!(unread(&s));
+        s.seen_at = 100;
+        assert!(!unread(&s));
+        s.agent.as_mut().unwrap().turn_ended_at = Some(101);
+        assert!(unread(&s));
+        // 사용자가 멈춘 것은 읽을 답이 아니다
+        s.agent.as_mut().unwrap().interrupted = true;
+        assert!(!unread(&s));
+    }
+
+    /// 데몬을 다시 시작해 대화를 이어 붙이기만 한 것은 일한 것이 아니다
+    #[test]
+    fn last_worked_ignores_resume() {
+        let mut s = session(Some(agent(AgentState::Idle, None)));
+        s.worked_at = 50;
+        s.agent.as_mut().unwrap().updated_at = 900;
+        assert_eq!(s.last_worked(), 50);
+        s.agent.as_mut().unwrap().prompt = Some("고쳐 줘".into());
+        assert_eq!(s.last_worked(), 900);
+    }
+
+    #[test]
     fn watching_sessions_are_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let push = Push::load(dir.path());
-        push.set_watching(1, vec![SessionId(5), SessionId(7)]);
+        assert_eq!(push.set_watching(1, vec![SessionId(5), SessionId(7)]).len(), 2);
+        // 그대로 보고 있는 것은 돌려주지 않는다
+        assert_eq!(push.set_watching(1, vec![SessionId(5), SessionId(7)]), vec![]);
         push.set_watching(2, vec![SessionId(7)]);
         assert!(push.is_watched(SessionId(5)));
         assert!(push.is_watched(SessionId(7)));

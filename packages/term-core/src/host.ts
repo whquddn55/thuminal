@@ -5,6 +5,7 @@
 import type {
   AgentChat,
   AgentSession,
+  BranchCompare,
   ChatControlOp,
   ChatDraftWire,
   ClaudeCommand,
@@ -13,6 +14,7 @@ import type {
   ClaudeProfileModel,
   AgentImage,
   AgentSettings,
+  KeyStep,
   PluginSkill,
   BranchList,
   CreateSession,
@@ -118,7 +120,10 @@ export interface BrowserHost {
 /** 워크트리의 git 작업. 경로는 워크트리 기준 상대 경로 */
 export interface GitApi {
   status(worktree: string): Promise<GitStatus>;
-  diff(worktree: string, file: string, staged: boolean): Promise<string>;
+  /** committed 면 기준 브랜치와 갈라진 뒤 커밋한 변경 (`COMPARE_PROTOCOL_MINOR` 부터) */
+  diff(worktree: string, file: string, staged: boolean, committed?: boolean): Promise<string>;
+  /** 기준 브랜치보다 앞선 커밋과 파일 (`COMPARE_PROTOCOL_MINOR` 부터) */
+  compare(worktree: string): Promise<BranchCompare>;
   stage(worktree: string, files: string[]): Promise<void>;
   unstage(worktree: string, files: string[]): Promise<void>;
   /** 작업 폴더 변경을 버린다 (새 파일은 지운다) */
@@ -328,6 +333,11 @@ export interface HostApi {
    * 대화 보기가 쓴다 (터미널에 붙지 않고 그리므로 `input` 으로는 앱을 다시 켠 뒤의 칸에 닿지 않는다)
    */
   sendText(session: SessionId, text: string): Promise<void>;
+  /**
+   * 글 · 키를 차례로 넣는다. 사이 틈은 데몬이 두어, 보내고 바로 화면을 닫아도 끝까지 들어간다 (데몬 부 버전 `KEYS_PROTOCOL_MINOR` 부터).
+   * askedAt 을 주면 에이전트가 그때(`agent.updated_at`)부터 묻던 것을 아직 묻고 있을 때만 넣는다
+   */
+  sendKeys?(session: SessionId, keys: KeyStep[], askedAt?: number): Promise<void>;
   /**
    * 구조화 claude 세션에 사용자 글 · 슬래시 명령을 보낸다 (데몬 부 판 `STRUCTURED_CHAT_PROTOCOL_MINOR` 부터).
    * images 는 `savePasteImage` 가 준 파일 경로, uuid 는 화면이 대기 · 취소와 짝지을 값이다

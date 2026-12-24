@@ -8,7 +8,7 @@ use thuminal_client::Client;
 use thuminal_daemon::{Daemon, DaemonConfig, DaemonError};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::Paths;
-use thuminal_protocol::{CreateSession, Event, ScreenFormat, SessionId, SnapshotFormat};
+use thuminal_protocol::{CreateSession, Event, KeyStep, Request, Response, ScreenFormat, SessionId, SnapshotFormat};
 use thuminal_pty_portable::PortablePty;
 
 fn config(home: &std::path::Path) -> DaemonConfig {
@@ -94,6 +94,64 @@ async fn reattach_after_client_disconnect_keeps_screen_and_io() {
 
     let native = b.attach(id, SnapshotFormat::Native).await.unwrap();
     assert!(!native.snapshot.is_empty());
+}
+
+fn steps(keys: &[&str]) -> Vec<KeyStep> {
+    keys.iter().map(|k| KeyStep { text: k.to_string(), wait_ms: 100 }).collect()
+}
+
+/// 폰에서 답하고 바로 앱 첫 화면으로 나가면 연결이 끊긴다. 그래도 남은 키를 끝까지 넣는다
+#[tokio::test]
+async fn keys_finish_after_the_screen_leaves() {
+    let (_dir, paths) = start().await;
+    let c = Client::connect(&paths, "test").await.unwrap();
+    let s = c.create(cmd(&["/bin/cat"])).await.unwrap();
+    let phone = Client::connect(&paths, "phone").await.unwrap();
+    let keys = Request::SendKeys { session: s.id, keys: steps(&["one", " two", " three\n"]), asked_at: None };
+    // 답을 기다리지 않고 나간다
+    assert!(tokio::time::timeout(Duration::from_millis(50), phone.request(keys)).await.is_err());
+    drop(phone);
+    // 다른 화면이 바로 보낸 것은 그 뒤에 선다
+    c.request(Request::SendKeys { session: s.id, keys: steps(&["four\n"]), asked_at: None }).await.unwrap();
+    let text = wait_screen(&c, s.id, "four").await;
+    assert!(text.contains("one two three"), "{text}");
+}
+
+/// 이미 답한 질문에 다시 답한 키는 새 메시지로 들어가지 않는다
+#[tokio::test]
+async fn answers_go_only_to_the_question_on_screen() {
+    let (_dir, paths) = start().await;
+    let c = Client::connect(&paths, "test").await.unwrap();
+    let s = c.create(cmd(&["/bin/cat"])).await.unwrap();
+    let report = |event: &str| Request::ReportAgent {
+        session: s.id,
+        kind: "claude".into(),
+        profile: None,
+        event: event.into(),
+        agent_session_id: None,
+        transcript: None,
+        prompt: None,
+        last_assistant_message: None,
+        tool_name: Some("AskUserQuestion".into()),
+        notification_type: None,
+        source: None,
+        model: None,
+        cwd: None,
+    };
+    c.request(report("PreToolUse")).await.unwrap();
+    let asked = c.list().await.unwrap()[0].agent.as_ref().unwrap().updated_at;
+    let answer = |text: &str, at: u64| Request::SendKeys { session: s.id, keys: steps(&[text]), asked_at: Some(at) };
+    // 앞서 다른 것을 물었을 때 고른 답
+    c.request(answer("stale", asked - 1)).await.unwrap();
+    let hook = async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        c.request(report("PostToolUse")).await.unwrap();
+    };
+    // 두 번 눌러도 처음 것만 들어간다 (답했다는 훅은 키보다 늦게 온다)
+    let (a, b, ()) = tokio::join!(c.request(answer("first", asked)), c.request(answer("second", asked)), hook);
+    assert!(matches!((a.unwrap(), b.unwrap()), (Response::Ok, Response::Ok)));
+    let text = wait_screen(&c, s.id, "first").await;
+    assert!(!text.contains("stale") && !text.contains("second"), "{text}");
 }
 
 #[tokio::test]

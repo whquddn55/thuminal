@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 /// 어댑터가 쓰는 프로토콜 타입 (어댑터가 프로토콜 크레이트에 직접 기대지 않게 다시 내보낸다)
 pub use thuminal_protocol as protocol;
-use thuminal_protocol::{BranchList, DEFAULT_GROUP, DirEntry, FileContent, GitStatus, LineCount, RepoGroup, RepoInfo, SearchHit, WorktreeGroup, WorktreeInfo};
+use thuminal_protocol::{BranchCompare, BranchList, DEFAULT_GROUP, DirEntry, FileContent, GitStatus, LineCount, RepoGroup, RepoInfo, SearchHit, WorktreeGroup, WorktreeInfo};
 use tracing::{info, warn};
 
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +39,10 @@ pub trait Vcs: Send + Sync {
     fn status(&self, worktree: &Path) -> Result<GitStatus, VcsError>;
     /// 파일 하나의 unified diff. `staged` 면 스테이지된 변경, 아니면 작업 폴더 변경 (새 파일 포함)
     fn diff(&self, worktree: &Path, file: &str, staged: bool) -> Result<String, VcsError>;
+    /// 지금 브랜치가 기준 브랜치(저장소 기본 브랜치, 기본 브랜치에 있으면 그 업스트림)보다 앞선 것
+    fn compare(&self, worktree: &Path) -> Result<BranchCompare, VcsError>;
+    /// [`Vcs::compare`] 가 준 파일 하나의 unified diff
+    fn diff_committed(&self, worktree: &Path, file: &str) -> Result<String, VcsError>;
     fn stage(&self, worktree: &Path, files: &[String]) -> Result<(), VcsError>;
     fn unstage(&self, worktree: &Path, files: &[String]) -> Result<(), VcsError>;
     /// 작업 폴더 변경을 버린다. 새(추적하지 않는) 파일은 지운다
@@ -63,6 +67,8 @@ pub struct VcsWorktree {
     pub path: PathBuf,
     pub branch: Option<String>,
     pub head: String,
+    /// 마지막으로 커밋하거나 브랜치를 옮긴 때 (유닉스 시간 ms, 모르면 0)
+    pub changed_at: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -526,6 +532,7 @@ impl Workspace {
                     parent: m.parent.map(|p| p.to_string_lossy().into_owned()),
                     // 지운 그룹이나 다른 프로젝트의 그룹이면 그룹 밖으로 본다
                     group: m.group.filter(|g| group_ids.contains(g)),
+                    changed_at: w.changed_at,
                 });
             }
         }
@@ -738,6 +745,16 @@ impl Workspace {
         let w = self.known_worktree(worktree)?;
         inside(&w, file)?;
         Ok(self.vcs.diff(&w, file, staged)?)
+    }
+
+    pub fn compare(&self, worktree: &str) -> Result<BranchCompare, WorkspaceError> {
+        Ok(self.vcs.compare(&self.known_worktree(worktree)?)?)
+    }
+
+    pub fn diff_committed(&self, worktree: &str, file: &str) -> Result<String, WorkspaceError> {
+        let w = self.known_worktree(worktree)?;
+        inside(&w, file)?;
+        Ok(self.vcs.diff_committed(&w, file)?)
     }
 
     pub fn stage(&self, worktree: &str, files: &[String]) -> Result<(), WorkspaceError> {
@@ -1003,7 +1020,7 @@ mod tests {
             if path.ends_with("gone") {
                 return Err(VcsError::NotARepo(path.display().to_string()));
             }
-            Ok(vec![VcsWorktree { path: path.to_path_buf(), branch: None, head: String::new() }])
+            Ok(vec![VcsWorktree { path: path.to_path_buf(), branch: None, head: String::new(), changed_at: 0 }])
         }
         fn create_worktree(&self, _: &Path, _: &Path, _: &str, _: Option<&str>) -> Result<(), VcsError> {
             unimplemented!()
@@ -1018,6 +1035,12 @@ mod tests {
             unimplemented!()
         }
         fn diff(&self, _: &Path, _: &str, _: bool) -> Result<String, VcsError> {
+            unimplemented!()
+        }
+        fn compare(&self, _: &Path) -> Result<BranchCompare, VcsError> {
+            unimplemented!()
+        }
+        fn diff_committed(&self, _: &Path, _: &str) -> Result<String, VcsError> {
             unimplemented!()
         }
         fn stage(&self, _: &Path, _: &[String]) -> Result<(), VcsError> {

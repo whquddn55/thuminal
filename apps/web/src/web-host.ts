@@ -16,6 +16,7 @@ import { FileConflictError, agentSettingsState } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
+  BranchCompare,
   ChatDraftWire,
   ClaudeCommand,
   ClaudeModel,
@@ -36,6 +37,7 @@ import type {
   GitApi,
   GitStatus,
   HostApi,
+  KeyStep,
   LayoutOp,
   LayoutResult,
   LineCount,
@@ -300,7 +302,8 @@ export class WebHostApi implements HostApi {
 
   readonly git: GitApi = {
     status: (worktree) => this.req<GitStatus>({ type: "git_status", worktree }, (r) => r.status),
-    diff: (worktree, file, staged) => this.req<string>({ type: "git_diff", worktree, file, staged }, (r) => r.text),
+    diff: (worktree, file, staged, committed = false) => this.req<string>({ type: "git_diff", worktree, file, staged, committed }, (r) => r.text),
+    compare: (worktree) => this.req<BranchCompare>({ type: "git_compare", worktree }, (r) => r.compare),
     stage: (worktree, files) => this.req({ type: "git_stage", worktree, files }),
     unstage: (worktree, files) => this.req({ type: "git_unstage", worktree, files }),
     discard: (worktree, files) => this.req({ type: "git_discard", worktree, files }),
@@ -524,6 +527,10 @@ export class WebHostApi implements HostApi {
 
   sendText(session: SessionId, text: string): Promise<void> {
     return this.req({ type: "send_text", session, text });
+  }
+
+  sendKeys(session: SessionId, keys: KeyStep[], askedAt?: number): Promise<void> {
+    return this.req({ type: "send_keys", session, keys, asked_at: askedAt });
   }
 
   chatSend(session: SessionId, message: { text: string; images?: string[]; uuid?: string | null; priority?: "now" | "next" | "later" | null }): Promise<void> {

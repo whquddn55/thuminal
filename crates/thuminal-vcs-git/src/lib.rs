@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use thuminal_workspace::protocol::{BranchList, ChangeKind, FileChange, GitStatus, LineCount, SearchHit};
+use thuminal_workspace::protocol::{BranchCompare, BranchList, ChangeKind, CommitInfo, ComparedFile, FileChange, GitStatus, LineCount, SearchHit};
 use thuminal_workspace::{Vcs, VcsError, VcsWorktree};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -203,6 +203,57 @@ fn canonical(p: &str) -> PathBuf {
     dunce::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p))
 }
 
+/// 마지막으로 커밋하거나 브랜치를 옮긴 때 (ms). 목록을 읽을 때마다 부르므로 git 을 띄우지 않고 HEAD 기록 파일의 시각을 본다
+fn changed_at(worktree: &Path) -> u64 {
+    let dot = worktree.join(".git");
+    // 딸린 워크트리의 `.git` 은 `gitdir: <경로>` 한 줄짜리 파일이고, bare 저장소는 폴더 자체가 git 폴더다
+    let dir = match std::fs::read_to_string(&dot) {
+        Ok(s) => worktree.join(s.trim().strip_prefix("gitdir:").unwrap_or_default().trim()),
+        Err(_) if dot.is_dir() => dot,
+        Err(_) => worktree.to_path_buf(),
+    };
+    ["logs/HEAD", "HEAD"]
+        .iter()
+        .find_map(|f| std::fs::metadata(dir.join(f)).ok()?.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// 견주기가 담는 커밋 수
+const COMPARE_COMMITS: &str = "30";
+
+/// 견줄 브랜치와 거기서 앞선 커밋 수. 로컬 기본 브랜치와 원격 것 가운데 덜 앞선 쪽을 고른다
+/// (올리지 않은 로컬 main 에서 딴 브랜치를 origin/main 과 견주면 남의 커밋까지 센다)
+fn compare_base(worktree: &Path) -> Option<(String, u32)> {
+    let read = |args: &[&str]| git_read(worktree, args).ok().filter(|s| !s.is_empty());
+    let current = read(&["symbolic-ref", "--short", "-q", "HEAD"]);
+    let remote = read(&["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
+    let main = || {
+        let list = read(&["worktree", "list", "--porcelain"])?;
+        let first = list.split("\n\n").next()?.lines().find_map(|l| l.strip_prefix("branch refs/heads/"))?.to_string();
+        Some(first)
+    };
+    let mut local: Vec<String> = match remote.as_deref().and_then(|r| r.strip_prefix("origin/")) {
+        Some(d) => vec![d.to_string()],
+        None => main().into_iter().chain(["main".into(), "master".into()]).collect(),
+    };
+    // 기본 브랜치에 있으면 아직 올리지 않은 커밋을 본다
+    if current.as_ref().is_some_and(|c| local.first() == Some(c)) {
+        local = read(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).into_iter().collect();
+    }
+    local
+        .into_iter()
+        .chain(remote)
+        .filter(|b| Some(b) != current.as_ref())
+        .filter_map(|b| {
+            // 갈라진 곳이 없으면(따로 만든 브랜치) 견줄 수 없다
+            read(&["merge-base", &b, "HEAD"])?;
+            let n = read(&["rev-list", "--count", &format!("{b}..HEAD")])?.parse().ok()?;
+            Some((b, n))
+        })
+        .min_by_key(|(_, n)| *n)
+}
+
 fn kind(c: u8) -> Option<ChangeKind> {
     Some(match c {
         b'M' => ChangeKind::Modified,
@@ -283,7 +334,8 @@ impl Vcs for GitCli {
         let mut cur: Option<VcsWorktree> = None;
         for line in out.lines().chain(std::iter::once("")) {
             if let Some(p) = line.strip_prefix("worktree ") {
-                cur = Some(VcsWorktree { path: canonical(p), branch: None, head: String::new() });
+                let path = canonical(p);
+                cur = Some(VcsWorktree { changed_at: changed_at(&path), path, branch: None, head: String::new() });
             } else if let Some(h) = line.strip_prefix("HEAD ") {
                 if let Some(w) = cur.as_mut() {
                     w.head = h.to_string();
@@ -369,6 +421,47 @@ impl Vcs for GitCli {
                 out.stdout
             }
         };
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    fn compare(&self, worktree: &Path) -> Result<BranchCompare, VcsError> {
+        let Some((base, ahead)) = compare_base(worktree) else { return Ok(BranchCompare::default()) };
+        if ahead == 0 {
+            return Ok(BranchCompare { base: Some(base), ..Default::default() });
+        }
+        let commits = git_read(worktree, &["log", "-n", COMPARE_COMMITS, "--format=%h%x1f%ct%x1f%s", &format!("{base}..HEAD")])?
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.splitn(3, '\u{1f}');
+                Some(CommitInfo { id: f.next()?.into(), at: f.next()?.parse::<u64>().ok()? * 1000, title: f.next()?.into() })
+            })
+            .collect();
+        let range = format!("{base}...HEAD");
+        let split = |raw: Vec<u8>| raw.split(|b| *b == 0).map(|s| String::from_utf8_lossy(s).into_owned()).collect::<Vec<_>>();
+        // 이름 바꾸기를 찾지 않으면(지움 + 더함) 두 출력이 모두 파일마다 한 칸이라 짝이 어긋나지 않는다
+        let names = split(git_read_raw(worktree, &["diff", "--no-renames", "--name-status", "-z", &range])?);
+        let counts = split(git_read_raw(worktree, &["diff", "--no-renames", "--numstat", "-z", &range])?);
+        let lines: std::collections::HashMap<&str, (Option<u32>, Option<u32>)> = counts
+            .iter()
+            .filter_map(|l| {
+                let mut f = l.splitn(3, '\t');
+                let (a, r, p) = (f.next()?, f.next()?, f.next()?);
+                Some((p, (a.parse().ok(), r.parse().ok())))
+            })
+            .collect();
+        let files = names
+            .chunks_exact(2)
+            .filter_map(|c| {
+                let (added, removed) = lines.get(c[1].as_str()).copied().unwrap_or_default();
+                Some(ComparedFile { path: c[1].clone(), kind: kind(*c[0].as_bytes().first()?)?, added, removed })
+            })
+            .collect();
+        Ok(BranchCompare { base: Some(base), ahead, commits, files })
+    }
+
+    fn diff_committed(&self, worktree: &Path, file: &str) -> Result<String, VcsError> {
+        let Some((base, _)) = compare_base(worktree) else { return Ok(String::new()) };
+        let out = git_read_raw(worktree, &["diff", "--no-color", "--no-ext-diff", "--no-renames", &format!("{base}...HEAD"), "--", file])?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
@@ -734,6 +827,40 @@ mod tests {
         let counts = g.line_counts(&root).unwrap();
         assert_eq!(counts, vec![LineCount { path: "a.txt".into(), staged: false, added: Some(2), removed: Some(1) }]);
         drop(dir);
+    }
+
+    /// 커밋한 일도 "변경 없음"으로 보이지 않게 기준 브랜치와 견준다
+    #[test]
+    fn compares_with_default_branch() {
+        let (_dir, root) = repo_with_origin();
+        let ws = GitCli;
+        let commit = |at: &Path, file: &str, text: &str, msg: &str| {
+            std::fs::write(at.join(file), text).unwrap();
+            git(at, &["add", "-A"]).unwrap();
+            git(at, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", msg]).unwrap();
+        };
+        assert_eq!(ws.compare(&root).unwrap(), BranchCompare { base: Some("origin/main".into()), ..Default::default() });
+        // 올리지 않은 main 의 커밋은 main 에서만 앞선 것으로 센다
+        commit(&root, "base.txt", "1\n2\n", "바탕");
+        assert_eq!(ws.compare(&root).unwrap().ahead, 1);
+        let wt = root.parent().unwrap().join("wt");
+        ws.create_worktree(&root, &wt, "fix", Some("main")).unwrap();
+        assert_eq!(ws.compare(&wt).unwrap(), BranchCompare { base: Some("main".into()), ..Default::default() });
+        commit(&wt, "base.txt", "1\n3\n4\n", "고친다");
+        commit(&wt, "새 파일.txt", "a\n", "더한다");
+        std::fs::write(wt.join("base.txt"), "커밋하지 않은 것\n").unwrap();
+        let c = ws.compare(&wt).unwrap();
+        assert_eq!((c.base.as_deref(), c.ahead), (Some("main"), 2));
+        assert_eq!(c.commits.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["더한다", "고친다"]);
+        let file = |path: &str, kind, added, removed| ComparedFile { path: path.into(), kind, added: Some(added), removed: Some(removed) };
+        assert_eq!(c.files, [file("base.txt", ChangeKind::Modified, 2, 1), file("새 파일.txt", ChangeKind::Added, 1, 0)]);
+        let d = ws.diff_committed(&wt, "base.txt").unwrap();
+        assert!(d.contains("+3") && !d.contains("커밋하지 않은 것"), "{d}");
+        // 기본 브랜치 말고는 아무것도 모르는 저장소
+        let (_d2, alone) = repo();
+        assert_eq!(ws.compare(&alone).unwrap(), BranchCompare::default());
+        let at = ws.list_worktrees(&root).unwrap().iter().map(|w| w.changed_at).collect::<Vec<_>>();
+        assert!(at.len() == 2 && at.iter().all(|t| *t > 1_600_000_000_000), "{at:?}");
     }
 
     #[test]
