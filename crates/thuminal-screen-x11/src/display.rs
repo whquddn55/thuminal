@@ -21,14 +21,21 @@ pub struct Display {
 
 impl Display {
     pub fn open(number: u32) -> Result<Self> {
+        Self::open_with(number, &mut Keys::default())
+    }
+
+    pub(crate) fn open_with(number: u32, keys: &mut Keys) -> Result<Self> {
         let mut last = ScreenError::Unavailable(format!("X 서버 :{number} 에 붙지 못했어요"));
-        for auth in auth_candidates(number) {
-            let (name, data) = auth.unwrap_or_default();
-            let stream = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).map_err(ScreenError::other)?;
-            let (stream, _) = DefaultStream::from_unix_stream(stream).map_err(ScreenError::other)?;
-            match RustConnection::connect_to_stream_with_auth_info(stream, 0, name, data) {
-                Ok(conn) => return Ok(Self { number, conn, screen: 0 }),
-                Err(e) => last = ScreenError::Unavailable(format!("X 서버 :{number} 에 붙지 못했어요: {e}")),
+        for find in [Keys::near, Keys::running] {
+            for auth in find(keys, number) {
+                let (name, data) = auth.unwrap_or_default();
+                // 꺼진 서버의 소켓 파일이 남아 있기도 하다. 그러면 열쇠를 더 찾지 않고 여기서 끝난다
+                let stream = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).map_err(ScreenError::other)?;
+                let (stream, _) = DefaultStream::from_unix_stream(stream).map_err(ScreenError::other)?;
+                match RustConnection::connect_to_stream_with_auth_info(stream, 0, name, data) {
+                    Ok(conn) => return Ok(Self { number, conn, screen: 0 }),
+                    Err(e) => last = ScreenError::Unavailable(format!("X 서버 :{number} 에 붙지 못했어요: {e}")),
+                }
             }
         }
         Err(last)
@@ -137,8 +144,9 @@ impl X11 {
     pub(crate) fn displays(&self) -> Result<Vec<(Display, Vec<Monitor>)>> {
         let mut out = Vec::new();
         let mut last = ScreenError::Unavailable("이 컴퓨터에 X11 화면이 없어요".into());
+        let mut keys = Keys::default();
         for n in self.numbers() {
-            match Display::open(n).and_then(|d| if d.is_xwayland() { Ok((d, Vec::new())) } else { d.monitors().map(|m| (d, m)) }) {
+            match Display::open_with(n, &mut keys).and_then(|d| if d.is_xwayland() { Ok((d, Vec::new())) } else { d.monitors().map(|m| (d, m)) }) {
                 Ok((d, m)) if !m.is_empty() => out.push((d, m)),
                 Ok(_) => debug!(event = "x11_no_monitor", display = n),
                 Err(e) => {
@@ -202,21 +210,34 @@ fn display_number(display: &str) -> Option<u32> {
 
 type Auth = (Vec<u8>, Vec<u8>);
 
-/// 그 서버에 붙어 볼 열쇠들. 마지막은 열쇠 없이다.
-/// 데몬은 데스크톱 세션 밖(systemd · ssh)에서 뜰 수 있어, 같은 사용자의 프로세스가 그 서버에 쓰는 열쇠 파일도 찾는다
-fn auth_candidates(display: u32) -> Vec<Option<Auth>> {
-    let mut files: Vec<PathBuf> = Vec::new();
-    let mut add = |p: PathBuf| {
-        if !files.contains(&p) {
-            files.push(p);
-        }
-    };
-    if let Some(p) = std::env::var_os("XAUTHORITY") {
-        add(p.into());
+/// X 서버에 붙을 때 쓸 열쇠를 찾는다
+#[derive(Default)]
+pub(crate) struct Keys {
+    /// 도는 프로세스가 쓰는 서버 번호와 열쇠 파일. 프로세스가 많으면 훑는 데 0.1초쯤 걸려, 필요할 때 한 번만 읽고 서버들이 함께 쓴다
+    running: Option<Vec<(u32, PathBuf)>>,
+}
+
+impl Keys {
+    /// 가까이 있는 열쇠들. 마지막은 열쇠 없이다
+    fn near(&mut self, display: u32) -> Vec<Option<Auth>> {
+        let home = std::env::var_os("HOME").map(|h| Path::new(&h).join(".Xauthority"));
+        let files: Vec<PathBuf> = std::env::var_os("XAUTHORITY").map(PathBuf::from).into_iter().chain(home).collect();
+        read_cookies(files.iter(), display).map(Some).chain([None]).collect()
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        add(Path::new(&home).join(".Xauthority"));
+
+    /// 같은 사용자의 프로세스가 그 서버에 쓰는 열쇠들. 데몬은 데스크톱 세션 밖(systemd · ssh)에서 뜰 수 있다
+    fn running(&mut self, display: u32) -> Vec<Option<Auth>> {
+        let all = self.running.get_or_insert_with(running_keys);
+        read_cookies(all.iter().filter(|(n, _)| *n == display).map(|(_, file)| file), display).map(Some).collect()
     }
+}
+
+fn read_cookies<'a>(files: impl Iterator<Item = &'a PathBuf>, display: u32) -> impl Iterator<Item = Auth> {
+    files.filter_map(|f| std::fs::read(f).ok()).flat_map(move |b| cookies(&b, display))
+}
+
+fn running_keys() -> Vec<(u32, PathBuf)> {
+    let mut found = BTreeSet::new();
     // SAFETY: 언제나 성공하는 시스템 호출이다
     let me = unsafe { libc::getuid() };
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -225,15 +246,11 @@ fn auth_candidates(display: u32) -> Vec<Option<Auth>> {
         }
         let Ok(env) = std::fs::read(e.path().join("environ")) else { continue };
         let var = |name: &str| env.split(|b| *b == 0).filter_map(|v| std::str::from_utf8(v).ok()).find_map(|v| v.strip_prefix(name)?.strip_prefix('=').map(str::to_string));
-        if var("DISPLAY").and_then(|d| display_number(&d)) == Some(display)
-            && let Some(p) = var("XAUTHORITY")
-        {
-            add(p.into());
+        if let (Some(display), Some(file)) = (var("DISPLAY").and_then(|d| display_number(&d)), var("XAUTHORITY")) {
+            found.insert((display, PathBuf::from(file)));
         }
     }
-    let mut out: Vec<Option<Auth>> = files.iter().filter_map(|f| std::fs::read(f).ok()).flat_map(|b| cookies(&b, display)).map(Some).collect();
-    out.push(None);
-    out
+    found.into_iter().collect()
 }
 
 /// `.Xauthority` 에서 이 서버에 맞는 쿠키. 줄마다 `종류 · 주소 · 번호 · 이름 · 값` 이고 모두 앞에 길이(u16)가 붙는다

@@ -10,7 +10,7 @@ use x11rb::protocol::screensaver::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, ScreenSaver};
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::display::Display;
+use crate::display::{Display, Keys};
 
 /// 바탕 화면(GNOME 등)은 X 서버의 타이머가 아니라 마지막 입력 때를 보고 화면을 끈다. 가장 짧은 설정(1분)보다 자주 되돌린다
 const NUDGE: Duration = Duration::from_secs(25);
@@ -23,7 +23,8 @@ pub struct Awake {
 impl Awake {
     pub fn new(numbers: Vec<u32>) -> Self {
         let (stop, stopped) = mpsc::channel();
-        let displays: Vec<_> = numbers.into_iter().filter_map(|n| Display::open(n).ok()).filter(|d| wake(d).is_ok()).collect();
+        let mut keys = Keys::default();
+        let displays: Vec<_> = numbers.into_iter().filter_map(|n| Display::open_with(n, &mut keys).ok()).filter(|d| wake(d).is_ok()).collect();
         std::thread::spawn(move || {
             while !displays.is_empty() && stopped.recv_timeout(NUDGE) == Err(RecvTimeoutError::Timeout) {
                 for d in &displays {
