@@ -115,6 +115,12 @@ jobs:
           cat shots/permissions.json
           for p in "$app" "$app/Contents/Helpers/thuminal-screen.app"; do codesign -dv "$p" 2>&1 | grep -E 'Identifier|Authority|Signature'; done
           grep -E '"level":"(WARN|ERROR)"' "$support/thuminal-test/logs/daemon.log" || true
+          echo "== 만든 것"; find "$HOME/Library" -iname '*thuminal*' -prune 2>/dev/null
+          scripts/remove-test-edition.sh "$RUNNER_TEMP/try"
+          sleep 3
+          echo "== 지운 뒤"
+          left="$(find "$HOME/Library" -iname '*thuminal*' -prune 2>/dev/null; ps ax -o command | grep '[t]huminal test\|[t]huminal-test/' || true)"
+          if [ -n "$left" ]; then echo "$left"; exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'macOS'
         with:
