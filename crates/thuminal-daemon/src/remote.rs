@@ -44,7 +44,8 @@ use crate::server::Server;
 use crate::session::now_ms;
 use crate::tailnet::{Directory, Tailnet};
 
-pub const DEFAULT_PORT: u16 = 6780;
+/// 원격 접속 기본 포트
+pub use thuminal_tailnet::DEFAULT_PORT;
 /// 웹소켓 메시지 하나를 이만큼 보내지 못하면 연결이 끊긴 것으로 친다 (느린 망에서 큰 저장본을 보내는 시간보다 넉넉히)
 const SEND_STALL: Duration = Duration::from_secs(60);
 

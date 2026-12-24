@@ -5,4 +5,19 @@
 #[cfg_attr(windows, path = "windows.rs")]
 mod os;
 
+use std::sync::Arc;
+
+use thuminal_screen_core::sound::AudioOutput;
+
 pub use os::{audio, codecs, input, screen};
+
+/// 보는 쪽에서 상대의 소리를 낼 장치
+pub fn speakers() -> Arc<dyn AudioOutput> {
+    #[cfg(target_os = "linux")]
+    return Arc::new(thuminal_audio_pulse::Pulse::new());
+    #[cfg(not(target_os = "linux"))]
+    return Arc::new(thuminal_audio_cpal::Speakers);
+}
+
+/// Ctrl+Alt+Del 을 보낼 수 있다. Windows 는 관리자 권한 서비스가 있어야 해서 아직 아니다
+pub const SECURE_ATTENTION: bool = cfg!(target_os = "linux");

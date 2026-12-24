@@ -1,0 +1,11 @@
+[package]
+name = "thuminal-audio-opus"
+description = "원격 제어 소리 코덱 (libopus)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+opus = "0.4"
+thuminal-screen-core.workspace = true

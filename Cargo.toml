@@ -20,6 +20,7 @@ thuminal-pty-portable = { path = "crates/thuminal-pty-portable" }
 thuminal-daemon = { path = "crates/thuminal-daemon" }
 thuminal-client = { path = "crates/thuminal-client" }
 thuminald = { path = "crates/thuminald" }
+thuminal-tailnet = { path = "crates/thuminal-tailnet" }
 thuminal-workspace = { path = "crates/thuminal-workspace" }
 thuminal-vcs-git = { path = "crates/thuminal-vcs-git" }
 thuminal-ipc = { path = "crates/thuminal-ipc" }
@@ -27,6 +28,9 @@ thuminal-screen-core = { path = "crates/thuminal-screen-core" }
 thuminal-screen-x11 = { path = "crates/thuminal-screen-x11" }
 thuminal-screen-windows = { path = "crates/thuminal-screen-windows" }
 thuminal-screen-macos = { path = "crates/thuminal-screen-macos" }
+thuminal-audio-cpal = { path = "crates/thuminal-audio-cpal" }
+thuminal-audio-opus = { path = "crates/thuminal-audio-opus" }
+thuminal-audio-pulse = { path = "crates/thuminal-audio-pulse" }
 thuminal-codec-openh264 = { path = "crates/thuminal-codec-openh264" }
 # snapshot API 는 crates.io 0.2.2 에 없어 커밋을 고정해 쓴다 (2026-10-19)
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "0ef80413de1326685743378efbfa06d849e041a7" }

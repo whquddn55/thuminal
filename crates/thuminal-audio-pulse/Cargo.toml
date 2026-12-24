@@ -1,0 +1,16 @@
+[package]
+name = "thuminal-audio-pulse"
+description = "Linux 에서 나는 소리 잡기 (PulseAudio 프로토콜. PipeWire 도 받는다)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures = "0.3"
+pulseaudio = "0.3"
+thuminal-screen-core.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
