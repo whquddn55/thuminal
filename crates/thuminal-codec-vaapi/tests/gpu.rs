@@ -67,7 +67,9 @@ fn encodes_on_the_graphics_card() {
             assert!(off < 25.0, "{n}: {off}");
         }
     }
-    let mbps = bytes as f64 * 8.0 / start.elapsed().as_secs_f64() / 1e6;
-    println!("{mbps:.1}Mbps, 한 장에 {:.1}ms", busy.as_secs_f64() * 1000.0 / 300.0);
-    assert!((4.0..16.0).contains(&mbps), "{mbps}");
+    // 길에 싣는 양은 흐른 시간으로, 화질을 아끼지 않았는지는 장 수로 본다. 바쁜 컴퓨터는 60장을 따라가지 못해 흐른 시간이 길다
+    let mbps = |seconds: f64| bytes as f64 * 8.0 / seconds / 1e6;
+    let (sent, drawn) = (mbps(start.elapsed().as_secs_f64()), mbps(300.0 / f64::from(fps)));
+    println!("{sent:.1}Mbps (60장이면 {drawn:.1}Mbps), 한 장에 {:.1}ms", busy.as_secs_f64() * 1000.0 / 300.0);
+    assert!(sent < 16.0 && drawn > 4.0, "{sent} {drawn}");
 }
