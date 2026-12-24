@@ -229,6 +229,10 @@ pub trait VideoEncoder {
     /// 한 장을 인코딩한다. `key` 면 앞 프레임 없이 풀리는 프레임으로 만든다. 인코더가 건너뛰면 `None`
     fn encode(&mut self, picture: &Picture<'_>, key: bool) -> Result<Option<Packet>>;
     fn set_bitrate(&mut self, bitrate: u32) -> Result<()>;
+    /// 그래픽 카드로 만들어 초당 60장 넘게도 거뜬하다
+    fn fast(&self) -> bool {
+        false
+    }
 }
 
 /// 푼 프레임 (I420, BT.709 · 좁은 범위)

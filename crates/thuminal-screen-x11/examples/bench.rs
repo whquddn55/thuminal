@@ -27,7 +27,7 @@ async fn main() {
     }))
     .await
     .unwrap();
-    v.open(monitor.id);
+    v.open(monitor.id, 0);
     let secs = arg(2).unwrap_or(8);
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     seen.lock().unwrap().clear();

@@ -3,11 +3,11 @@
 //! 연결 하나가 [`Session`] 하나다. 보는 쪽이 연 모니터마다 잡기 · 인코딩 스레드가 하나씩 돌고, 입력은 스레드 하나가 차례대로 넣는다.
 //!
 //! 인코딩한 프레임은 버리지 못한다 (다음 프레임이 그것을 바탕으로 풀린다). 그래서 길이 막히면 보내는 중인 프레임이
-//! [`IN_FLIGHT`] 아래로 줄 때까지 **인코딩을 하지 않고**, 자리가 나면 그때의 가장 새 화면을 인코딩한다.
+//! 왕복 시간에 드는 만큼([`Shared::room`]) 아래로 줄 때까지 **인코딩을 하지 않고**, 자리가 나면 그때의 가장 새 화면을 인코딩한다.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,9 +22,14 @@ use crate::sound::{self, AudioCodec, Cutter};
 use crate::wire::{Can, Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
 use crate::{AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenError, ScreenSource};
 
-/// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다
+/// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다. 먼 길이면 왕복하는 동안 보낼 장수만큼 늘린다
 const IN_FLIGHT: usize = 3;
-const MAX_FPS: f32 = 60.0;
+const MOST_IN_FLIGHT: usize = 40;
+/// 왕복 말고 프레임 하나를 보내고 푸는 데 드는 시간을 이만큼으로 본다
+const HANDLING: Duration = Duration::from_millis(35);
+/// 보통은 60장까지. 양쪽 모니터가 더 빠르고 그래픽 카드로 인코딩하면 120장까지 보낸다
+const USUAL_FPS: f32 = 60.0;
+const MOST_FPS: f32 = 120.0;
 /// 표를 쓸 수 있는 동안
 const TICKET_LIFE: Duration = Duration::from_secs(30);
 /// 화면이 멈추면 이 간격으로 몇 번 더 보내 또렷하게 만든다 (움직이는 동안은 비트가 모자라 흐리다)
@@ -269,11 +274,11 @@ impl Host {
             };
             *heard.lock().unwrap() = Instant::now();
             match message {
-                ToHost::Open { monitor } => {
+                ToHost::Open { monitor, max_fps } => {
                     if let Some(old) = streams.remove(&monitor) {
                         old.halt();
                     }
-                    let shared = Arc::new(Shared::new(limit, counters.entry(monitor).or_default().clone()));
+                    let shared = Arc::new(Shared::new(max_fps, limit, counters.entry(monitor).or_default().clone()));
                     streams.insert(monitor, shared.clone());
                     self.spawn_stream(conn.clone(), monitor, codecs.clone(), shared, say.clone());
                 }
@@ -411,12 +416,17 @@ struct Shared {
     /// 보냈지만 받았다는 답이 오지 않은 프레임과 보낸 때
     in_flight: Mutex<BTreeMap<u64, Instant>>,
     room: Condvar,
+    /// 답 없이 보내 둘 수 있는 장수
+    most: AtomicUsize,
+    /// 보는 쪽 모니터의 주사율 (0 이면 모른다) 과, 지금 보내는 빠르기
+    max_fps: u32,
+    fps: AtomicU32,
     rate: Mutex<Option<Rate>>,
     bitrate: AtomicU32,
 }
 
 impl Shared {
-    fn new(limit: u32, seq: Arc<AtomicU64>) -> Self {
+    fn new(max_fps: u32, limit: u32, seq: Arc<AtomicU64>) -> Self {
         Self {
             stop: AtomicBool::new(false),
             key: AtomicBool::new(false),
@@ -424,6 +434,9 @@ impl Shared {
             seq,
             in_flight: Default::default(),
             room: Condvar::new(),
+            most: AtomicUsize::new(IN_FLIGHT),
+            max_fps,
+            fps: AtomicU32::new(USUAL_FPS as u32),
             rate: Mutex::new(None),
             bitrate: AtomicU32::new(0),
         }
@@ -445,7 +458,7 @@ impl Shared {
     /// 보낼 자리가 날 때까지 기다린다. 멈추라는 신호면 `false`
     fn wait_room(&self) -> bool {
         let mut n = self.in_flight.lock().unwrap();
-        while n.len() >= IN_FLIGHT && !self.stopped() {
+        while n.len() >= self.most.load(Ordering::Relaxed) && !self.stopped() {
             n = self.room.wait_timeout(n, Duration::from_millis(200)).unwrap().0;
         }
         !self.stopped()
@@ -466,6 +479,8 @@ impl Shared {
             n.retain(|s, _| *s > seq);
             sent
         };
+        let trip = (min_rtt + HANDLING).as_secs_f32() * self.fps.load(Ordering::Relaxed) as f32;
+        self.most.store((trip.ceil() as usize).clamp(IN_FLIGHT, MOST_IN_FLIGHT), Ordering::Relaxed);
         self.room.notify_all();
         if let Some(sent) = sent
             && let Some(r) = self.rate.lock().unwrap().as_mut()
@@ -474,6 +489,12 @@ impl Shared {
             self.bitrate.store(to, Ordering::Relaxed);
         }
     }
+}
+
+/// 1초에 몇 장을 보내나. 내는 모니터와 보는 모니터 가운데 느린 쪽을 따르고, 어느 쪽이든 모르면 60장까지만 보낸다
+fn pace(refresh: f32, max_fps: u32) -> f32 {
+    let theirs = if max_fps == 0 { USUAL_FPS } else { (max_fps as f32).clamp(24.0, MOST_FPS) };
+    if refresh > 1.0 { refresh.min(theirs) } else { theirs.min(USUAL_FPS) }
 }
 
 /// 모니터 하나를 잡아 인코딩한다. 멈추라고 할 때까지 돈다
@@ -487,9 +508,9 @@ fn stream(
     out: &mpsc::UnboundedSender<(Header, Vec<u8>)>,
 ) -> Result<()> {
     let refresh = parts.screen.monitors()?.into_iter().find(|m| m.id == monitor).map_or(0.0, |m| m.refresh);
-    let fps = if refresh > 1.0 { refresh.min(MAX_FPS) } else { MAX_FPS };
+    let mut fps = pace(refresh, shared.max_fps);
     // 간격을 조금 짧게 잡아, 주사율과 맞물릴 때 한 장 걸러 놓치지 않게 한다
-    let gap = Duration::from_secs_f32(0.9 / fps);
+    let mut gap = Duration::from_secs_f32(0.9 / fps);
     let mut capture = parts.screen.open(monitor)?;
     let mut encoder: Option<(Codec, Box<dyn crate::VideoEncoder>)> = None;
     let mut size = (0, 0);
@@ -526,11 +547,16 @@ fn stream(
         if encoder.is_none() || size != (picture.width, picture.height) {
             size = (picture.width, picture.height);
             limit = shared.limit.load(Ordering::Relaxed);
-            let mut rate = Rate::for_size(size.0, size.1);
+            let mut rate = Rate::for_size(size.0, size.1, fps);
             bitrate = rate.set_limit(limit);
             shared.bitrate.store(bitrate, Ordering::Relaxed);
             *shared.rate.lock().unwrap() = Some(rate);
-            let made = parts.codecs.encoder(accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
+            let mut made = parts.codecs.encoder(accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
+            if fps > USUAL_FPS && !made.1.fast() {
+                fps = USUAL_FPS;
+                made = parts.codecs.encoder(accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
+            }
+            shared.fps.store(fps as u32, Ordering::Relaxed);
             info!(event = "screen_stream", monitor, codec = ?made.0, width = size.0, height = size.1, fps, bitrate);
             let _ = say.send(ToViewer::Opened { monitor, codec: made.0, width: size.0, height: size.1 });
             encoder = Some(made);
@@ -558,6 +584,11 @@ fn stream(
             if out.send((header, data)).is_err() {
                 break;
             }
+            // 도중에 그래픽 카드를 쓰지 못하게 됐다
+            if fps > USUAL_FPS && !enc.fast() {
+                fps = USUAL_FPS;
+            }
+            gap = Duration::from_secs_f32(0.9 / fps);
         } else {
             // 비트가 모자라 인코더가 건너뛰었다. 화면이 멈춰도 이 장을 다시 보내고, 달라고 한 키 프레임도 다시 청한다
             refined = 0;
