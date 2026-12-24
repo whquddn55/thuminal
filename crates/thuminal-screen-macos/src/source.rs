@@ -1,8 +1,9 @@
 //! 입력 소스(한/영)와 그것을 바꾸는 단축키 설정.
 //!
-//! macOS 는 `TISSelectInputSource` 로 한글을 고르면 메뉴 막대만 바뀌고, 포커스를 옮기기 전까지 글자는 옛 소스로 들어가는 일이 있다.
-//! 그래서 이 맥의 사용자가 정한 전환 단축키(보통 ⌃Space)를 그대로 누르는 것을 먼저 하고, 바뀌지 않을 때만 API 로 고른다.
+//! 다른 앱이 앞에 있을 때 `TISSelectInputSource` 로 한글을 고르면 메뉴 막대만 바뀌고 글자는 옛 소스로 들어간다 (CI 의 TextEdit 에서 15번 모두).
+//! 그래서 이 맥의 전환 단축키(보통 ⌃Space)를 그대로 누른다. 사용자가 꺼 뒀으면 한 번 누를 동안만 켠다([`Lent`]). 그래도 바뀌지 않을 때만 API 로 고른다.
 
+use std::ffi::CStr;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -16,10 +17,13 @@ use crate::cf::{as_dict, as_int, dict, get, preference, refresh};
 use crate::app;
 use crate::keys::{Keyboard, modifier_flag, virtual_key};
 
-/// 단축키를 누른 뒤 입력 소스가 바뀌기를 기다리는 한도. 보통 0.1초 안에 바뀌고, 한글 입력기가 처음 뜰 때만 더 걸린다
-const SETTLE: Duration = Duration::from_millis(300);
-/// 이만큼 잇달아 듣지 않은 단축키는 다른 앱이 가로챈 것으로 보고 더 누르지 않는다
+/// 단축키를 누른 뒤 입력 소스가 바뀌기를 기다리는 한도. 보통 0.1초 안에 바뀌고, 한글 입력기가 처음 뜰 때는 0.6초까지 걸렸다
+const SETTLE: Duration = Duration::from_secs(1);
+/// 직접 고른 뒤 바뀌기를 기다리는 한도
+const PICKED: Duration = Duration::from_millis(300);
+/// 이만큼 잇달아 듣지 않은 단축키는 다른 앱이 가로챈 것으로 보고, 한동안 누르지 않는다
 const GIVE_UP: u32 = 2;
+const REST: Duration = Duration::from_secs(60);
 /// 직접 고른 뒤, 늦게 들은 단축키가 도로 뒤집었는지 보기까지
 const LATE: Duration = Duration::from_millis(60);
 
@@ -27,6 +31,10 @@ const HOT_KEYS: &str = "com.apple.symbolichotkeys";
 const TOOLBOX: &str = "com.apple.HIToolbox";
 /// 이전 입력 소스 선택, 다음 입력 소스 선택
 const SWITCH_KEYS: [i64; 2] = [60, 61];
+/// 단축키에 쓰는 보조 키
+const HELD: CGEventFlags = CGEventFlags::from_bits_retain(
+    CGEventFlags::MaskControl.bits() | CGEventFlags::MaskShift.bits() | CGEventFlags::MaskAlternate.bits() | CGEventFlags::MaskCommand.bits(),
+);
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C-unwind" {
@@ -97,8 +105,7 @@ fn shortcut(table: Option<&CFDictionary>, number: i64) -> Option<Shortcut> {
     let at = |i| list.get(i).and_then(|v| as_int(&v));
     // [글자, 가상 키 코드, 보조 키]. 키가 없으면 65535 다
     let (key, flags) = (at(1).filter(|k| *k != 0xffff)? as u16, at(2)? as u64);
-    let all = CGEventFlags::MaskControl | CGEventFlags::MaskShift | CGEventFlags::MaskAlternate | CGEventFlags::MaskCommand;
-    Some(Shortcut { flags: CGEventFlags::from_bits_retain(flags) & all, key })
+    Some(Shortcut { flags: CGEventFlags::from_bits_retain(flags) & HELD, key })
 }
 
 /// 지금 입력 소스의 id (예: `com.apple.inputmethod.Korean.2SetKorean`). 앱 루프가 없는 프로세스에서는 `None`
@@ -159,11 +166,48 @@ pub fn enable(want: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// 사용자가 꺼 둔 "이전 입력 소스 선택" 단축키를 한 번 누를 동안만 켠 것. 버리면 다시 끈다
+struct Lent {
+    shortcut: Shortcut,
+    enable: SetEnabled,
+}
+
+/// SkyLight 의 `CGSSetSymbolicHotKeyEnabled` · `CGSGetSymbolicHotKeyValue`. 헤더에 없어(AltTab 등이 ⌘Tab 을 끌 때 쓴다) 실행할 때 찾는다
+type SetEnabled = unsafe extern "C" fn(i32, bool) -> i32;
+type GetValue = unsafe extern "C" fn(i32, *mut u16, *mut u16, *mut u64) -> i32;
+
+impl Lent {
+    fn take() -> Option<Self> {
+        let number = SWITCH_KEYS[0] as i32;
+        // SAFETY: 이름으로 찾은 함수를 알려진 서명으로 부르고, 값을 받을 자리들을 넘긴다. 보조 키 자리는 넉넉히 0 으로 채워 둔다
+        unsafe {
+            let find = |name: &CStr| Some(libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr())).filter(|p| !p.is_null());
+            let enable = std::mem::transmute::<*mut libc::c_void, SetEnabled>(find(c"CGSSetSymbolicHotKeyEnabled")?);
+            let value = std::mem::transmute::<*mut libc::c_void, GetValue>(find(c"CGSGetSymbolicHotKeyValue")?);
+            let (mut letter, mut key, mut flags) = (0, 0xffff, 0);
+            if value(number, &mut letter, &mut key, &mut flags) != 0 || key == 0xffff || enable(number, true) != 0 {
+                return None;
+            }
+            Some(Self { shortcut: Shortcut { flags: CGEventFlags::from_bits_retain(flags) & HELD, key }, enable })
+        }
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        // SAFETY: 켤 때 쓴 함수다
+        let e = unsafe { (self.enable)(SWITCH_KEYS[0] as i32, false) };
+        if e != 0 {
+            tracing::warn!(event = "shortcut_restore_failed", code = e);
+        }
+    }
+}
+
 /// 한/영 키 하나를 이 맥의 방식으로 바꿔 누른다
 #[derive(Default)]
 pub struct Switcher {
-    /// 눌러도 바뀌지 않은 단축키와 잇달아 그런 횟수. 설정이 바뀌면 다시 센다
-    missed: Option<(Shortcut, u32)>,
+    /// 눌러도 바뀌지 않은 단축키, 잇달아 그런 횟수, 마지막으로 그런 때. 설정이 바뀌면 다시 센다
+    missed: Option<(Shortcut, u32, Instant)>,
     /// 한글이 아닌 것 가운데 마지막으로 쓴 것
     other: Option<String>,
 }
@@ -177,18 +221,22 @@ impl Switcher {
         let before = current();
         // 이전 소스(60)와 다음 소스(61)를 둘 다 누르지 않는다. 앞의 것이 늦게 들으면 두 번 뒤집힌다
         let shortcut = switching().shortcuts.first().copied();
-        let misses = self.missed.filter(|(s, _)| Some(*s) == shortcut).map_or(0, |(_, n)| n);
-        if let Some(s) = shortcut.filter(|_| misses < GIVE_UP) {
+        let lent = if shortcut.is_none() { Lent::take() } else { None };
+        let shortcut = shortcut.or(lent.as_ref().map(|l| l.shortcut));
+        let missed = self.missed.filter(|(s, ..)| Some(*s) == shortcut);
+        let resting = missed.is_some_and(|(_, n, at)| n >= GIVE_UP && at.elapsed() < REST);
+        if let Some(s) = shortcut.filter(|_| !resting) {
             // macOS 는 키를 뗀 뒤에 바꾼다. 바뀌기 전에 다음 글자를 넣으면 옛 소스로 들어가므로 이 스레드(입력 전부)를 세운다
             keyboard.chord(s.flags, s.key)?;
             let Some(before) = &before else { return Ok(()) };
-            if wait_change(before) {
+            if wait_change(before, SETTLE) {
                 self.missed = None;
                 self.remember(before);
                 return Ok(());
             }
-            self.missed = Some((s, misses + 1));
+            self.missed = Some((s, missed.map_or(0, |(_, n, _)| n) + 1, Instant::now()));
         }
+        drop(lent);
         let Some(before) = before else { return Ok(()) };
         let sources = enabled(false);
         let target = if is_korean(&before) {
@@ -201,14 +249,14 @@ impl Switcher {
             return Ok(());
         };
         self.remember(&before);
-        let mut ok = select(&target) && wait_change(&before);
-        if misses < GIVE_UP && shortcut.is_some() {
+        let mut ok = select(&target) && wait_change(&before, PICKED);
+        if shortcut.is_some() && !resting {
             nap(LATE);
             if current().as_ref() != Some(&target) {
-                ok = select(&target) && wait_change(&before);
+                ok = select(&target) && wait_change(&before, PICKED);
             }
         }
-        tracing::info!(event = "input_source_selected", ok);
+        tracing::warn!(event = "input_source_selected", ok, "단축키로 바뀌지 않아 직접 골랐다. 앞에 있는 앱에는 옛 소스로 들어갈 수 있다");
         Ok(())
     }
 
@@ -219,8 +267,8 @@ impl Switcher {
     }
 }
 
-fn wait_change(before: &str) -> bool {
-    let until = Instant::now() + SETTLE;
+fn wait_change(before: &str, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
     loop {
         if current().is_some_and(|now| now != before) {
             return true;

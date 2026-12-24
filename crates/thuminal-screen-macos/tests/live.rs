@@ -718,6 +718,20 @@ mod live {
             if !wrong.is_empty() {
                 bad.push(format!("단축키 {on}: {}번 틀렸다", wrong.len()));
             }
+            if !on {
+                // 사용자가 꺼 둔 것은 다시 꺼져 있어야 한다
+                source::select("com.apple.keylayout.US");
+                settle();
+                let before = source::current();
+                for (key, down) in [(0xe0, true), (0x2c, true), (0x2c, false), (0xe0, false)] {
+                    i.key(key, down).map_err(text)?;
+                }
+                settle();
+                println!("  꺼 둔 ⌃Space 를 누른 뒤: {before:?} → {:?}", source::current());
+                if source::current() != before {
+                    bad.push("꺼 둔 단축키가 켜진 채로 남았다".into());
+                }
+            }
         }
         set_shortcut(true);
         source::select("com.apple.keylayout.US");
