@@ -41,7 +41,11 @@ jobs:
         env:
           RUST_BACKTRACE: 1
           THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
+      - run: cargo clippy -p thuminal-screen --bins
       - run: cargo build -p thuminal-screen
+      # 이 컴퓨터에서 잡기 · 코덱이 얼마나 되는지. 화면이 없는 컴퓨터여도 나머지는 잰다
+      - name: 재기
+        run: target/debug/thuminal-screen probe --save target/screen-probe | tee target/screen-probe/probe.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -143,6 +143,10 @@ pub trait Capture {
     fn last(&mut self) -> Option<Picture<'_>>;
     /// 포인터 모양이 바뀌었으면 준다
     fn cursor(&mut self) -> Option<Cursor>;
+    /// 어떤 길로 잡고 있나 (진단용)
+    fn name(&self) -> String {
+        "기본".into()
+    }
 }
 
 /// 입력을 넣는 어댑터. 한 스레드에서만 쓴다
@@ -210,6 +214,10 @@ pub trait VideoEncoder {
     /// 한 장을 인코딩한다. `key` 면 앞 프레임 없이 풀리는 프레임으로 만든다. 인코더가 건너뛰면 `None`
     fn encode(&mut self, picture: &Picture<'_>, key: bool) -> Result<Option<Packet>>;
     fn set_bitrate(&mut self, bitrate: u32) -> Result<()>;
+    /// 어떤 인코더인가 (진단용)
+    fn name(&self) -> String {
+        "소프트웨어".into()
+    }
 }
 
 /// 푼 프레임 (I420, BT.709 · 좁은 범위)
@@ -224,6 +232,10 @@ pub struct Decoded {
 
 pub trait VideoDecoder: Send {
     fn decode(&mut self, data: &[u8]) -> Result<Option<Decoded>>;
+    /// 어떤 디코더인가 (진단용)
+    fn name(&self) -> String {
+        "소프트웨어".into()
+    }
 }
 
 /// 코덱을 만드는 곳. 하드웨어를 먼저 써 보고 안 되면 소프트웨어로 만드는 일은 어댑터가 한다
@@ -233,4 +245,16 @@ pub trait Codecs: Send + Sync {
     /// 상대가 풀 수 있는 것 가운데 하나로 인코더를 만든다
     fn encoder(&self, accepts: &[Codec], config: EncoderConfig) -> Result<(Codec, Box<dyn VideoEncoder>)>;
     fn decoder(&self, codec: Codec) -> Result<Box<dyn VideoDecoder>>;
+    /// [`Codecs::encoder`] 와 같고, 인코딩할 첫 그림을 함께 준다. GPU 가 여럿인 컴퓨터에서 그림이 있는 GPU 의 인코더를 고를 수 있다
+    fn encoder_for(&self, _picture: &Picture<'_>, accepts: &[Codec], config: EncoderConfig) -> Result<(Codec, Box<dyn VideoEncoder>)> {
+        self.encoder(accepts, config)
+    }
+    /// CPU 그림을 하드웨어 인코더가 바로 쓰는 GPU 그림으로 올린다. 잡은 화면처럼 인코딩해 재 보는 진단에만 쓴다
+    fn upload(&self, _picture: &Picture<'_>) -> Option<Box<dyn Surface>> {
+        None
+    }
+    /// 이 컴퓨터에 있는 코덱들을 한 줄에 하나씩 (진단용)
+    fn list(&self) -> Vec<String> {
+        Vec::new()
+    }
 }

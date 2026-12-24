@@ -7,6 +7,8 @@ use openh264_sys2::{ENCODER_OPTION_BITRATE, ENCODER_OPTION_SVC_ENCODE_PARAM_EXT,
 use thuminal_screen_core::convert::bgra_to_i420;
 use thuminal_screen_core::{Codec, Codecs, Decoded, EncoderConfig, Packet, Picture, Result, ScreenError, VideoDecoder, VideoEncoder};
 
+const NAME: &str = "OpenH264 (CPU)";
+
 /// OpenH264 만 쓰는 코덱 묶음
 pub struct OpenH264;
 
@@ -27,6 +29,10 @@ impl Codecs for OpenH264 {
             Codec::H264 => Ok(Box::new(SoftDecoder(openh264::decoder::Decoder::new().map_err(ScreenError::other)?))),
             Codec::Hevc => Err(ScreenError::Unavailable("HEVC 를 풀 수 없어요".into())),
         }
+    }
+
+    fn list(&self) -> Vec<String> {
+        vec![format!("H.264 인코더 · 디코더: {NAME}")]
     }
 }
 
@@ -111,6 +117,10 @@ impl VideoEncoder for SoftEncoder {
         unsafe { self.inner.raw_api().set_option(ENCODER_OPTION_BITRATE, (&raw mut info).cast()) };
         Ok(())
     }
+
+    fn name(&self) -> String {
+        NAME.into()
+    }
 }
 
 struct Yuv(Decoded);
@@ -157,6 +167,10 @@ impl VideoDecoder for SoftDecoder {
             u: rows(yuv.u(), su, w / 2, h / 2),
             v: rows(yuv.v(), sv, w / 2, h / 2),
         }))
+    }
+
+    fn name(&self) -> String {
+        NAME.into()
     }
 }
 

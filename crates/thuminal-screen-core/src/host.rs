@@ -477,7 +477,7 @@ fn stream(
             bitrate = rate.set_limit(limit);
             shared.bitrate.store(bitrate, Ordering::Relaxed);
             *shared.rate.lock().unwrap() = Some(rate);
-            let made = parts.codecs.encoder(accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
+            let made = parts.codecs.encoder_for(&picture, accepts, EncoderConfig { width: size.0, height: size.1, fps, bitrate })?;
             info!(event = "screen_stream", monitor, codec = ?made.0, width = size.0, height = size.1, fps, bitrate);
             let _ = say.send(ToViewer::Opened { monitor, codec: made.0, width: size.0, height: size.1 });
             encoder = Some(made);

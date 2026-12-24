@@ -2,6 +2,7 @@
 //!
 //! - `host`: 데몬이 띄우는 도우미. 이 컴퓨터 화면을 내고 입력을 넣는다. 데몬이 꺼지면 함께 끝난다.
 //! - `view`: 다른 컴퓨터의 화면을 보는 창. 앱의 [원격 제어] 와 `thuminal --host <이름> screen` 이 띄운다.
+//! - `probe`: 이 컴퓨터에서 잡기 · 인코딩 · 풀기가 얼마나 빠른지 재어 글로 찍는다.
 //!
 //! 데몬 · 앱과 다른 프로세스라 여기가 죽어도 터미널은 산다.
 
@@ -13,6 +14,7 @@ use tracing_subscriber::EnvFilter;
 
 mod adapters;
 mod host;
+mod probe;
 mod view;
 
 #[derive(Parser)]
@@ -41,6 +43,15 @@ enum Command {
     },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
+    /// 화면 잡기 · 코덱 · 소리를 재어 글로 찍는다 (1분 안에 끝난다). 창을 띄우거나 입력을 넣지 않는다
+    Probe {
+        /// 모니터마다 잡은 첫 화면을 이 폴더에 PNG 로 남긴다. 화면에 뜬 것이 그대로 담긴다
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// 하나를 재는 초
+        #[arg(long, default_value_t = 1.5)]
+        seconds: f32,
+    },
 }
 
 fn main() {
@@ -51,6 +62,7 @@ fn main() {
         Command::Host { home } => host::run(home.map(Paths::new).unwrap_or_else(Paths::default_home)),
         Command::View { base, name } => view::run(view::Target { name, base, token: std::env::var("THUMINAL_SCREEN_TOKEN").unwrap_or_default() }),
         Command::Monitors => monitors(),
+        Command::Probe { save, seconds } => probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0))),
     };
     if let Err(e) = done {
         eprintln!("{e}");
