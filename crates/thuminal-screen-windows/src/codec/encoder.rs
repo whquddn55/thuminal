@@ -268,6 +268,7 @@ impl MfEncoder {
     }
 
     /// 알림을 `done` 이 될 때까지 받는다
+    #[allow(non_upper_case_globals)]
     fn listen(&mut self, until: Instant, done: impl Fn(&Self) -> bool) -> Result<()> {
         while !done(self) {
             let Some(events) = &self.events else { return Ok(()) };
