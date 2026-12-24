@@ -69,9 +69,14 @@ pub fn permissions(ask: Option<ScreenGrant>) -> ScreenAccess {
         std::thread::sleep(Duration::from_secs(1));
     }
     let now = access::now();
-    ScreenAccess { screen: Some(now.screen), input: Some(now.input), inbound: None, clipboard: thuminal_clipboard_macos::allowed() }
+    ScreenAccess { screen: Some(now.screen), input: Some(now.input), inbound: None, clipboard: may_paste() }
+}
+
+/// 다른 앱이 복사한 것을 묻지 않고 읽어도 되는지. 앱 루프가 도는 주 스레드에서만 물을 수 있다
+fn may_paste() -> Option<bool> {
+    app::on_main(|_| thuminal_clipboard_macos::allowed()).flatten()
 }
 
 pub fn clipboard() -> Arc<dyn ClipboardBackend> {
-    Arc::new(Clipboard::default())
+    Arc::new(Clipboard::new(may_paste))
 }

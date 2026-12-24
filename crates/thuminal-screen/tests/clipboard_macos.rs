@@ -53,6 +53,11 @@ fn script(s: &str) -> String {
     run("osascript", &["-e", s], "").trim().to_string()
 }
 
+/// AppKit 으로 클립보드에 넣는 다른 프로그램. `p` 가 비운 클립보드다
+fn put(what: &str) {
+    run("osascript", &["-l", "JavaScript", "-e", &format!("ObjC.import('AppKit'); const p = $.NSPasteboard.generalPasteboard; p.clearContents; {what}")], "");
+}
+
 /// 권한의 주인인 프로세스. 헤더에 없는 함수라 실행할 때 찾는다
 fn responsible(pid: u32) -> Option<u32> {
     unsafe extern "C" {
@@ -71,7 +76,7 @@ struct Log(PathBuf);
 
 impl Drop for Log {
     fn drop(&mut self) {
-        if std::thread::panicking() || std::env::var_os("THUMINAL_SHOW_LOG").is_some() {
+        if std::thread::panicking() {
             println!("{}\n지금 클립보드: {}", std::fs::read_to_string(&self.0).unwrap_or_default(), script("clipboard info"));
         }
     }
@@ -125,19 +130,15 @@ async fn copies_go_both_ways() {
     assert_eq!(b.clips().await[0].size, std::fs::metadata(&icon).unwrap().len());
 
     // 비밀로 표시한 것은 남지 않는다
-    run(
-        "osascript",
-        &["-l", "JavaScript", "-e", "ObjC.import('AppKit'); const p = $.NSPasteboard.generalPasteboard; p.clearContents; p.setStringForType('hunter2', 'public.utf8-plain-text'); p.setStringForType('', 'org.nspasteboard.ConcealedType')"],
-        "",
-    );
+    put("p.setStringForType('hunter2', 'public.utf8-plain-text'); p.setStringForType('', 'org.nspasteboard.ConcealedType')");
     assert_eq!(paste(), "hunter2");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(a.clips().await.len(), 2);
 
-    // 파일
+    // 파일. AppleScript 의 `set the clipboard to POSIX file` 은 아무도 보지 않아도 가끔 빈 클립보드를 남겨 쓰지 않는다
     let file = root.join("한글 파일.txt");
     std::fs::write(&file, "내용").unwrap();
-    script(&format!("set the clipboard to POSIX file \"{}\"", file.display()));
+    put(&format!("p.writeObjects($.NSArray.arrayWithObject($.NSURL.fileURLWithPath('{}')))", file.display()));
     wait("b 에 파일이 온다", async || b.clips().await[0].kind == ClipKind::Files && b.clips().await[0].state == ClipState::Here).await;
     assert_eq!(b.texts().await, ["한글 파일.txt", "", "안녕 b"]);
 
@@ -204,4 +205,60 @@ async fn the_helper_keeps_stdin_and_exit_code() {
     let alone = tempfile::Builder::new().prefix("thmc").tempdir_in("/tmp").unwrap();
     let mut child = spawn(&app, alone.path());
     assert_eq!(child.wait().unwrap().code(), Some(1), "{}", std::fs::read_to_string(alone.path().join("helper.log")).unwrap());
+}
+
+/// 앞으로의 macOS 처럼 다른 앱이 복사한 것을 읽을 때 묻게 켠 뒤에만 한다 (screen.yml "붙여넣기 권한").
+/// 창은 한 번만 뜨고, 한 번 허용한 뒤로는 시스템 설정에서 늘 허용할 때까지 읽지 않는다
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "macOS 설정을 바꾼 뒤에만"]
+async fn asks_at_most_once() {
+    use thuminal_screen_core::{InputSink, MouseButton, ScreenSource};
+    use thuminal_screen_macos::{MacInput, Screens};
+    let _one = ONE.lock().await;
+    let net: Net = vec![("a", free_port())];
+    let a = Computer::start("a", &net, Some(Mac)).await;
+    let path = a.home().join("logs/clipboard.log");
+    let _log = Log(path.clone());
+    a.on().await;
+    a.ready().await;
+    // 도우미가 띄운 창의 가운데. 화면에 대한 비율이다
+    let asking = async |name: &str| {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if let Some(dir) = std::env::var_os("THUMINAL_PROBE_DIR") {
+            let _ = Command::new("screencapture").arg("-x").arg(Path::new(&dir).join(format!("mac-paste-{name}.png"))).status();
+        }
+        let list = "ObjC.import('CoreGraphics'); ObjC.import('AppKit'); const s = $.NSScreen.screens.objectAtIndex(0).frame.size; \
+            ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))).filter(w => w.kCGWindowOwnerName.startsWith('thuminal')) \
+            .map(w => w.kCGWindowBounds).map(b => (b.X + b.Width / 2) / s.width + ' ' + (b.Y + b.Height * 0.72) / s.height).join('\\n')";
+        let found = run("osascript", &["-l", "JavaScript", "-e", list], "");
+        println!("{name}: 창 {found:?}");
+        found.lines().filter_map(|l| l.split_once(' ')).map(|(x, y)| (x.parse::<f32>().unwrap(), y.trim().parse::<f32>().unwrap())).collect::<Vec<_>>()
+    };
+    copy("첫째");
+    let windows = asking("asked").await;
+    assert_eq!(windows.len(), 1, "처음에는 묻는다");
+    // 위 단추가 허용이다
+    let m = Screens.monitors().unwrap().into_iter().find(|m| m.primary).unwrap();
+    let mut mouse = MacInput::new().unwrap();
+    mouse.move_to(m.id, windows[0].0, windows[0].1).unwrap();
+    mouse.button(MouseButton::Left, true).unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    mouse.button(MouseButton::Left, false).unwrap();
+    wait("허용하면 읽는다", async || a.texts().await == ["첫째"]).await;
+    for text in ["둘째", "셋째"] {
+        copy(text);
+        assert!(asking(text).await.is_empty(), "다시 묻지 않는다");
+    }
+    assert_eq!(a.texts().await, ["첫째"], "묻게 되어 있으면 읽지 않는다");
+    let log = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(log.matches("pasteboard_not_allowed").count(), 1, "까닭을 한 번 적는다");
+
+    // 설정 → 권한에 줄이 보인다
+    let (app, out) = (a.home().join("thuminal-screen.app"), a.home().join("access.json"));
+    run("open", &["-n", "-g", app.to_str().unwrap(), "--args", "permissions", "--out", out.to_str().unwrap()], "");
+    wait("권한을 적는다", async || std::fs::read_to_string(&out).is_ok_and(|t| t.contains("\"clipboard\":false"))).await;
+    run("open", &["x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard"], "");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    asking("settings").await;
+    let _ = Command::new("killall").arg("System Settings").status();
 }

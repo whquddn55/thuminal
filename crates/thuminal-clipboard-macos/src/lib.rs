@@ -47,11 +47,17 @@ const REMOTE: &str = "com.apple.is-remote-clipboard";
 /// 우리가 넣었다는 표시. 도우미가 다시 떠도 우리가 넣은 것을 알아보고 비울 수 있다
 const MARK: &str = "dev.thuminal.clipboard";
 
-#[derive(Default)]
 pub struct Clipboard(Arc<Shared>);
 
-#[derive(Default)]
+impl Clipboard {
+    /// `allowed` 는 주 스레드에서 [`allowed`] 를 부르는 길이다
+    pub fn new(allowed: fn() -> Option<bool>) -> Self {
+        Self(Arc::new(Shared { allowed, ours: Mutex::default(), reading: Mutex::default(), refused: AtomicBool::default() }))
+    }
+}
+
 struct Shared {
+    allowed: fn() -> Option<bool>,
     /// 우리가 마지막으로 쓴 뒤의 바뀐 횟수. 쓰는 동안 잡고 있어 지켜보는 스레드가 우리 것을 남의 것으로 알지 않는다
     ours: Mutex<Option<isize>>,
     /// 읽기 시작해 아직 돌아오지 않은 것의 바뀐 횟수. 넣은 프로그램이 멈춰 있으면 오래 남는다
@@ -64,7 +70,9 @@ struct Shared {
 ///
 /// macOS 15.4 부터 `NSPasteboard.accessBehavior` 가 있다. 아직 묻지 않는 macOS(26.7 에서 확인했다)는 `alwaysAllow` 를 준다.
 /// 묻는 macOS 에서 한 번도 묻지 않은 앱은 `default` 이고, 처음 물은 뒤로 `ask` 가 되어 읽을 때마다 창이 뜬다. 창에서 허용해도 한 번뿐이라,
-/// 늘 허용하는 것은 사용자가 시스템 설정에서만 고를 수 있다. 물은 적이 있어야 그 목록에 앱이 보이므로 `default` 일 때는 읽어서 한 번 묻게 한다
+/// 늘 허용하는 것은 사용자가 시스템 설정에서만 고를 수 있다. 물은 적이 있어야 그 목록에 앱이 보인다고 하므로 `default` 일 때는 읽어서 한 번 묻게 한다.
+///
+/// 묻는 macOS 는 주 스레드가 아니면 예외를 던진다 (`HIRunLoopSemaphore`)
 pub fn allowed() -> Option<bool> {
     let asked = guarded(|| {
         let board = NSPasteboard::generalPasteboard();
@@ -104,7 +112,7 @@ impl ClipboardBackend for Clipboard {
                 }
             })
             .map_err(ClipboardError::other)?;
-        info!(event = "pasteboard_watched", count = seen, empty, allowed = ?allowed());
+        info!(event = "pasteboard_watched", count = seen, empty, allowed = ?(self.0.allowed)());
         Ok(empty)
     }
 
@@ -167,7 +175,7 @@ impl Shared {
         if *self.ours.lock().unwrap() == Some(count) {
             return Ok(Reading::Nothing);
         }
-        let refused = allowed() == Some(false);
+        let refused = (self.allowed)() == Some(false);
         if refused != self.refused.swap(refused, Ordering::Relaxed) && refused {
             warn!(event = "pasteboard_not_allowed", "macOS 가 다른 앱에서 복사한 것을 읽을 때마다 묻거나 막게 되어 있어 읽지 않는다. 시스템 설정 > 개인정보 보호 및 보안에서 허용해야 한다");
         }

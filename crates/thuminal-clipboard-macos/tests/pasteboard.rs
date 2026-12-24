@@ -38,7 +38,7 @@ fn desk(before: impl FnOnce()) -> Option<Desk> {
     }
     let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     before();
-    let clip = Clipboard::default();
+    let clip = Clipboard::new(allowed);
     let (tx, heard) = mpsc::channel();
     let empty = clip.start(Arc::new(move || tx.send(()).unwrap_or_default())).unwrap();
     Some(Desk { clip, heard, empty, _one: one })
@@ -56,11 +56,15 @@ impl Desk {
         assert!(self.heard.recv_timeout(Duration::from_millis(700)).is_err(), "알리지 않아야 한다");
     }
 
+    /// 비우기를 거듭하는 프로그램이 있어, 읽는 사이 바뀌면 도우미처럼 다음 소식에 다시 읽는다
     fn reads(&self) -> Content {
-        self.hears();
-        match self.clip.read().unwrap() {
-            Reading::Content(c) => c,
-            r => panic!("{r:?}"),
+        loop {
+            self.hears();
+            match self.clip.read() {
+                Ok(Reading::Content(c)) => return c,
+                Err(e) => println!("다시 읽는다: {e}"),
+                r => panic!("{r:?}"),
+            }
         }
     }
 }
@@ -276,7 +280,8 @@ fn files_go_both_ways() {
     let files = |paths: &[&PathBuf]| Content { files: paths.iter().map(|p| p.to_path_buf()).collect(), ..Content::default() };
 
     // Finder 가 하듯 파일마다 하나씩, 이름을 글로도 넣는다. 없는 파일은 뺀다
-    script(&format!("set the clipboard to POSIX file \"{}\"", a.display()));
+    let native = format!("ObjC.import('AppKit'); const p = $.NSPasteboard.generalPasteboard; p.clearContents; p.writeObjects($.NSArray.arrayWithObject($.NSURL.fileURLWithPath('{}')))", a.display());
+    run("osascript", &["-l", "JavaScript", "-e", &native], b"");
     assert_eq!(d.reads(), files(&[&a]));
     let gone = url(&root.join("없는 파일"));
     put(&[&[(FILE, &url(&a)), (TEXT, "한글 이름".as_bytes())], &[(FILE, &url(&b))], &[(FILE, &gone)]]);
@@ -318,7 +323,7 @@ fn clears_only_what_we_put() {
 
     // 도우미가 다시 떠도 앞의 도우미가 넣은 것을 알아본다
     d.clip.write(text("우리 것")).unwrap();
-    let again = Clipboard::default();
+    let again = Clipboard::new(allowed);
     again.write(Content::default()).unwrap();
     assert_eq!(pbpaste(), "");
 }
@@ -403,28 +408,4 @@ fn a_silent_program_does_not_stop_us() {
     let _ = silent.kill();
     let _ = silent.wait();
     assert_eq!(got, Some(text("새것")));
-}
-
-/// macOS 가 읽을 때 묻게 켜고 본다. 창이 뜨고 답하는 사람이 없으므로 CI 가 따로 부른다 (screen.yml "붙여넣기 권한")
-#[test]
-#[ignore = "macOS 설정을 바꾼 뒤에만"]
-fn asks_at_most_once() {
-    let Some(d) = desk(|| ()) else { return };
-    println!("처음: {:?} {:?}", allowed(), board().accessBehavior());
-    for i in 0..3 {
-        pbcopy(&format!("{i}"));
-        d.hears();
-        let start = Instant::now();
-        let got = d.clip.read();
-        println!("{i}번째 읽기 {:?}: {got:?}, 지금 {:?} {:?}", start.elapsed(), allowed(), board().accessBehavior());
-        if i == 0 {
-            let shot = std::env::var_os("THUMINAL_PROBE_DIR").map(|d| Path::new(&d).join("mac-pasteboard.png"));
-            if let Some(shot) = shot {
-                let _ = Command::new("screencapture").arg("-x").arg(shot).status();
-            }
-        }
-        if allowed() == Some(false) && i > 0 {
-            assert!(got.is_err() && start.elapsed() < Duration::from_secs(1), "묻게 되어 있으면 읽지 않는다");
-        }
-    }
 }

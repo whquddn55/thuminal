@@ -97,26 +97,6 @@ jobs:
       - name: 클립보드
         run: cargo clippy -p "$CLIPBOARD_CRATE" --all-targets && cargo test -p "$CLIPBOARD_CRATE" -- --nocapture
         timeout-minutes: 10
-      # 다른 앱이 복사한 것을 읽을 때 묻는 미리 보기 기능(macOS 15.4 ~ 27.1)을 켜고, 창이 거듭 뜨지 않게 멈추는지 본다
-      - name: 붙여넣기 권한
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        timeout-minutes: 5
-        env:
-          THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
-        run: |
-          sw_vers
-          defaults write -g EnablePasteboardPrivacyDeveloperPreview -bool yes
-          cargo test -p "$CLIPBOARD_CRATE" --test pasteboard -- --ignored --exact asks_at_most_once --nocapture || failed=1
-          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "SELECT service,client,client_type,auth_value,auth_reason FROM access WHERE service LIKE '%asteboard%'" || true
-          open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard"
-          sleep 6
-          screencapture -x target/screen-probe/mac-pasteboard-settings.png
-          killall "System Settings" || true
-          for f in /System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex/Contents/Resources/*.loctable; do
-            plutil -convert json -o - "$f" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(sys.argv[1], k, "|", (d.get("en") or {}).get(k), "|", v) for k,v in (d.get("ko") or {}).items() if "aste" in k.lower() or "PASTE" in k]' "$f" || true
-          done
-          defaults delete -g EnablePasteboardPrivacyDeveloperPreview
-          test -z "${failed-}"
       - run: cargo clippy -p "$OS_CRATE" --all-targets
         if: ${{ !cancelled() }}
       - run: cargo test -p "$OS_CRATE" -p thuminal-screen-core -p thuminal-codec-openh264 --no-fail-fast -- --nocapture
@@ -132,6 +112,17 @@ jobs:
       - run: cargo test -p thuminal-screen --no-fail-fast -- --nocapture
         if: ${{ !cancelled() && matrix.os != 'windows-2025' }}
         timeout-minutes: 12
+      # 다른 앱이 복사한 것을 읽을 때 묻는 미리 보기 기능(macOS 15.4 ~ 27.1)을 켜고, 창이 거듭 뜨지 않게 멈추는지 본다
+      - name: 붙여넣기 권한
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        env:
+          THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
+        run: |
+          defaults write -g EnablePasteboardPrivacyDeveloperPreview -bool yes
+          cargo test -p thuminal-screen --test clipboard_macos -- --ignored --exact asks_at_most_once --nocapture || failed=1
+          defaults delete -g EnablePasteboardPrivacyDeveloperPreview
+          test -z "${failed-}"
       - run: cargo build -p thuminal-screen
         id: build
         if: ${{ !cancelled() }}
