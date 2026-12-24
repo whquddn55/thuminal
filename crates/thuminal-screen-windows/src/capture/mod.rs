@@ -22,7 +22,7 @@ use windows::core::Interface;
 
 use crate::cursor::Cursors;
 use crate::display::{Display, find};
-use crate::gpu::adapters;
+use crate::gpu::{adapters, is_software};
 use crate::system::{com, follow_desktop, physical};
 
 /// 첫 화면이 이만큼 오지 않으면 다음 길로 간다
@@ -107,7 +107,7 @@ fn output(d: &Display) -> Option<Output> {
 
 pub struct MonitorCapture {
     id: u32,
-    ways: Vec<Way>,
+    only: Option<Way>,
     /// 끊겨서 다시 여는 동안은 비어 있다
     open: Option<(Way, Box<dyn Grab>)>,
     light: Light,
@@ -119,8 +119,7 @@ pub struct MonitorCapture {
 impl MonitorCapture {
     pub fn new(id: u32, only: Option<Way>) -> Result<Self> {
         com();
-        let ways = only.map_or_else(|| Way::ALL.to_vec(), |w| vec![w]);
-        let mut me = Self { id, ways, open: None, light: Light::default(), lost_at: None, checked_at: Instant::now(), cursor: Cursors::new() };
+        let mut me = Self { id, only, open: None, light: Light::default(), lost_at: None, checked_at: Instant::now(), cursor: Cursors::new() };
         me.start()?;
         Ok(me)
     }
@@ -131,7 +130,12 @@ impl MonitorCapture {
         let display = find(self.id)?;
         let output = output(&display);
         let mut last = None;
-        for way in self.ways.clone() {
+        let ways = match (self.only, &output) {
+            (Some(way), _) => vec![way],
+            (None, Some(o)) if !is_software(&o.adapter) => Way::ALL.to_vec(),
+            (None, _) => vec![Way::Gdi, Way::Dxgi, Way::Wgc],
+        };
+        for way in ways {
             let opened = Instant::now();
             let made: Result<Box<dyn Grab>> = match (way, &output) {
                 (Way::Wgc, _) => wgc::Wgc::new(&display, output.as_ref()).map(|g| Box::new(g) as _),

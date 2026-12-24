@@ -57,9 +57,9 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 렌더러 | `term-core` 의 `Renderer` | WebGL2 글자 그림판 | WebGPU, Canvas |
 | 앱 껍데기 | `term-core` 의 `HostApi` | Tauri, 브라우저(`apps/web`) | Electron |
 | 버전 관리 | `thuminal_workspace::Vcs` | git 명령 | libgit2, jj |
-| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST) | Windows, macOS, Wayland |
-| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264 | Media Foundation, VideoToolbox, VAAPI · NVENC |
-| 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), Opus, cpal(보는 쪽 macOS · Windows) | WASAPI, ScreenCaptureKit |
+| 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), Windows (WGC · DXGI · GDI, SendInput) | macOS, Wayland |
+| 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, Media Foundation(Windows, H.264 · HEVC) | VideoToolbox, VAAPI · NVENC |
+| 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), WASAPI(Windows 소리 잡기), Opus, cpal(보는 쪽 macOS · Windows) | ScreenCaptureKit |
 
 ## 데몬 (`thuminald`)
 
@@ -198,7 +198,10 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **연결 상태**: 보는 창이 제 컴퓨터의 Tailscale 에 물어 직접 연결인지 중계(DERP)인지 보이고, 중계면 막대에 알린다. 설정의 [진단 정보 복사]에는 컴퓨터 이름과 주소를 넣지 않는다.
 - **막대와 상대 화면의 마우스를 섞지 않는다**: 상대 화면에서 누른 것을 egui 에 넘기면 다음에 그릴 때 포인터가 가 있는 단추가 눌린 것이 된다 (`view/mod.rs` `pressed_ui`).
 - **CPU 로 인코딩한다**. 그래서 색 변환과 인코딩을 여러 코어로 나누고, OpenH264 를 nasm 과 함께 빌드한다 (없으면 다섯 배 느리다). 화면이 바뀐 때만 보낸다.
-- 지금 화면을 내보내는 것은 Linux X11 뿐이다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면 · Wayland 는 아직 없다.
+- 화면을 내보내는 것은 Linux X11 과 Windows 다. 보는 창은 세 OS 에서 빌드된다. 잠금 화면 · Wayland 는 아직 없다.
+- **Windows 화면**은 셋 가운데 첫 장이 제때 오는 길로 잡는다 (`screen-windows/src/capture/`): Windows Graphics Capture → DXGI Desktop Duplication → GDI. WGC 는 노란 테두리를 끌 수 있는 Windows 에서만 쓴다. 해상도가 바뀌거나 드라이버가 다시 시작돼 끊기면 같은 차례로 다시 연다. 그림은 D3D11 텍스처째 인코더로 가고 HDR 은 SDR 로 바꾼다. `THUMINAL_SCREEN_CAPTURE=wgc|dxgi|gdi` 로 길을 정해 볼 수 있다.
+- **Windows 코덱**은 Media Foundation 의 하드웨어 인코더를 먼저 쓴다 (`src/codec/`). 드라이버가 된다고 하는 것을 믿지 않고 진짜 화면 몇 장으로 써 본 뒤 고르며, 도중에 오류가 나면 새로 고른다. 화면이 있는 GPU → 다른 GPU → OpenH264 차례다. 디코더도 내장 견본이 풀린 것만 된다고 알린다. `THUMINAL_SCREEN_CODEC=cpu` 이면 하드웨어를 쓰지 않는다.
+- **Windows 키보드**: 보는 창에 포커스가 있으면 저수준 훅으로 키를 모두 받아 Alt+Tab · Win · Alt+F4 · Ctrl+Esc 도 넘긴다 (`src/keygrab.rs`). Win+L 과 Ctrl+Alt+Del 은 Windows 가 프로그램에 주지 않는다. 관리자 권한으로 뜬 창 · UAC · 잠금 화면에는 도우미가 입력을 넣지 못하고 까닭을 알린다.
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
 - **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있다.
 

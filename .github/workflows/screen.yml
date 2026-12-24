@@ -28,6 +28,10 @@ jobs:
       OS_CRATE: ${{ startsWith(github.ref_name, 'feat/screen-windows') && 'thuminal-screen-windows' || 'thuminal-screen-macos' }}
     steps:
       - uses: actions/checkout@v4
+      # 데몬까지 잇는 시험(thuminal-screen)에 libghostty-vt 가 든다
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -40,56 +44,61 @@ jobs:
         run: |
           choco install nasm -y --no-progress
           echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
-      # (임시) 방화벽 확인 창이 언제 뜨는지 재 본다
+      # (임시) 다른 컴퓨터(컨테이너)가 보낸 UDP 를 방화벽이 어떻게 하는지 재 본다
       - name: 방화벽 재기
-        if: runner.os == 'Windows'
-        timeout-minutes: 5
+        if: matrix.os == 'windows-2022'
+        timeout-minutes: 6
         continue-on-error: true
         shell: pwsh
         run: |
           $fw = "$env:RUNNER_TEMP\fw"
           New-Item -ItemType Directory -Force target/screen-probe, $fw | Out-Null
           Set-NetFirewallProfile -All -Enabled True -NotifyOnListen True -DefaultInboundAction Block
-          Get-NetFirewallProfile | Format-Table Name, Enabled, NotifyOnListen, DefaultInboundAction
-          Get-NetConnectionProfile | Format-Table InterfaceAlias, NetworkCategory
           @'
-          using System; using System.Net; using System.Net.Sockets; using System.Threading;
+          using System; using System.Net; using System.Net.Sockets; using System.Threading; using System.IO;
           class P { static void Main(string[] a) {
-            var at = new IPEndPoint(IPAddress.Parse(a[1]), 0);
-            if (a[0] == "tcp") { var l = new TcpListener(at); l.Start(); } else { var u = new UdpClient(at); u.BeginReceive(r => {}, null); if (a.Length > 2) { u.Send(new byte[4], 4, a[2], 53); } }
-            Thread.Sleep(6000); } }
+            var u = new UdpClient(new IPEndPoint(IPAddress.Parse(a[0]), int.Parse(a[1])));
+            int n = 0; var from = "";
+            u.Client.ReceiveTimeout = 500;
+            for (var end = DateTime.Now.AddSeconds(7); DateTime.Now < end;) {
+              if (a.Length > 3) u.Send(new byte[4], 4, a[3], 5000);
+              try { var e = new IPEndPoint(IPAddress.Any, 0); u.Receive(ref e); n++; from = e.ToString(); } catch (SocketException) {}
+            }
+            File.WriteAllText(a[2], n + " " + from); } }
           '@ | Set-Content "$fw\p.cs"
           $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127|169)' } | Select-Object -First 1).IPAddress
+          $ip = (docker network inspect nat | ConvertFrom-Json).IPAM.Config[0].Gateway
+          $send = "`$u = [Net.Sockets.UdpClient]::new(5000); for (;;) { foreach (`$p in 40001..40006) { [void]`$u.Send([byte[]](1,2,3), 3, '$ip', `$p) }; Start-Sleep -Milliseconds 300 }"
+          docker run -d --name tap mcr.microsoft.com/windows/servercore:ltsc2022 powershell -NoProfile -Command $send
+          $peer = (docker inspect tap | ConvertFrom-Json).NetworkSettings.Networks.nat.IPAddress
+          "이 컴퓨터 $ip, 다른 컴퓨터 $peer"
+          Start-Sleep 15
+          docker logs tap
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
           function Try-It($name, [string[]]$how) {
             $exe = "$fw\$name.exe"
             & $csc /nologo "/out:$exe" "$fw\p.cs"
+            Start-Sleep 2
             $from = Get-Date
-            $p = Start-Process $exe -ArgumentList $how -PassThru -WindowStyle Hidden
-            Start-Sleep 4
-            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+            $all = @($how[0], $how[1], "$fw\$name.txt") + $how[2..9]
+            $p = Start-Process $exe -ArgumentList $all -PassThru -WindowStyle Hidden
+            Start-Sleep 5
             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
             $img = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
             [System.Drawing.Graphics]::FromImage($img).CopyFromScreen(0, 0, 0, 0, $img.Size)
             $img.Save("$PWD/target/screen-probe/fw-$name.png")
-            $windows = (Get-Process | Where-Object MainWindowTitle | ForEach-Object { "$($_.ProcessName):$($_.MainWindowTitle)" }) -join ' | '
-            $events = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Firewall With Advanced Security/Firewall'; StartTime = $from } -ErrorAction SilentlyContinue
-            "== $name ($($how -join ' ')) 창: $windows"
-            $events | ForEach-Object { "   $($_.Id) $(($_.Message -split "`n")[0])" }
-            Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object Program -like "*$name.exe" | ForEach-Object { "   규칙: $($_.InstanceID)" }
-            Get-Process rundll32, FirewallControlPanel -ErrorAction SilentlyContinue | Stop-Process -Force
-            Wait-Process -Id $p.Id -ErrorAction SilentlyContinue
+            Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue
+            "== $name ($($how -join ' ')) 받은 수: $(Get-Content "$fw\$name.txt")"
+            Get-Process rundll32 -ErrorAction SilentlyContinue | ForEach-Object { "   확인 창: $($_.MainWindowTitle)"; Stop-Process -Id $_.Id -Force }
+            Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Firewall With Advanced Security/Firewall'; StartTime = $from } -ErrorAction SilentlyContinue | ForEach-Object { "   $($_.Id) $(($_.Message -split "`n" | Where-Object { $_ -match 'Rule Name|Application Path|Action' }) -join ' ')" }
           }
-          Try-It tcp-ip tcp, $ip
-          Try-It udp-ip udp, $ip
-          Try-It udp-any udp, 0.0.0.0
-          Try-It udp-any-out udp, 0.0.0.0, 8.8.8.8
-          Try-It udp-loop udp, 127.0.0.1
+          Try-It bare $ip, 40001
+          Try-It any 0.0.0.0, 40002
+          Try-It punch $ip, 40003, $peer
           netsh advfirewall firewall add rule name=Tailscale-In dir=in action=allow localip=$ip profile=any enable=yes
-          Try-It rule-tcp-ip tcp, $ip
-          Try-It rule-udp-ip udp, $ip
-          Try-It rule-udp-any udp, 0.0.0.0
+          Try-It ruled $ip, 40004
           netsh advfirewall firewall delete rule name=Tailscale-In dir=in
+          docker rm -f tap
           Set-NetFirewallProfile -All -NotifyOnListen False
       # CI 의 Windows 에는 소리 장치가 없다. 서명된 가상 장치(Virtual-Audio-Driver, MIT)를 이 VM 에만 깐다. 드라이버가 11 계열만 받는다.
       # 안 되면 소리 시험은 못 했다고 찍고 지나간다
@@ -144,24 +153,10 @@ jobs:
         env:
           RUST_BACKTRACE: 1
           THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
-      # (임시) 말없이 죽은 시험의 스택을 본다
-      - name: 죽은 자리
-        if: ${{ failure() && runner.os == 'Windows' }}
-        timeout-minutes: 6
-        continue-on-error: true
-        run: |
-          cdb='/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe'
-          ls "$cdb"
-          exe=$(find target/debug -name 'desktop-*.exe' | head -1)
-          for n in 1 2 3; do
-            "$cdb" -g -G -y 'srv*C:\sym*https://msdl.microsoft.com/download/symbols' -c '.echo DIED;.lastevent;r;kc 60;.echo THREADS;~*kc 40;q' "$exe" fits_the_resolution --nocapture 2>&1 | tail -n 400 | tee "target/screen-probe/died-$n.txt" | grep -A60 'DIED' && break
-          done
-          # 죽어서 돌지 못한 나머지
-          "$exe" --nocapture --test-threads 1 --skip fits_the_resolution
       # 어댑터 시험이 하나 실패해도 실행 파일까지 본다
       - run: cargo clippy -p thuminal-screen --all-targets
         if: ${{ !cancelled() }}
-      - run: cargo test -p thuminal-screen --bins --no-fail-fast -- --nocapture
+      - run: cargo test -p thuminal-screen --no-fail-fast -- --nocapture
         if: ${{ !cancelled() }}
       - run: cargo build -p thuminal-screen
         if: ${{ !cancelled() }}

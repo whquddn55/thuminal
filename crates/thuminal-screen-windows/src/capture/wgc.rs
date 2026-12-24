@@ -120,6 +120,9 @@ impl Grab for Wgc {
             if self.closed.load(Ordering::Relaxed) {
                 return Err(ScreenError::Unavailable("모니터가 꺼졌거나 빠졌어요".into()));
             }
+            if let Some(e) = self.gpu.lost() {
+                return Err(ScreenError::Other(format!("GPU 가 다시 시작됐다: {e}")));
+            }
             if let Some(frame) = self.newest() {
                 let new = self.take(&frame);
                 // 버퍼를 바로 돌려준다. 들고 있으면 다음 장이 오지 않는다
@@ -127,9 +130,6 @@ impl Grab for Wgc {
                 if new? {
                     return Ok(true);
                 }
-            }
-            if let Some(e) = self.gpu.lost() {
-                return Err(ScreenError::Other(format!("GPU 가 다시 시작됐다: {e}")));
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() || !self.arrived.wait(left) {
@@ -145,8 +145,25 @@ impl Grab for Wgc {
 
 impl Drop for Wgc {
     fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        // (임시 실험) GPU 를 잃은 뒤 어떻게 닫아야 GraphicsCapture.dll 이 죽지 않나
+        let how = std::env::var("THUMINAL_LAB_DROP").unwrap_or_default();
+        let lost = self.gpu.lost().is_some();
+        eprintln!("[lab] 닫는다: 잃음 {lost}, 방법 {how}");
+        match how.as_str() {
+            "pool-first" => {
+                let _ = self.pool.Close();
+                let _ = self.session.Close();
+            }
+            "leak" if lost => std::mem::forget((self.pool.clone(), self.session.clone(), self._item.clone(), self.device.clone())),
+            "session-only" if lost => {
+                let _ = self.session.Close();
+                std::mem::forget((self.pool.clone(), self.device.clone()));
+            }
+            _ => {
+                let _ = self.session.Close();
+                let _ = self.pool.Close();
+            }
+        }
     }
 }
 

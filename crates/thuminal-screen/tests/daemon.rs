@@ -1,8 +1,6 @@
-//! 데몬 → 도우미 → 보는 쪽을 실제 실행 파일로 이어 본다. 화면은 Xvfb 다.
-#![cfg(target_os = "linux")]
+//! 데몬 → 도우미 → 보는 쪽을 실제 실행 파일로 이어 본다. Linux 의 화면은 Xvfb, Windows 는 이 컴퓨터의 진짜 데스크톱이다.
+#![cfg(any(target_os = "linux", windows))]
 
-use std::io::Read;
-use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -16,8 +14,10 @@ use thuminal_pty_portable::PortablePty;
 use thuminal_screen_core::viewer::{Ended, Event, Viewer};
 use thuminal_vcs_git::GitCli;
 
-struct Xvfb(Child);
+#[cfg(target_os = "linux")]
+struct Xvfb(std::process::Child);
 
+#[cfg(target_os = "linux")]
 impl Drop for Xvfb {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -25,7 +25,11 @@ impl Drop for Xvfb {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn xvfb() -> Option<(Xvfb, String)> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
     let spawned = Command::new("Xvfb").args(["-displayfd", "1", "-screen", "0", "640x480x24", "-nolisten", "tcp"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let mut child = match spawned {
         Ok(c) => c,
@@ -49,14 +53,20 @@ async fn screen(c: &Client, r: Request) -> ScreenStatus {
 
 #[test]
 fn daemon_hands_out_tickets_and_reports_watchers() {
-    let Some((_x, number)) = xvfb() else { return };
-    // SAFETY: 이 파일의 시험은 하나뿐이고 아직 다른 스레드가 환경을 읽지 않는다
-    unsafe { std::env::set_var("THUMINAL_X11_DISPLAYS", number) };
+    #[cfg(target_os = "linux")]
+    let _x = {
+        let Some((x, number)) = xvfb() else { return };
+        // SAFETY: 이 파일의 시험은 하나뿐이고 아직 다른 스레드가 환경을 읽지 않는다
+        unsafe { std::env::set_var("THUMINAL_X11_DISPLAYS", number) };
+        x
+    };
     tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(run());
 }
 
 async fn run() {
-    let dir = tempfile::Builder::new().prefix("tm").tempdir_in("/tmp").unwrap();
+    // 유닉스 소켓 경로는 짧아야 한다
+    let short = if cfg!(unix) { "/tmp".into() } else { std::env::temp_dir() };
+    let dir = tempfile::Builder::new().prefix("tm").tempdir_in(short).unwrap();
     let paths = Paths::new(dir.path());
     let config = DaemonConfig {
         paths: paths.clone(),
@@ -99,10 +109,13 @@ async fn run() {
     // 화면이 온다
     let (v, rx) = connect().await;
     let Event::Welcome { monitors, .. } = next(&rx) else { panic!() };
+    #[cfg(target_os = "linux")]
     assert_eq!((monitors[0].width, monitors[0].height), (640, 480));
+    // 홀수 크기는 한 줄을 버린다
+    let width = monitors[0].width & !1;
     assert_eq!(watching(1).await[0].name, "시험 앱");
     v.open(monitors[0].id);
-    while !matches!(next(&rx), Event::Frame(f) if f.picture.width == 640) {}
+    while !matches!(next(&rx), Event::Frame(f) if f.picture.width == width) {}
 
     // 둘째 창은 떠 있는 도우미를 그대로 쓴다
     let (second, _rx2) = connect().await;

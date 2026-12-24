@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob, ID3DInclude};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory4};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory4};
 use windows::core::{Interface, PCSTR, s};
 
 use crate::system::{failed, text};
@@ -63,7 +63,7 @@ impl Gpu {
             let _ = lock.SetMultithreadProtected(true);
             device.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()).and_then(|a| a.cast::<IDXGIAdapter1>()).and_then(|a| a.GetDesc1()).map_err(&f)?
         };
-        let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+        let software = imitates(&desc);
         Ok(Rc::new(Self { device, context, lock, name: text(&desc.Description), luid: desc.AdapterLuid, software }))
     }
 
@@ -127,7 +127,17 @@ impl Gpu {
     }
 }
 
-/// 이 컴퓨터의 GPU 들. CPU 가 그리는 것은 뺀다
+/// CPU 가 흉내 내는 GPU 다. 모니터가 달린 것(Basic Render Driver)에는 소프트웨어라는 표시가 없어 번호로 안다
+fn imitates(desc: &DXGI_ADAPTER_DESC1) -> bool {
+    desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (desc.VendorId, desc.DeviceId) == (0x1414, 0x8c)
+}
+
+pub fn is_software(adapter: &IDXGIAdapter1) -> bool {
+    // SAFETY: 읽기만 한다
+    unsafe { adapter.GetDesc1() }.is_ok_and(|d| imitates(&d))
+}
+
+/// 이 컴퓨터의 GPU 들. CPU 가 흉내 내는 것은 모니터가 달린 때만 있다
 pub fn adapters() -> Vec<IDXGIAdapter1> {
     // SAFETY: 목록을 읽기만 한다
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory4>() }) else { return Vec::new() };
