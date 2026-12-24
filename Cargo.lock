@@ -6886,7 +6886,11 @@ dependencies = [
 name = "thuminal-clipboard-windows"
 version = "0.3.4"
 dependencies = [
+ "png",
+ "tempfile",
  "thuminal-clipboard",
+ "tracing",
+ "windows",
 ]
 
 [[package]]

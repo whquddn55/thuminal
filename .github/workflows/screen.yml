@@ -98,6 +98,11 @@ jobs:
         env:
           RUST_BACKTRACE: 1
           THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
+      # 이 VM 의 진짜 클립보드를 덮어쓴다
+      - name: 클립보드
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 6
+        run: cargo clippy -p thuminal-clipboard-windows --all-targets && cargo test -p thuminal-clipboard-windows --no-fail-fast -- --nocapture
       # 어댑터 시험이 하나 실패해도 실행 파일까지 본다
       - run: cargo clippy -p thuminal-screen ${{ matrix.os == 'windows-2025' && '--bins' || '--all-targets' }}
         if: ${{ !cancelled() }}
