@@ -93,9 +93,38 @@ jobs:
               cp -r apps/web/dist "out/thuminal test/web" ;;
           esac
           ls -lR out | head -40
+      # 사용자가 하는 대로 zip 을 풀어 켠다. 설치본의 폴더 · 포트를 쓰지 않는지, 데몬 · 도우미가 도는지 본다
+      - name: 켜 보기
+        if: runner.os == 'macOS'
+        run: |
+          support="$HOME/Library/Application Support"
+          mkdir "$RUNNER_TEMP/try" shots
+          ditto -x -k out/thuminal-test-mac.zip "$RUNNER_TEMP/try"
+          app="$RUNNER_TEMP/try/thuminal test.app"
+          open "$app"
+          for _ in $(seq 60); do [ -S "$support/thuminal-test/daemon-v1.sock" ] && break; sleep 1; done
+          sleep 20
+          screencapture -x shots/first.png || true
+          ps ax -o pid,command | grep '[t]humin' || true
+          ls -la "$support" | grep -i thumin
+          test -S "$support/thuminal-test/daemon-v1.sock"
+          test ! -e "$support/thuminal"
+          if lsof -nP -iTCP -sTCP:LISTEN -iUDP | grep -i '^thumin'; then echo "처음 켰는데 포트를 열었다"; exit 1; fi
+          THUMINAL_HOME="$support/thuminal-test" "$app/Contents/MacOS/thuminal" remote status | sed 's/token=.*//'
+          open -W -n -g "$app/Contents/Helpers/thuminal-screen.app" --args permissions --out "$PWD/shots/permissions.json"
+          cat shots/permissions.json
+          for p in "$app" "$app/Contents/Helpers/thuminal-screen.app"; do codesign -dv "$p" 2>&1 | grep -E 'Identifier|Authority|Signature'; done
+          grep -E '"level":"(WARN|ERROR)"' "$support/thuminal-test/logs/daemon.log" || true
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        with:
+          name: shots-macOS
+          path: shots/
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: thuminal-test-${{ runner.os }}
           path: out/
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: error

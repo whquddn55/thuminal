@@ -35,7 +35,7 @@ import { PermissionsSection } from "./Permissions";
 import { setDefaultAgentView, useDefaultAgentView } from "./chat/chat-state";
 import { IDLE_MINUTES_MAX, IDLE_MINUTES_MIN, setIdleScreenSettings, useIdleScreenSettings } from "./gym/settings";
 import { cn } from "./lib/utils";
-import { IS_MAC, keyLabel } from "./platform";
+import { IS_MAC, keyLabel, TEST_EDITION } from "./platform";
 import {
   clearShortcut,
   comboOf,
@@ -1209,7 +1209,7 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && url.trim() && !busy && void add(url)}
-            placeholder="100.x.y.z:6780"
+            placeholder={`100.x.y.z:${TEST_EDITION ? 6790 : 6780}`}
           />
           <button className={cn(button, "h-8 shrink-0")} disabled={!url.trim() || busy} onClick={() => void add(url)}>
             {busy ? "연결해 보는 중…" : "추가"}
