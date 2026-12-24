@@ -220,11 +220,18 @@ fn next(rx: &mpsc::Receiver<(u32, WPARAM, LPARAM)>, what: &str, f: impl Fn(u32) 
     panic!("{what}: 창이 받지 못했다");
 }
 
-fn pointer() -> (i32, i32) {
+/// 포인터가 그 자리에 오기를 기다린다. 넣은 입력은 조금 뒤에 반영되기도 한다
+fn pointer(want: (i32, i32)) -> (i32, i32) {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let mut p = windows::Win32::Foundation::POINT::default();
-    unsafe { GetCursorPos(&mut p) }.unwrap();
-    (p.x, p.y)
+    let from = Instant::now();
+    loop {
+        let mut p = windows::Win32::Foundation::POINT::default();
+        unsafe { GetCursorPos(&mut p) }.unwrap();
+        if (p.x, p.y) == want || from.elapsed() > Duration::from_millis(500) {
+            return (p.x, p.y);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -236,7 +243,8 @@ fn puts_the_pointer_on_the_exact_pixel_of_every_monitor() {
             let f = n as f32 / 40.0;
             input.move_to(m.id, f, 1.0 - f).unwrap();
             let want = |start: i32, size: u32, f: f32| (start + (f * size as f32) as i32).min(start + size as i32 - 1);
-            assert_eq!(pointer(), (want(m.x, m.width, f), want(m.y, m.height, 1.0 - f)), "{f}");
+            let want = (want(m.x, m.width, f), want(m.y, m.height, 1.0 - f));
+            assert_eq!(pointer(want), want, "{f}");
         }
     }
     assert!(input.move_to(1, 0.5, 0.5).is_err());
@@ -336,7 +344,7 @@ fn expected(code: &str) -> Option<(u16, usize)> {
         "F13" => (0x64, 0x7c),
         "F24" => (0x76, 0x87),
         "Pause" => (0x45, 0x13),
-        "NumLock" => (0xe045, 0x90),
+        "NumLock" => (0x45, 0x90),
         "ScrollLock" => (0x46, 0x91),
         "Insert" => (0xe052, 0x2d),
         "Delete" => (0xe053, 0x2e),

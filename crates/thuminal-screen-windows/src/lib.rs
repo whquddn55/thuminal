@@ -6,6 +6,7 @@
 
 mod awake;
 mod capture;
+mod codec;
 mod cursor;
 mod display;
 mod gpu;
@@ -13,5 +14,6 @@ mod input;
 mod system;
 
 pub use capture::Way;
+pub use codec::HardwareFirst;
 pub use display::Screens;
 pub use input::WindowsInput;

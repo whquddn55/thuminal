@@ -139,6 +139,12 @@ pub fn adapters() -> Vec<IDXGIAdapter1> {
         .collect()
 }
 
+/// GPU 를 가리키는 번호 (다시 켜면 바뀐다)
+pub fn luid(adapter: &IDXGIAdapter1) -> Option<LUID> {
+    // SAFETY: 읽기만 한다
+    unsafe { adapter.GetDesc1() }.ok().map(|d| d.AdapterLuid)
+}
+
 /// GPU 에 있는 BGRA 그림 한 장. 하드웨어 인코더는 이것을 내려받지 않고 쓴다
 pub struct Texture {
     pub gpu: Rc<Gpu>,

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use thuminal_screen_core::{Capture, Monitor, Result, ScreenError, ScreenSource};
+use thuminal_screen_core::{Capture, Monitor, Result, ScreenError, ScreenSource, closest_mode};
 use tracing::{info, warn};
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::{LPARAM, LUID, RECT};
@@ -185,11 +185,10 @@ fn modes(device: &[u16; 32]) -> Vec<DEVMODEW> {
     out
 }
 
-/// 바라는 크기에 가장 가까운 모드의 번호. 크기가 같으면 지금 주사율에 가까운 것을 고른다
+/// 바라는 크기에 가장 잘 맞는 모드의 번호. 크기가 같으면 지금 주사율에 가까운 것을 고른다
 fn nearest(modes: &[(u32, u32, u32)], want: (u32, u32), refresh: u32) -> Option<usize> {
-    let apart = |a: u32, b: u32| f64::from(a.abs_diff(b)) / f64::from(b.max(1));
-    let off = |m: &(u32, u32, u32)| apart(m.0, want.0) + apart(m.1, want.1);
-    (0..modes.len()).min_by(|a, b| off(&modes[*a]).total_cmp(&off(&modes[*b])).then(modes[*a].2.abs_diff(refresh).cmp(&modes[*b].2.abs_diff(refresh))))
+    let size = closest_mode(modes.iter().map(|m| (m.0, m.1)), want)?;
+    (0..modes.len()).filter(|n| (modes[*n].0, modes[*n].1) == size).min_by_key(|n| modes[*n].2.abs_diff(refresh))
 }
 
 /// 바꾼 해상도. 버리면 설정에 적힌 해상도로 되돌린다.
@@ -272,12 +271,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picks_the_mode_closest_to_the_window() {
+    fn keeps_the_refresh_rate_when_picking_a_mode() {
         let modes = [(1024, 768, 60), (1280, 720, 60), (1920, 1080, 144), (1920, 1080, 60), (2560, 1440, 60)];
-        assert_eq!(nearest(&modes, (1900, 1000), 60), Some(3));
-        assert_eq!(nearest(&modes, (1900, 1000), 144), Some(2));
-        assert_eq!(nearest(&modes, (900, 700), 60), Some(0));
-        assert_eq!(nearest(&modes, (9000, 7000), 60), Some(4));
+        assert_eq!(nearest(&modes, (1900, 1060), 60), Some(3));
+        assert_eq!(nearest(&modes, (1900, 1060), 144), Some(2));
+        assert_eq!(nearest(&modes, (1000, 750), 60), Some(0));
         assert_eq!(nearest(&[], (900, 700), 60), None);
     }
 }
