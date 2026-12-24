@@ -573,12 +573,14 @@ mod live {
             }
             false
         };
-        for (name, how, typed) in [
-            ("한꺼번에 누르고 뗌, 바로 침", 0, true),
-            ("한꺼번에 누르고 뗌, 치지 않음", 0, false),
-            ("10ms 씩 띄워 누름, 바로 침", 1, true),
-            ("바뀔 때까지 누르고 있음, 바로 침", 2, true),
-            ("직접 고름, 바로 침", 3, true),
+        // 틈 (ms): ⌃ 누름 뒤, Space 누름 뒤 (999 는 바뀔 때까지), Space 뗌 뒤
+        for (name, gaps, typed) in [
+            ("틈 없음", [0, 0, 0], false),
+            ("모두 10ms", [10, 10, 10], false),
+            ("⌃ 를 뗄 때만 10ms", [0, 0, 10], false),
+            ("⌃ 를 뗄 때만 5ms", [0, 0, 5], false),
+            ("⌃ 를 뗄 때만 빼고 10ms", [10, 10, 0], false),
+            ("바뀔 때까지 누르고, ⌃ 를 뗄 때 10ms", [0, 999, 10], true),
         ] {
             source::select("com.apple.keylayout.US");
             settle();
@@ -586,27 +588,15 @@ mod live {
             let (mut back, mut never) = (Vec::new(), 0);
             for _ in 0..80 {
                 let before = source::current();
-                let gap = || std::thread::sleep(Duration::from_millis(10));
-                match how {
-                    3 => {
-                        source::select(if before.as_deref() == Some(KOREAN) { "com.apple.keylayout.US" } else { KOREAN });
-                    }
-                    _ => {
-                        i.key(CTRL, true).map_err(text)?;
-                        if how == 1 {
-                            gap();
-                        }
-                        i.key(SPACE, true).map_err(text)?;
-                        match how {
-                            1 => gap(),
-                            2 => drop(changed(&before, 300)),
-                            _ => {}
-                        }
-                        i.key(SPACE, false).map_err(text)?;
-                        if how == 1 {
-                            gap();
-                        }
-                        i.key(CTRL, false).map_err(text)?;
+                let gap = |i: usize| match gaps[i] {
+                    0 => {}
+                    999 => drop(changed(&before, 300)),
+                    ms => std::thread::sleep(Duration::from_millis(ms)),
+                };
+                for (n, (key, down)) in [(CTRL, true), (SPACE, true), (SPACE, false), (CTRL, false)].into_iter().enumerate() {
+                    i.key(key, down).map_err(text)?;
+                    if n < 3 {
+                        gap(n);
                     }
                 }
                 if !changed(&before, 600) {

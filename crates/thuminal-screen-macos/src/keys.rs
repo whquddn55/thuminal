@@ -20,6 +20,9 @@ pub const VK_SHIFT: u16 = 0x38;
 pub const VK_OPTION: u16 = 0x3a;
 pub const VK_COMMAND: u16 = 0x37;
 
+/// 조합 하나를 넣을 때 이벤트 사이의 틈. 틈 없이 넣으면 ⌃Space 로 바뀐 입력 소스가 0.1초 안에 저절로 되돌아가는 일이 있다
+const APART: Duration = Duration::from_millis(10);
+
 /// HID 번호와 가상 키 코드. 맥 자판에 없는 키는 같은 자리의 키로 보낸다 (PrintScreen 은 F13, Insert 는 Help, NumLock 은 Clear)
 #[rustfmt::skip]
 const KEYS: &[(u16, u16)] = &[
@@ -167,8 +170,11 @@ impl Keyboard {
             now |= m.1 | CGEventFlags::from_bits_retain(m.2);
             post(source, m.0, true, now, Kind::Modifier)?;
         }
+        std::thread::sleep(APART);
         post(source, vk, true, now | key_flags(vk), Kind::Key)?;
+        std::thread::sleep(APART);
         post(source, vk, false, now | key_flags(vk), Kind::Key)?;
+        std::thread::sleep(APART);
         for (i, m) in mods.iter().enumerate().rev() {
             let left = mods[..i].iter().fold(before, |f, m| f | m.1 | CGEventFlags::from_bits_retain(m.2));
             post(source, m.0, false, left, Kind::Modifier)?;
