@@ -46,6 +46,17 @@ jobs:
       # 이 컴퓨터에서 잡기 · 코덱이 얼마나 되는지. 화면이 없는 컴퓨터여도 나머지는 잰다
       - name: 재기
         run: target/debug/thuminal-screen probe --save target/screen-probe | tee target/screen-probe/probe.txt
+      # macOS 도우미 앱: 서명이 맞고, ScreenCaptureKit 이 약하게 이어지고, LaunchServices 로 떠서 권한을 답한다
+      - name: 도우미 앱
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          scripts/bundle-screen-app.sh target/debug/thuminal-screen target/screen-app debug
+          app="$PWD/target/screen-app/thuminal-screen.app"
+          codesign --verify --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep Identifier
+          otool -l "$app/Contents/MacOS/thuminal-screen" | grep -B2 'ScreenCaptureKit' | grep -q LC_LOAD_WEAK_DYLIB
+          /usr/bin/open -W -n -g "$app" --args permissions --out "$PWD/target/screen-probe/permissions.json"
+          cat target/screen-probe/permissions.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

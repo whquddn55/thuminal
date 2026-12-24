@@ -1,0 +1,456 @@
+//! 진짜 화면에서 하는 시험. 자기 창을 하나 띄워 잡고, 그 창에 입력을 넣는다. `THUMINAL_PROBE_DIR` 에 잡은 그림을 남긴다.
+//!
+//! 화면 기록 · 손쉬운 사용 권한이 없는 컴퓨터에서는 그 시험을 건너뛰고 그렇게 적는다.
+//! 창을 띄우고 포인터를 움직이고 입력 소스를 바꾸므로 쓰고 있는 맥에서는 돌리지 않는다 (`THUMINAL_LIVE=1` 이나 CI 에서만 돈다).
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    live::main()
+}
+
+#[cfg(target_os = "macos")]
+mod live {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use objc2::rc::Retained;
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSTextView, NSView, NSWindow, NSWindowStyleMask};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{CGEvent, CGMainDisplayID, CGDisplayBounds};
+    use objc2_foundation::NSString;
+    use thuminal_screen_core::{AudioSource, Capture, InputSink, Monitor, MouseButton, ScreenSource, keys};
+    use thuminal_screen_macos::{MacInput, Screens, Sounds, access, app, source};
+
+    /// 창의 색 (sRGB). 넓은 색 화면에서도 이 값으로 잡혀야 한다
+    const COLOR: [u8; 3] = [200, 40, 90];
+    const FRAME: CGRect = CGRect { origin: CGPoint { x: 120.0, y: 200.0 }, size: CGSize { width: 640.0, height: 360.0 } };
+
+    struct Stage {
+        window: Retained<NSWindow>,
+        text: Retained<NSTextView>,
+        paint: Retained<NSView>,
+        seen: std::rc::Rc<RefCell<Vec<String>>>,
+    }
+
+    thread_local! {
+        static STAGE: RefCell<Option<Stage>> = const { RefCell::new(None) };
+    }
+
+    fn stage<R: Send>(f: impl FnOnce(&Stage, MainThreadMarker) -> R + Send) -> R {
+        app::on_main(|mtm| STAGE.with_borrow(|s| f(s.as_ref().unwrap(), mtm))).unwrap()
+    }
+
+    pub fn main() {
+        if std::env::var_os("CI").is_none() && std::env::var_os("THUMINAL_LIVE").is_none() {
+            println!("건너뜀: THUMINAL_LIVE=1 일 때만 돈다");
+            return;
+        }
+        app::run(|| {
+            let steps: [(&str, fn() -> Outcome); 6] = [("화면", screen), ("소리", sound), ("포인터 · 단추 · 휠", pointer), ("키", typing), ("한/영", hangul), ("해상도", fit)];
+            println!("권한: {:?}", access::now());
+            open_window();
+            let mut bad = 0;
+            for (name, step) in steps {
+                let done = std::panic::catch_unwind(step).unwrap_or_else(|_| Err("터졌다".into()));
+                match done {
+                    Ok(Some(why)) => println!("== {name}: 건너뜀 ({why})"),
+                    Ok(None) => println!("== {name}: 됨"),
+                    Err(e) => {
+                        bad += 1;
+                        println!("== {name}: 실패 ({e})");
+                    }
+                }
+            }
+            if bad == 0 { 0 } else { 1 }
+        })
+    }
+
+    /// 됐으면 `None`, 이 컴퓨터에서 할 수 없으면 그 까닭
+    type Outcome = Result<Option<String>, String>;
+
+    fn text(e: impl std::fmt::Display) -> String {
+        e.to_string()
+    }
+
+    fn open_window() {
+        app::on_main(|mtm| {
+            // SAFETY: 우리가 들고 있는 창이다. 닫힐 때 스스로 놓지 않게 한다
+            let window = unsafe {
+                let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    FRAME,
+                    NSWindowStyleMask::Titled,
+                    NSBackingStoreType::Buffered,
+                    false,
+                );
+                w.setReleasedWhenClosed(false);
+                w
+            };
+            window.setLevel(NSFloatingWindowLevel);
+            window.setTitle(&NSString::from_str("thuminal live"));
+            let [r, g, b] = COLOR.map(|c| c as f64 / 255.0);
+            window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)));
+            let content = window.contentView().unwrap();
+            let left = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(320.0, 360.0));
+            let text = NSTextView::initWithFrame(NSTextView::alloc(mtm), left);
+            text.setRichText(false);
+            text.setAutomaticSpellingCorrectionEnabled(false);
+            text.setAutomaticTextReplacementEnabled(false);
+            content.addSubview(&text);
+            let paint = NSView::initWithFrame(NSView::alloc(mtm), CGRect::new(CGPoint::new(600.0, 0.0), CGSize::new(40.0, 40.0)));
+            paint.setWantsLayer(true);
+            content.addSubview(&paint);
+            window.makeKeyAndOrderFront(None);
+            #[expect(deprecated)]
+            NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+            window.makeFirstResponder(Some(&text));
+
+            let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let mine = seen.clone();
+            let look = block2::RcBlock::new(move |e: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+                // SAFETY: 콜백 동안 살아 있는 이벤트다
+                let ev = unsafe { e.as_ref() };
+                mine.borrow_mut().push(describe(ev));
+                e.as_ptr()
+            });
+            // SAFETY: 주 스레드에서 불리는 블록이고, 받은 이벤트를 그대로 돌려준다
+            let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::Any, &look) };
+            std::mem::forget(monitor);
+            STAGE.with_borrow_mut(|s| *s = Some(Stage { window, text, paint, seen }));
+        });
+        std::thread::sleep(Duration::from_millis(800));
+    }
+
+    fn describe(e: &NSEvent) -> String {
+        use objc2_app_kit::NSEventType as T;
+        let t = e.r#type();
+        let mods = e.modifierFlags().0;
+        match t {
+            T::LeftMouseDown | T::LeftMouseUp | T::RightMouseDown | T::RightMouseUp | T::OtherMouseDown | T::OtherMouseUp => {
+                format!("단추 {} 종류 {} 횟수 {} 보조 {mods:#x}", e.buttonNumber(), t.0, e.clickCount())
+            }
+            T::LeftMouseDragged => "끌기".into(),
+            T::ScrollWheel => format!("휠 {} {}", e.scrollingDeltaX(), e.scrollingDeltaY()),
+            T::KeyDown | T::KeyUp => format!("키 {} 종류 {} 되풀이 {} 보조 {mods:#x}", e.keyCode(), t.0, e.isARepeat()),
+            T::FlagsChanged => format!("보조 키 {} {mods:#x}", e.keyCode()),
+            _ => format!("그 밖 {}", t.0),
+        }
+    }
+
+    fn take_seen() -> Vec<String> {
+        stage(|s, _| s.seen.borrow_mut().drain(..).filter(|l| !l.starts_with("그 밖")).collect())
+    }
+
+    fn primary() -> Result<Monitor, String> {
+        Screens.monitors().map_err(text)?.into_iter().find(|m| m.primary).ok_or("주 모니터가 없다".into())
+    }
+
+    fn save(name: &str, width: u32, height: u32, rgba: &[u8]) {
+        let Some(dir) = std::env::var_os("THUMINAL_PROBE_DIR") else { return };
+        let file = std::fs::File::create(PathBuf::from(dir).join(name)).unwrap();
+        let mut e = png::Encoder::new(file, width, height);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(rgba).unwrap();
+    }
+
+    /// 한 장을 받아 RGBA 로 저장하고 그 바이트를 준다
+    fn shot(c: &mut dyn Capture, name: &str) -> Result<(u32, u32, Vec<u8>), String> {
+        let until = Instant::now() + Duration::from_secs(5);
+        while c.next(Duration::from_millis(200)).map_err(text)?.is_none() {
+            if Instant::now() > until {
+                return Err("5초 동안 그림이 오지 않았다".into());
+            }
+        }
+        // 가장 새 그림까지 받는다
+        while c.next(Duration::from_millis(100)).map_err(text)?.is_some() && Instant::now() < until {}
+        let p = c.last().ok_or("그림이 없다")?;
+        let mut buffer = Vec::new();
+        let p = p.pixels(&mut buffer).map_err(text)?;
+        let mut rgba = Vec::with_capacity((p.width * p.height * 4) as usize);
+        for row in p.data.chunks(p.stride).take(p.height as usize) {
+            rgba.extend(row[..p.width as usize * 4].chunks(4).flat_map(|c| [c[2], c[1], c[0], 255]));
+        }
+        save(name, p.width, p.height, &rgba);
+        Ok((p.width, p.height, rgba))
+    }
+
+    fn screen() -> Outcome {
+        for m in Screens.monitors().map_err(text)? {
+            println!("  {m:?}");
+        }
+        if !access::now().screen {
+            let refused = Screens.open(primary()?.id).err().map(text).ok_or("권한이 없는데 열렸다")?;
+            return Ok(Some(refused));
+        }
+        let m = primary()?;
+        let at = Instant::now();
+        let mut c = Screens.open(m.id).map_err(text)?;
+        println!("  여는 데 {}ms, {}", at.elapsed().as_millis(), c.name());
+        let (w, h, rgba) = shot(c.as_mut(), "mac-screen.png")?;
+        if (w, h) != (m.width, m.height) {
+            return Err(format!("모니터는 {}×{} 인데 그림은 {w}×{h} 다", m.width, m.height));
+        }
+        // 창의 오른쪽 가운데. AppKit 은 아래에서부터 센다
+        let (px, py) = (FRAME.origin.x + 480.0, screen_height() - FRAME.origin.y - 180.0);
+        let i = (((py * m.scale as f64) as u32 * w + (px * m.scale as f64) as u32) * 4) as usize;
+        println!("  창 색: {:?} (넣은 것 {COLOR:?})", &rgba[i..i + 3]);
+        if rgba[i..i + 3].iter().zip(COLOR).any(|(a, b)| a.abs_diff(b) > 4) {
+            return Err("창의 색이 다르다".into());
+        }
+        if let Some(p) = c.cursor() {
+            println!("  포인터 {}×{} 끝 ({}, {})", p.width, p.height, p.hot_x, p.hot_y);
+            save("mac-cursor.png", p.width as u32, p.height as u32, &p.rgba);
+        }
+        // 한 구석을 계속 바꾸며 몇 장이 오는지 센다
+        let (started, mut frames, mut gaps, mut last) = (Instant::now(), 0, Vec::new(), Instant::now());
+        while started.elapsed() < Duration::from_secs(2) {
+            let v = (frames % 20) as f64 / 20.0;
+            stage(move |s, _| s.paint.layer().unwrap().setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(v, 1.0 - v, 0.5, 1.0).CGColor())));
+            if c.next(Duration::from_millis(50)).map_err(text)?.is_some() {
+                frames += 1;
+                gaps.push(last.elapsed().as_micros());
+                last = Instant::now();
+            }
+        }
+        gaps.sort();
+        println!("  2초에 {frames}장, 간격 가운데값 {}us", gaps.get(gaps.len() / 2).copied().unwrap_or(0));
+        Ok(None)
+    }
+
+    fn screen_height() -> f64 {
+        CGDisplayBounds(CGMainDisplayID()).size.height
+    }
+
+    fn sound() -> Outcome {
+        if !access::now().screen {
+            return Ok(Some("화면 기록 권한이 없다".into()));
+        }
+        let mut a = match Sounds.open() {
+            Ok(a) => a,
+            Err(e) => return Ok(Some(e.to_string())),
+        };
+        let mut child = Command::new("afplay").arg("/System/Library/Sounds/Submarine.aiff").spawn().map_err(text)?;
+        let (mut peak, mut n) = (0f32, 0usize);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(3) {
+            if let Some(s) = a.next(Duration::from_millis(100)).map_err(text)? {
+                n += s.len();
+                peak = s.iter().fold(peak, |p, v| p.max(v.abs()));
+            }
+        }
+        let played = child.wait().map(|s| s.success()).unwrap_or(false);
+        println!("  3초에 표본 {n}개 (초당 {}), 가장 큰 값 {peak}, afplay {played}", n / 3);
+        if n == 0 || peak == 0.0 {
+            return Ok(Some("소리가 오지 않았다. 출력 장치가 없는 컴퓨터일 수 있다".into()));
+        }
+        Ok(None)
+    }
+
+    /// 창 안 자리(왼쪽 위에서부터 pt)를 모니터 안 0~1 로
+    fn spot(x: f64, y: f64) -> (f32, f32) {
+        let b = CGDisplayBounds(CGMainDisplayID()).size;
+        (((FRAME.origin.x + x) / b.width) as f32, ((b.height - FRAME.origin.y - FRAME.size.height + y) / b.height) as f32)
+    }
+
+    fn settle() {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    fn input() -> Result<Option<(MacInput, u32)>, String> {
+        let mut i = MacInput::new().map_err(text)?;
+        let m = primary()?;
+        if !access::trusted() {
+            return match i.key(0x04, true) {
+                Ok(()) => Err("권한이 없는데 넣었다고 한다".into()),
+                Err(e) => {
+                    println!("  {e}");
+                    Ok(None)
+                }
+            };
+        }
+        // 글 칸을 눌러 창을 앞으로 낸다
+        let (x, y) = spot(160.0, 180.0);
+        i.move_to(m.id, x, y).map_err(text)?;
+        i.button(MouseButton::Left, true).map_err(text)?;
+        i.button(MouseButton::Left, false).map_err(text)?;
+        settle();
+        std::thread::sleep(Duration::from_millis(600));
+        take_seen();
+        Ok(Some((i, m.id)))
+    }
+
+    const DENIED: &str = "손쉬운 사용 권한이 없다";
+
+    fn pointer() -> Outcome {
+        let Some((mut i, m)) = input()? else { return Ok(Some(DENIED.into())) };
+        for (x, y) in [(0.25f32, 0.25f32), (0.5, 0.75), (1.0, 1.0), (0.0, 0.0)] {
+            i.move_to(m, x, y).map_err(text)?;
+            settle();
+            let at = CGEvent::location(CGEvent::new(None).as_deref());
+            let b = CGDisplayBounds(CGMainDisplayID()).size;
+            println!("  ({x}, {y}) → ({:.1}, {:.1}) / {}×{}", at.x, at.y, b.width, b.height);
+            if (at.x - x as f64 * b.width).abs() > 1.5 || (at.y - y as f64 * b.height).abs() > 1.5 {
+                return Err("포인터가 다른 자리에 있다".into());
+            }
+        }
+        let (x, y) = spot(160.0, 100.0);
+        i.move_to(m, x, y).map_err(text)?;
+        for _ in 0..2 {
+            i.button(MouseButton::Left, true).map_err(text)?;
+            i.button(MouseButton::Left, false).map_err(text)?;
+        }
+        settle();
+        let clicks = take_seen();
+        println!("  더블 클릭: {clicks:?}");
+        if !clicks.iter().any(|l| l.contains("횟수 2")) {
+            return Err("더블 클릭이 되지 않는다".into());
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        i.button(MouseButton::Left, true).map_err(text)?;
+        let (x2, y2) = spot(200.0, 120.0);
+        i.move_to(m, x2, y2).map_err(text)?;
+        settle();
+        i.button(MouseButton::Left, false).map_err(text)?;
+        i.button(MouseButton::Back, true).map_err(text)?;
+        i.button(MouseButton::Back, false).map_err(text)?;
+        i.wheel(0.0, 1.0).map_err(text)?;
+        i.wheel(0.5, 0.01).map_err(text)?;
+        settle();
+        let seen = take_seen();
+        println!("  끌기 · 뒤로 · 휠: {seen:?}");
+        for want in ["끌기", "단추 3", "휠 0 -40", "휠 -20 0"] {
+            if !seen.iter().any(|l| l.starts_with(want)) {
+                return Err(format!("{want} 이 오지 않았다"));
+            }
+        }
+        Ok(None)
+    }
+
+    fn clear() {
+        stage(|s, _| s.text.setString(&NSString::from_str("")));
+        take_seen();
+    }
+
+    fn written() -> String {
+        stage(|s, _| s.text.string().to_string())
+    }
+
+    /// 자판에서 이 글쇠들을 차례로 누른다
+    fn tap(i: &mut MacInput, code: &str) -> Result<(), String> {
+        let hid = keys::by_code(code).unwrap().hid;
+        i.key(hid, true).map_err(text)?;
+        i.key(hid, false).map_err(text)
+    }
+
+    fn letters(i: &mut MacInput, word: &str) -> Result<(), String> {
+        for c in word.chars() {
+            tap(i, &if c == ' ' { "Space".to_string() } else { format!("Key{}", c.to_ascii_uppercase()) })?;
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Ok(())
+    }
+
+    fn typing() -> Outcome {
+        let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
+        source::select("com.apple.keylayout.ABC");
+        source::select("com.apple.keylayout.US");
+        settle();
+        clear();
+        letters(&mut i, "hello")?;
+        i.key(0xe1, true).map_err(text)?;
+        letters(&mut i, "w")?;
+        i.key(0xe1, false).map_err(text)?;
+        settle();
+        println!("  친 글: {:?}", written());
+        if written() != "helloW" {
+            return Err("글이 다르다".into());
+        }
+        take_seen();
+        // 누르고 있으면 되풀이된다. 화살표에는 숫자판 · Fn 플래그가 붙는다
+        i.key(0x50, true).map_err(text)?;
+        let wait = NSEvent::keyRepeatDelay() + NSEvent::keyRepeatInterval() * 3.0;
+        println!("  되풀이 설정: {}초 뒤 {}초마다", NSEvent::keyRepeatDelay(), NSEvent::keyRepeatInterval());
+        std::thread::sleep(Duration::from_secs_f64(wait.min(5.0) + 0.1));
+        i.key(0x50, false).map_err(text)?;
+        settle();
+        let seen = take_seen();
+        println!("  왼쪽 화살표: {seen:?}");
+        if !seen.iter().any(|l| l.contains("되풀이 true")) || !seen[0].ends_with("0xa00100") {
+            return Err("되풀이나 플래그가 없다".into());
+        }
+        // ⌘A 다음 글자가 모두를 바꾼다 (메뉴가 없는 앱이라 ⌘A 는 먹지 않는다. 플래그만 본다)
+        i.key(0xe3, true).map_err(text)?;
+        tap(&mut i, "KeyA")?;
+        i.key(0xe3, false).map_err(text)?;
+        settle();
+        println!("  ⌘A: {:?}", take_seen());
+        Ok(None)
+    }
+
+    fn hangul() -> Outcome {
+        const KOREAN: &str = "com.apple.inputmethod.Korean.2SetKorean";
+        println!("  켜 둔 입력 소스: {:?}, 지금: {:?}", source::enabled(false), source::current());
+        println!("  설정: {:?}", source::switching());
+        if !source::enabled(false).iter().any(|s| s == KOREAN) {
+            println!("  한글을 켬: {}", source::enable("com.apple.inputmethod.Korean") | source::enable(KOREAN));
+            std::thread::sleep(Duration::from_secs(1));
+            println!("  켜 둔 입력 소스: {:?}", source::enabled(false));
+        }
+        if !source::enabled(false).iter().any(|s| s == KOREAN) {
+            return Ok(Some("이 컴퓨터에서 한글 입력 소스를 켜지 못했다".into()));
+        }
+        let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
+        clear();
+        let hangul = |i: &mut MacInput| -> Result<Duration, String> {
+            let at = Instant::now();
+            i.key(keys::HANGUL, true).map_err(text)?;
+            let spent = at.elapsed();
+            i.key(keys::HANGUL, false).map_err(text)?;
+            Ok(spent)
+        };
+        // 바꾼 직후 바로 친다. 여기서 첫 글자가 영문으로 새거나 조합이 깨지면 안 된다
+        letters(&mut i, "ab")?;
+        let spent = hangul(&mut i)?;
+        println!("  한/영 뒤: {:?} ({}ms)", source::current(), spent.as_millis());
+        letters(&mut i, "dkssudgktpdy")?;
+        settle();
+        if let Ok(m) = primary()
+            && access::now().screen
+            && let Ok(mut c) = Screens.open(m.id)
+        {
+            let _ = shot(c.as_mut(), "mac-hangul.png");
+        }
+        let spent = hangul(&mut i)?;
+        println!("  다시: {:?} ({}ms)", source::current(), spent.as_millis());
+        letters(&mut i, "cd")?;
+        settle();
+        let got = written();
+        println!("  친 글: {got:?}");
+        if got == "ab안녕하세요cd" { Ok(None) } else { Err("한글이 다르다".into()) }
+    }
+
+    fn fit() -> Outcome {
+        let m = primary()?;
+        if !Screens.can_fit() {
+            return Ok(Some("고를 해상도가 없다".into()));
+        }
+        let held = Screens.fit(m.id, 1280, 800).map_err(text)?;
+        std::thread::sleep(Duration::from_secs(1));
+        let now = primary()?;
+        println!("  {}×{} → {}×{}", m.width, m.height, now.width, now.height);
+        drop(held);
+        std::thread::sleep(Duration::from_secs(1));
+        let after = primary()?;
+        println!("  되돌림 {}×{}", after.width, after.height);
+        // 창을 닫아 흐름을 끝까지 본다
+        stage(|s, _| s.window.orderOut(None));
+        if (after.width, after.height, after.id) == (m.width, m.height, m.id) { Ok(None) } else { Err("되돌리지 못했다".into()) }
+    }
+}

@@ -15,7 +15,6 @@ pub use os::{log_to, permissions, run, stale};
 #[cfg(not(target_os = "macos"))]
 pub use plain::{log_to, permissions, run, stale};
 
-
 /// 보는 쪽에서 상대의 소리를 낼 장치
 pub fn speakers() -> Arc<dyn AudioOutput> {
     #[cfg(target_os = "linux")]

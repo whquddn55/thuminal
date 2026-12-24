@@ -7015,6 +7015,7 @@ dependencies = [
  "objc2-io-kit",
  "objc2-screen-capture-kit",
  "objc2-video-toolbox",
+ "png",
  "thuminal-codec-openh264",
  "thuminal-screen-core",
  "tracing",
