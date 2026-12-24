@@ -73,6 +73,18 @@ jobs:
           otool -l "$app/Contents/MacOS/thuminal-screen" | grep -B2 'ScreenCaptureKit' | grep -q LC_LOAD_WEAK_DYLIB
           /usr/bin/open -W -n -g "$app" --args permissions --out "$PWD/target/screen-probe/permissions.json"
           cat target/screen-probe/permissions.json
+      # 보는 창: 앱이 하듯 바로 실행한다. 붙을 곳이 없어도 창과 Dock 아이콘이 보이고, 권한의 주인이 자신이어야 한다
+      - name: 보는 창
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success' }}
+        run: |
+          target/screen-app/thuminal-screen.app/Contents/MacOS/thuminal-screen view --base http://127.0.0.1:9 --name 시험 --home "$RUNNER_TEMP/view" 2> target/screen-probe/view.log &
+          pid=$!
+          sleep 8
+          screencapture -x target/screen-probe/mac-view.png
+          cat target/screen-probe/view.log
+          lsappinfo info -only bundleid,name,ApplicationType "$(lsappinfo find pid=$pid)"
+          sudo launchctl procinfo $pid | grep -i responsible
+          kill $pid
       - uses: actions/upload-artifact@v4
         if: always()
         with:
