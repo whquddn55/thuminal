@@ -610,14 +610,19 @@ mod live {
         viewer.open(m.id);
         viewer.audio(true);
         let mut child = Command::new("afplay").arg("/System/Library/Sounds/Submarine.aiff").spawn().map_err(text)?;
-        let (mut late, mut sounds, mut codec, mut turn) = (Vec::new(), 0, None, 0u32);
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(3) {
+        let (mut late, mut sounds, mut codec, mut turn, mut bytes) = (Vec::new(), 0, None, 0u32, 0);
+        // 첫 그림이 온 때부터 센다
+        let mut started = None;
+        while started.is_none_or(|t: Instant| t.elapsed() < Duration::from_secs(3)) {
             let v = (turn % 20) as f64 / 20.0;
             stage(move |s, _| s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(v, 1.0 - v, 0.5, 1.0))));
             turn += 1;
-            match next(1000)? {
-                Event::Frame(f) => late.push(f.latency.map_or(0, |l| l.as_micros())),
+            match next(8000)? {
+                Event::Frame(f) => {
+                    started.get_or_insert_with(Instant::now);
+                    bytes += f.bytes;
+                    late.push(f.latency.map_or(0, |l| l.as_micros()));
+                }
                 Event::Sound(_) => sounds += 1,
                 Event::Opened { codec: c, .. } => codec = Some(c),
                 Event::Closed { message, .. } | Event::Notice(message) => return Err(message),
@@ -627,7 +632,7 @@ mod live {
         let _ = child.wait();
         late.sort();
         let at = |f: f64| late.get((late.len() as f64 * f) as usize).copied().unwrap_or(0);
-        println!("  {codec:?}, 3초에 {}장, 잡기부터 풀기까지 가운데값 {}us · 95% {}us, 소리 {sounds}조각", late.len(), at(0.5), at(0.95));
+        println!("  {codec:?}, 3초에 {}장, 잡기부터 풀기까지 가운데값 {}us · 95% {}us, 초당 {}KB, 소리 {sounds}조각", late.len(), at(0.5), at(0.95), bytes / 3000);
         if late.len() < 30 || (can.audio && sounds == 0) {
             return Err("화면이나 소리가 오지 않는다".into());
         }

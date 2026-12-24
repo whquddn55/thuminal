@@ -15,8 +15,12 @@ use crate::cf::{as_dict, as_int, dict, get, preference, refresh};
 use crate::app;
 use crate::keys::{Keyboard, modifier_flag, virtual_key};
 
-/// 단축키를 누른 뒤 입력 소스가 바뀌기를 기다리는 한도
-const SETTLE: Duration = Duration::from_millis(200);
+/// 단축키를 누른 뒤 입력 소스가 바뀌기를 기다리는 한도. 보통 0.1초 안에 바뀌고, 한글 입력기가 처음 뜰 때만 더 걸린다
+const SETTLE: Duration = Duration::from_millis(300);
+/// 이만큼 잇달아 듣지 않은 단축키는 다른 앱이 가로챈 것으로 보고 더 누르지 않는다
+const GIVE_UP: u32 = 2;
+/// 직접 고른 뒤, 늦게 들은 단축키가 도로 뒤집었는지 보기까지
+const LATE: Duration = Duration::from_millis(60);
 
 const HOT_KEYS: &str = "com.apple.symbolichotkeys";
 const TOOLBOX: &str = "com.apple.HIToolbox";
@@ -157,8 +161,8 @@ pub fn enable(want: &str) -> bool {
 /// 한/영 키 하나를 이 맥의 방식으로 바꿔 누른다
 #[derive(Default)]
 pub struct Switcher {
-    /// 눌러도 바뀌지 않았던 단축키들. 설정이 바뀌면 다시 해 본다
-    dead: Vec<Shortcut>,
+    /// 눌러도 바뀌지 않은 단축키와 잇달아 그런 횟수. 설정이 바뀌면 다시 센다
+    missed: Option<(Shortcut, u32)>,
     /// 한글이 아닌 것 가운데 마지막으로 쓴 것
     other: Option<String>,
 }
@@ -170,37 +174,40 @@ impl Switcher {
     pub fn press(&mut self, keyboard: &Keyboard) -> Result<()> {
         let _one = ONE.lock().unwrap();
         let before = current();
-        let shortcuts = switching().shortcuts;
-        self.dead.retain(|d| shortcuts.contains(d));
-        for s in shortcuts {
-            if self.dead.contains(&s) {
-                continue;
-            }
+        // 이전 소스(60)와 다음 소스(61)를 둘 다 누르지 않는다. 앞의 것이 늦게 들으면 두 번 뒤집힌다
+        let shortcut = switching().shortcuts.first().copied();
+        let misses = self.missed.filter(|(s, _)| Some(*s) == shortcut).map_or(0, |(_, n)| n);
+        if let Some(s) = shortcut.filter(|_| misses < GIVE_UP) {
             keyboard.chord(s.flags, s.key)?;
             let Some(before) = &before else { return Ok(()) };
             // 바뀌기 전에 다음 글자를 넣으면 옛 소스로 들어간다. 바뀔 때까지 이 스레드(입력 전부)를 세운다
             if wait_change(before) {
+                self.missed = None;
                 self.remember(before);
                 return Ok(());
             }
-            self.dead.push(s);
+            self.missed = Some((s, misses + 1));
         }
         let Some(before) = before else { return Ok(()) };
         let sources = enabled(false);
-        // 처음 소스를 기준으로 정하므로, 앞의 단축키가 뒤늦게 들어도 두 번 뒤집히지 않는다
         let target = if is_korean(&before) {
             self.other.clone().filter(|o| sources.contains(o)).or_else(|| sources.iter().find(|s| !is_korean(s)).cloned())
         } else {
             sources.iter().find(|s| is_korean(s)).cloned()
         };
-        match target {
-            Some(t) => {
-                self.remember(&before);
-                let ok = select(&t) && wait_change(&before);
-                tracing::info!(event = "input_source_selected", ok);
+        let Some(target) = target else {
+            tracing::info!(event = "no_input_source_to_switch", count = sources.len());
+            return Ok(());
+        };
+        self.remember(&before);
+        let mut ok = select(&target) && wait_change(&before);
+        if misses < GIVE_UP && shortcut.is_some() {
+            std::thread::sleep(LATE);
+            if current().as_ref() != Some(&target) {
+                ok = select(&target) && wait_change(&before);
             }
-            None => tracing::info!(event = "no_input_source_to_switch", count = sources.len()),
         }
+        tracing::info!(event = "input_source_selected", ok);
         Ok(())
     }
 

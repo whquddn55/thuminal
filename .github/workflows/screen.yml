@@ -149,5 +149,29 @@ jobs:
           # 데이터 폴더로 복사해도 서명이 산다 (runtime.rs 가 하는 일)
           cp -R "$helper" "$RUNNER_TEMP/copy.app"
           codesign --verify --strict "$RUNNER_TEMP/copy.app"
-          open -W -n -g "$helper" --args permissions --out "$RUNNER_TEMP/permissions.json"
-          cat "$RUNNER_TEMP/permissions.json"
+      # 이 앱에 권한을 준 것으로 적고(버리는 컴퓨터라 TCC 자료를 바로 고친다) 실행 파일을 바꿔 본다: 같은 인증서면 남고, ad-hoc 이면 끊긴다
+      - name: 업데이트해도 남는 권한
+        run: |
+          app="$RUNNER_TEMP/thuminal-screen.app"
+          ask() { rm -f "$RUNNER_TEMP/p.json"; open -W -n -g "$app" --args permissions --out "$RUNNER_TEMP/p.json"; cat "$RUNNER_TEMP/p.json"; echo; }
+          scripts/bundle-screen-app.sh target/release/thuminal-screen "$RUNNER_TEMP" release
+          test "$(ask)" = '{"input":false,"screen":false}'
+          codesign -d -r- "$app" 2>/dev/null | sed -n 's/^designated => //p' | csreq -r- -b "$RUNNER_TEMP/req.bin"
+          req="$(xxd -p "$RUNNER_TEMP/req.bin" | tr -d '\n')"
+          for service in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+            sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access(service,client,client_type,auth_value,auth_reason,auth_version,csreq,indirect_object_identifier_type,indirect_object_identifier,flags) VALUES('$service','dev.thuminal.screen',0,2,4,1,X'$req',0,'UNUSED',0);"
+          done
+          sudo killall tccd || true
+          sleep 2
+          echo "허락한 뒤: $(ask)"
+          test "$(ask)" = '{"input":true,"screen":true}'
+          old="$(codesign -dvvv "$app" 2>&1 | grep ^CDHash)"
+          cp target/release/thuminal-screen "$RUNNER_TEMP/newer"
+          strip -x "$RUNNER_TEMP/newer"
+          scripts/bundle-screen-app.sh "$RUNNER_TEMP/newer" "$RUNNER_TEMP" release
+          echo "$old → $(codesign -dvvv "$app" 2>&1 | grep ^CDHash)"
+          test "$old" != "$(codesign -dvvv "$app" 2>&1 | grep ^CDHash)"
+          echo "같은 인증서로 업데이트한 뒤: $(ask)"
+          test "$(ask)" = '{"input":true,"screen":true}'
+          APPLE_SIGNING_IDENTITY=- scripts/bundle-screen-app.sh "$RUNNER_TEMP/newer" "$RUNNER_TEMP" release
+          echo "ad-hoc 으로 바꾼 뒤: $(ask)"
