@@ -139,7 +139,7 @@ impl Times {
 }
 
 fn config(w: u32, h: u32) -> EncoderConfig {
-    EncoderConfig { width: w, height: h, fps: FPS, bitrate: thuminal_screen_core::rate::Rate::for_size(w, h).current() }
+    EncoderConfig { width: w, height: h, fps: FPS, bitrate: thuminal_screen_core::rate::Rate::for_size(w, h, FPS).current() }
 }
 
 /// 실제 화면을 잡아 끝까지 돌린다

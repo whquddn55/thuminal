@@ -237,6 +237,10 @@ pub trait VideoEncoder {
     fn name(&self) -> String {
         "소프트웨어".into()
     }
+    /// 그래픽 카드로 만들어 초당 60장 넘게도 거뜬하다
+    fn fast(&self) -> bool {
+        false
+    }
 }
 
 /// 푼 프레임 (I420, BT.709 · 좁은 범위)

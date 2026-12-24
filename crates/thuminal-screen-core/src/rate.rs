@@ -21,9 +21,9 @@ pub struct Rate {
 }
 
 impl Rate {
-    /// 화면 크기에 맞춰 시작한다 (1080p 는 12Mbps 에서 시작해 40Mbps 까지)
-    pub fn for_size(width: u32, height: u32) -> Self {
-        let scale = (width as f64 * height as f64 / (1920.0 * 1080.0)).clamp(0.25, 6.0);
+    /// 화면 크기에 맞춰 시작한다 (1080p 는 12Mbps 에서 시작해 40Mbps 까지). 60장보다 많이 보내면 장마다 바뀌는 것이 적어 조금만 더 쓴다
+    pub fn for_size(width: u32, height: u32, fps: f32) -> Self {
+        let scale = (width as f64 * height as f64 / (1920.0 * 1080.0)).clamp(0.25, 6.0) * if fps > 60.0 { 1.4 } else { 1.0 };
         let mbps = |m: f64| (m * scale * 1e6) as u32;
         Self { now: mbps(12.0), min: 500_000, max: mbps(40.0), limit: 0, cut_at: None, raised_at: None }
     }
@@ -76,7 +76,7 @@ mod tests {
 
     #[test]
     fn drops_fast_when_late_and_climbs_slowly() {
-        let mut r = Rate::for_size(1920, 1080);
+        let mut r = Rate::for_size(1920, 1080, 60.0);
         let start = r.current();
         let rtt = Duration::from_millis(5);
         let mut t = Instant::now();

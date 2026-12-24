@@ -578,7 +578,7 @@ async fn watches_and_controls_over_the_network() {
         matches!(e, Event::Welcome { .. })
     });
     assert!(offered);
-    viewer.open(main.id);
+    viewer.open(main.id, 0);
     wait("첫 화면", &mut |e| shows(e, 0x204080));
 
     // 칠한 뒤 그 색이 보는 쪽에서 풀려 나올 때까지

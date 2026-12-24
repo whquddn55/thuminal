@@ -114,7 +114,7 @@ async fn run() {
     // 홀수 크기는 한 줄을 버린다
     let width = monitors[0].width & !1;
     assert_eq!(watching(1).await[0].name, "시험 앱");
-    v.open(monitors[0].id);
+    v.open(monitors[0].id, 0);
     while !matches!(next(&rx), Event::Frame(f) if f.picture.width == width) {}
 
     // 둘째 창은 떠 있는 도우미를 그대로 쓴다
@@ -145,7 +145,7 @@ async fn run() {
     while !matches!(next(&rx), Event::Disconnected(Some(Ended::Lost(_)))) {}
     watching(0).await;
     let (v, rx) = connect().await;
-    v.open(monitors[0].id);
+    v.open(monitors[0].id, 0);
     while !matches!(next(&rx), Event::Frame(_)) {}
 }
 

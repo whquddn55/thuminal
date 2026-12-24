@@ -133,6 +133,11 @@ impl VideoEncoder for Watched {
     fn name(&self) -> String {
         self.inner.name()
     }
+
+    /// 하드웨어 인코더만 감싼다
+    fn fast(&self) -> bool {
+        true
+    }
 }
 
 /// 그 코덱을 견본까지 풀어 본 GPU. 한 번만 찾는다

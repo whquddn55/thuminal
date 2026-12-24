@@ -207,11 +207,11 @@ async fn watches_and_controls_two_monitors() {
     watchers.wait_for(|w| w.len() == 1 && w[0].name == "내 맥").await.unwrap();
 
     // 화면: 모니터마다 제 자리만 오고, 바뀌면 새 그림이 온다
-    viewer.open(right);
+    viewer.open(right, 0);
     seen.wait("오른쪽 화면", |e| matches!(e, Event::Frame(f) if f.monitor == right && f.picture.width == 400 && near(&f.picture, 200, 300, 0x204080)).then_some(()));
     desk.paint(0xd03020, 600, 400);
     seen.wait("바뀐 오른쪽 화면", |e| matches!(e, Event::Frame(f) if near(&f.picture, 200, 300, 0xd03020)).then_some(()));
-    viewer.open(left);
+    viewer.open(left, 0);
     let took = seen.wait("왼쪽 화면", |e| match e {
         Event::Frame(f) if f.monitor == left && near(&f.picture, 300, 300, 0x204080) => f.latency,
         _ => None,
@@ -317,7 +317,7 @@ async fn fits_the_resolution_and_puts_it_back() {
     host.admit("표".into(), addr.ip(), "내 맥".into());
     let (viewer, seen) = view(addr, &fingerprint, "표").await;
     let id = seen.wait("환영", |e| if let Event::Welcome { monitors, .. } = e { Some(monitors[0].id) } else { None });
-    viewer.open(id);
+    viewer.open(id, 0);
     let frame = |w: u32, h: u32| seen.wait(&format!("{w}x{h} 화면"), |e| matches!(e, Event::Frame(f) if (f.picture.width, f.picture.height) == (w, h)).then_some(()));
     frame(1000, 600);
     viewer.fit(id, 800, 500);
