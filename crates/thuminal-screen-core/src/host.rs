@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
 use crate::files::{self, Folders};
+use crate::nap::nap;
 use crate::rate::Rate;
 use crate::sound::{self, AudioCodec, Cutter};
 use crate::wire::{Can, Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
@@ -518,6 +519,8 @@ fn stream(
     let mut size = (0, 0);
     let (mut cursor_seq, mut bitrate, mut limit) = (0u64, 0u32, 0u32);
     let mut last = Instant::now() - gap;
+    // 다음 장을 보낼 때. 늦으면 한 장까지만 바로 따라잡는다 (보낸 때부터 다시 세면 늦은 만큼 그대로 느려진다)
+    let mut due = last;
     let mut refined = REFINE;
     let mut broken = 0;
 
@@ -526,9 +529,7 @@ fn stream(
             cursor_seq += 1;
             let _ = out.send((Header::cursor(cursor_seq, &c), c.rgba));
         }
-        if let Some(rest) = gap.checked_sub(last.elapsed()) {
-            std::thread::sleep(rest);
-        }
+        nap(due.saturating_duration_since(Instant::now()));
         let want_key = shared.key.load(Ordering::Relaxed);
         let wait = if want_key { Duration::ZERO } else { Duration::from_millis(16) };
         let picture = match capture.next(wait)? {
@@ -585,6 +586,7 @@ fn stream(
 
         let key = shared.key.swap(false, Ordering::Relaxed);
         last = Instant::now();
+        due = (due + gap).max(last);
         let packet = match changed.and_then(|()| enc.encode(&picture, key)) {
             Ok(packet) => packet,
             Err(e) => {
