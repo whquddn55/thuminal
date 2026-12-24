@@ -8,9 +8,11 @@ use std::time::Duration;
 use thuminal_client::{Client, ClientError};
 use thuminal_protocol::{Request, Response, SCREEN_PROTOCOL_MINOR};
 use thuminal_screen_core::viewer::{Ended, Event, Frame, Viewer};
+use thuminal_tailnet::{Path, TailscaleCli, Tailnet};
 use tokio::sync::{mpsc, oneshot};
 use winit::event_loop::EventLoopProxy;
 
+use super::sound::Speaker;
 use crate::adapters;
 
 /// 볼 컴퓨터
@@ -34,12 +36,25 @@ pub enum Wake {
     /// 이 모니터의 새 그림이 [`Frames`] 에 있다
     Frame(u32),
     Screen(Event),
+    /// 상대까지 가는 길이 바뀌었다
+    Path(Path),
     /// 앱이 [원격 제어] 를 다시 눌렀다. 창을 앞으로 낸다
     Raise,
 }
 
-/// 모니터마다 아직 그리지 않은 가장 새 그림 한 장. 창이 늦으면 옛 그림은 덮인다
-pub type Frames = Arc<Mutex<HashMap<u32, Frame>>>;
+/// 아직 그리지 않은 가장 새 그림 한 장과, 지난번에 꺼낸 뒤로 온 수 · 바이트. 창이 늦으면 옛 그림은 덮인다
+pub struct Slot {
+    pub frame: Frame,
+    pub count: u32,
+    pub bytes: usize,
+}
+
+/// 모니터마다 한 자리
+pub type Frames = Arc<Mutex<HashMap<u32, Slot>>>;
+
+/// 직접 연결이 되기까지 몇 초 걸리기도 한다. 그동안은 자주 본다
+const PATH_SOON: Duration = Duration::from_secs(4);
+const PATH_LATER: Duration = Duration::from_secs(30);
 
 pub struct Link {
     pub frames: Frames,
@@ -47,12 +62,12 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn start(target: Target, wake: EventLoopProxy<Wake>) -> std::io::Result<Self> {
+    pub fn start(target: Target, wake: EventLoopProxy<Wake>, speaker: Arc<Speaker>) -> std::io::Result<Self> {
         let frames = Frames::default();
         let (retry, retries) = mpsc::unbounded_channel();
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let slots = frames.clone();
-        std::thread::Builder::new().name("link".into()).spawn(move || rt.block_on(keep(target, wake, slots, retries)))?;
+        std::thread::Builder::new().name("link".into()).spawn(move || rt.block_on(keep(target, wake, slots, speaker, retries)))?;
         Ok(Self { frames, retry })
     }
 
@@ -73,17 +88,22 @@ fn later(event: &str, e: &dyn std::fmt::Display, text: &str) -> Failed {
     Failed::Later(text.into())
 }
 
-async fn keep(target: Target, wake: EventLoopProxy<Wake>, frames: Frames, mut retries: mpsc::UnboundedReceiver<()>) {
+async fn keep(target: Target, wake: EventLoopProxy<Wake>, frames: Frames, speaker: Arc<Speaker>, mut retries: mpsc::UnboundedReceiver<()>) {
     let mut wait = Duration::from_millis(500);
     loop {
         if wake.send_event(Wake::Connecting).is_err() {
             return;
         }
-        let failed = match open(&target, &wake, &frames).await {
-            Ok((viewer, ended)) => {
+        let failed = match open(&target, &wake, &frames, &speaker).await {
+            Ok((viewer, ip, ended)) => {
                 wait = Duration::from_millis(500);
                 let _ = wake.send_event(Wake::Connected(viewer));
-                match ended.await {
+                let ended = tokio::select! {
+                    e = ended => e,
+                    // 끝나지 않는다
+                    _ = watch_path(ip, &wake) => return,
+                };
+                match ended {
                     Ok(None) | Err(_) => return,
                     Ok(Some(Ended::Kicked)) => Failed::Never(format!("{}에서 원격 제어를 끊었어요", target.name)),
                     Ok(Some(Ended::Refused)) => Failed::Later("연결 허가가 만료됐어요".into()),
@@ -116,7 +136,35 @@ async fn keep(target: Target, wake: EventLoopProxy<Wake>, frames: Frames, mut re
     }
 }
 
-async fn open(target: &Target, wake: &EventLoopProxy<Wake>, frames: &Frames) -> Result<(Arc<Viewer>, oneshot::Receiver<Option<Ended>>), Failed> {
+/// 상대까지 직접 닿는지, 중계를 거치는지 지켜본다
+async fn watch_path(ip: IpAddr, wake: &EventLoopProxy<Wake>) {
+    // 같은 공유기 안의 주소면 거칠 것이 없다
+    if !thuminal_tailnet::is_tailnet(&ip) {
+        let _ = wake.send_event(Wake::Path(Path::Direct));
+        return std::future::pending().await;
+    }
+    let mut last = Path::Unknown;
+    loop {
+        let now = match TailscaleCli.read().await {
+            Ok(net) => net.peers.into_iter().find(|p| p.ips.contains(&ip)).map_or(Path::Unknown, |p| p.path),
+            Err(e) => {
+                tracing::debug!(event = "path_unknown", error = e);
+                Path::Unknown
+            }
+        };
+        let wait = if now == Path::Direct { PATH_LATER } else { PATH_SOON };
+        if now != last {
+            tracing::info!(event = "screen_path", path = ?now);
+            last = now.clone();
+            let _ = wake.send_event(Wake::Path(now));
+        }
+        tokio::time::sleep(wait).await;
+    }
+}
+
+type Opened = (Arc<Viewer>, IpAddr, oneshot::Receiver<Option<Ended>>);
+
+async fn open(target: &Target, wake: &EventLoopProxy<Wake>, frames: &Frames, speaker: &Arc<Speaker>) -> Result<Opened, Failed> {
     let ip = resolve(&target.base).await.map_err(Failed::Later)?;
     let connecting = tokio::time::timeout(Duration::from_secs(10), Client::connect_ws(&target.base, &target.token, "screen-view"));
     let client = match connecting.await {
@@ -137,15 +185,20 @@ async fn open(target: &Target, wake: &EventLoopProxy<Wake>, frames: &Frames) -> 
 
     let (over, ended) = oneshot::channel();
     let over = Mutex::new(Some(over));
-    let (wake, frames) = (wake.clone(), frames.clone());
+    let (wake, frames, speaker) = (wake.clone(), frames.clone(), speaker.clone());
     let on = Arc::new(move |event| match event {
         Event::Frame(f) => {
-            let monitor = f.monitor;
+            let (monitor, bytes) = (f.monitor, f.bytes);
+            let mut frames = frames.lock().unwrap();
             // 창이 아직 앞의 것을 꺼내지 않았으면 이미 깨워 둔 것이다
-            if frames.lock().unwrap().insert(monitor, f).is_none() {
+            if let Some(slot) = frames.get_mut(&monitor) {
+                *slot = Slot { frame: f, count: slot.count + 1, bytes: slot.bytes + bytes };
+            } else {
+                frames.insert(monitor, Slot { frame: f, count: 1, bytes });
                 let _ = wake.send_event(Wake::Frame(monitor));
             }
         }
+        Event::Sound(p) => speaker.push(&p),
         Event::Disconnected(why) => {
             if let Some(over) = over.lock().unwrap().take() {
                 let _ = over.send(why);
@@ -156,7 +209,7 @@ async fn open(target: &Target, wake: &EventLoopProxy<Wake>, frames: &Frames) -> 
     let viewer = Viewer::connect(SocketAddr::new(ip, port), &fingerprint, ticket, adapters::codecs(), on)
         .await
         .map_err(|e| later("screen_quic_failed", &e, "화면 연결을 열지 못했어요. 그 컴퓨터의 방화벽이 막고 있을 수 있어요"))?;
-    Ok((Arc::new(viewer), ended))
+    Ok((Arc::new(viewer), ip, ended))
 }
 
 /// 원격 접속 주소의 IP. 화면은 같은 IP 의 다른 포트로 온다

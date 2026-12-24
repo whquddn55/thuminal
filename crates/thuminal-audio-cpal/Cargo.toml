@@ -1,0 +1,12 @@
+[package]
+name = "thuminal-audio-cpal"
+description = "소리 틀기 (macOS CoreAudio · Windows WASAPI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = "0.18"
+thuminal-screen-core.workspace = true
+tracing.workspace = true

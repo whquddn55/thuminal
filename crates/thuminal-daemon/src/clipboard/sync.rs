@@ -131,14 +131,17 @@ async fn follow(clip: Arc<Clipboard>, node: String, address: String) {
         let mut head = None;
         // 맞추기 전에 알린다. 맞추면서 알게 된 내용을 바로 이 컴퓨터에서 받는다
         clip.linked(&node, true);
+        let mut wait = RETRY;
         while !client.is_closed() {
             // 이 뒤에 바뀐 것은 다음 번에 묻는다
             devices.borrow_and_update();
             if let Err(e) = pull(&clip, &client, &node).await {
                 warn!(event = "clipboard_sync_failed", %address, error = %e);
-                tokio::time::sleep(RETRY).await;
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RETRY * 30);
                 continue;
             }
+            wait = RETRY;
             loop {
                 tokio::select! {
                     _ = client.closed() => break,

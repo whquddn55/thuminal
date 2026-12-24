@@ -883,6 +883,8 @@ export interface TailnetHost {
   device: string;
   version?: string | null;
   protocol?: [number, number] | null;
+  /** 랜카드 주소를 알아 깨울 수 있다 (`wake_host`, 부 버전 30) */
+  wakeable?: boolean;
 }
 
 // ---- Orca 에서 가져오기 (데몬이 Orca 상태 파일을 읽기만 한다) ----

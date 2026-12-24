@@ -44,6 +44,14 @@ pub enum ToHost {
     /// 눌러 둔 키와 단추를 모두 뗀다 (창이 포커스를 잃었다)
     ReleaseAll,
     Ping { t: u64 },
+    /// 모니터 해상도를 이 크기(화소)에 맞춘다. 연결이 끝나면 되돌아간다
+    Fit { monitor: u32, width: u32, height: u32 },
+    /// 맞춘 해상도를 되돌린다
+    Unfit { monitor: u32 },
+    /// 소리를 보내거나 멈춘다. 처음에는 보내지 않는다
+    Audio { on: bool },
+    /// Ctrl+Alt+Del
+    SecureAttention,
     #[serde(other)]
     Unknown,
 }
@@ -57,6 +65,8 @@ pub enum ToViewer {
         /// `linux` · `macos` · `windows`
         os: String,
         monitors: Vec<Monitor>,
+        #[serde(default)]
+        can: Can,
     },
     /// 모니터를 꽂거나 뺐다
     Monitors { monitors: Vec<Monitor> },
@@ -65,10 +75,22 @@ pub enum ToViewer {
     Closed { monitor: u32, message: String },
     /// 화면은 나오지만 알려야 할 것 (입력을 넣지 못한다 등)
     Notice { message: String },
+    /// 해상도를 맞추지 못했다. 화면은 그대로 온다
+    FitFailed { monitor: u32, message: String },
     /// `t` 는 받은 그대로, `now_us` 는 내는 쪽 시계 (화면 스트림 머리의 `at_us` 와 같은 시계)
     Pong { t: u64, now_us: u64 },
     #[serde(other)]
     Unknown,
+}
+
+/// 내는 쪽이 할 수 있는 것. 못 하는 것은 보는 쪽이 단추를 보이지 않는다
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Can {
+    /// 해상도 맞추기
+    pub fit: bool,
+    pub audio: bool,
+    pub secure_attention: bool,
 }
 
 pub async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, message: &T) -> std::io::Result<()> {

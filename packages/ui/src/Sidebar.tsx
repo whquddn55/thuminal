@@ -432,6 +432,7 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
   const repoById = new Map(repos.map((r) => [r.id, r]));
   const pinned = worktrees.filter((w) => w.pinned);
   const key = groupKey(`host:${host.id}`);
+  const wakeable = useApp((s) => host.state !== "connected" && !!host.node && s.wakeable.includes(host.node));
   // 이름은 그 컴퓨터 이름(그 컴퓨터의 기본 워크스페이스 이름)이라 바꾸면 그 컴퓨터와 거기 붙은 모든 화면이 같이 바뀐다
   const [renaming, setRenaming] = useState(false);
   const title = [host.address, host.daemonVersion && `thuminal ${host.daemonVersion}`, host.error, host.warning].filter(Boolean).join("\n");
@@ -466,6 +467,7 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
             <DropdownMenuItem disabled={host.state !== "connected"} onSelect={() => setRenaming(true)}>
               이름 바꾸기
             </DropdownMenuItem>
+            {wakeable && <DropdownMenuItem onSelect={() => void model.wake(host.node!, host.name)}>깨우기</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => void model.root.services.host.hosts?.reconnect(host.id).catch(model.fail)}>다시 연결</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => model.root.setDialog({ kind: "settings", section: "hosts" })}>원격 컴퓨터 설정…</DropdownMenuItem>
             <DropdownMenuSeparator />

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use desk::{Xvfb, copy, eventually, paste, paste_text, xvfb};
 use thuminal_client::{Client, ClientError};
-use thuminal_daemon::tailnet::{Node, ReadFuture, Snapshot, Tailnet};
+use thuminal_daemon::tailnet::{Node, Path, ReadFuture, Snapshot, Tailnet};
 use thuminal_daemon::{Daemon, DaemonConfig};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::Paths;
@@ -28,7 +28,7 @@ impl Tailnet for FakeNet {
 }
 
 fn node(id: &str, port: u16, user: i64) -> Node {
-    Node { id: id.into(), name: id.into(), dns: String::new(), os: "linux".into(), ips: vec!["127.0.0.1".parse().unwrap()], user, tagged: false, online: true, port }
+    Node { id: id.into(), name: id.into(), dns: String::new(), os: "linux".into(), ips: vec!["127.0.0.1".parse().unwrap()], user, tagged: false, online: true, path: Path::Unknown, port }
 }
 
 fn free_port() -> u16 {

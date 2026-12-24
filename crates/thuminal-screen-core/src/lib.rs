@@ -6,13 +6,14 @@
 //! 연결은 QUIC 하나다 ([`net`]). 그 안에서 길을 셋으로 나눈다 ([`wire`]):
 //! - 제어 스트림(양방향 하나): 모니터 목록, 열기 · 닫기, 키와 단추. 순서가 지켜진다.
 //! - 화면 스트림(프레임마다 단방향 하나): 한 프레임이 늦어도 다음 프레임을 막지 않는다.
-//! - 데이터그램: 마우스 이동. 잃어버려도 다음 것이 덮는다.
+//! - 데이터그램: 마우스 이동과 소리([`sound`]). 잃어버려도 다음 것이 덮는다.
 
 pub mod convert;
 pub mod host;
 pub mod keys;
 pub mod net;
 pub mod rate;
+pub mod sound;
 pub mod viewer;
 pub mod wire;
 
@@ -135,6 +136,19 @@ pub trait ScreenSource: Send + Sync {
     }
 }
 
+/// 고를 수 있는 해상도 가운데 `want` 크기의 화면에 가장 잘 맞는 것 ([`ScreenSource::fit`]).
+/// 위아래나 옆에 남는 띠가 적은 것을 크기가 비슷한 것보다 먼저 본다
+pub fn closest_mode(modes: impl IntoIterator<Item = (u32, u32)>, want: (u32, u32)) -> Option<(u32, u32)> {
+    let shape = |(w, h): (u32, u32)| f64::from(w) / f64::from(h.max(1));
+    let area = |(w, h): (u32, u32)| f64::from(w) * f64::from(h);
+    let cost = |m: (u32, u32)| {
+        let (a, b) = (shape(m), shape(want));
+        let wasted = 1.0 - a.min(b) / a.max(b);
+        wasted * 8.0 + (area(m) / area(want)).log2().abs()
+    };
+    modes.into_iter().filter(|m| m.0 > 0 && m.1 > 0).min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
+}
+
 /// 모니터 하나를 잡고 있는 것. 한 스레드에서만 쓴다
 pub trait Capture {
     /// 화면이 바뀔 때까지 `timeout` 만큼 기다렸다가 준다. 바뀌지 않았으면 `None`
@@ -233,4 +247,23 @@ pub trait Codecs: Send + Sync {
     /// 상대가 풀 수 있는 것 가운데 하나로 인코더를 만든다
     fn encoder(&self, accepts: &[Codec], config: EncoderConfig) -> Result<(Codec, Box<dyn VideoEncoder>)>;
     fn decoder(&self, codec: Codec) -> Result<Box<dyn VideoDecoder>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closest_mode;
+
+    #[test]
+    fn picks_the_mode_that_fills_the_viewer() {
+        let modes = [(3840, 2160), (2560, 1440), (1920, 1200), (1920, 1080), (1600, 1200), (1280, 1024), (1280, 720)];
+        let pick = |w, h| closest_mode(modes, (w, h));
+        assert_eq!(pick(2560, 1440), Some((2560, 1440)));
+        // 크기가 비슷한 것보다 모양이 같은 것
+        assert_eq!(pick(2048, 1152), Some((1920, 1080)));
+        // 맥 노트북(노치 아래 자리)은 16:10 이 가장 가깝다
+        assert_eq!(pick(3024, 1890), Some((1920, 1200)));
+        assert_eq!(pick(1024, 768), Some((1280, 1024)));
+        assert_eq!(closest_mode([], (1, 1)), None);
+        assert_eq!(closest_mode([(0, 0)], (1920, 1080)), None);
+    }
 }

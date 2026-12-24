@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use thuminal_client::{Client, ClientError};
-use thuminal_daemon::tailnet::{Node, ReadFuture, Snapshot, Tailnet};
+use thuminal_daemon::tailnet::{Node, Path, ReadFuture, Snapshot, Tailnet};
 use thuminal_daemon::{Daemon, DaemonConfig};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::Paths;
@@ -38,6 +38,7 @@ fn node(id: &str, port: u16) -> Node {
         user: ME,
         tagged: false,
         online: true,
+        path: Path::Unknown,
         port,
     }
 }
@@ -105,6 +106,19 @@ impl Computer {
         let text = String::from_utf8_lossy(&out).into_owned();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         (head.split(' ').nth(1).unwrap().parse().unwrap(), body.to_string())
+    }
+
+    /// JSON 을 보내고 상태 코드를 받는다
+    async fn post(&self, path: &str, headers: &[(&str, &str)], body: &str) -> u16 {
+        let mut req = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", self.port, body.len());
+        for (k, v) in headers {
+            req += &format!("{k}: {v}\r\n");
+        }
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        s.write_all(format!("{req}\r\n{body}").as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        String::from_utf8_lossy(&out).split(' ').nth(1).unwrap().parse().unwrap()
     }
 
     /// 브라우저처럼 `Origin` 을 붙여 웹소켓을 연다. 열렸으면 true
@@ -272,6 +286,36 @@ async fn computers_find_each_other() {
         while !matches!(events.recv().await, Ok(Event::TailnetHostsChanged)) {}
     });
     assert!(told.await.is_ok(), "목록이 바뀐 것을 알리지 않았다");
+}
+
+/// 꺼지기 전에 본 랜카드로 깨운다. 신호가 나갔는지는 `wake.rs` 단위 시험이 본다
+#[tokio::test(flavor = "multi_thread")]
+async fn wakes_a_computer_seen_before() {
+    let (pa, pb) = (free_port(), free_port());
+    let a = Computer::start(pa, net(node("a", pa), vec![node("b", pb), node("never", free_port())])).await;
+    let b = Computer::start(pb, net(node("b", pb), vec![node("a", pa)])).await;
+    let (found, _) = hosts(&a.local, true).await;
+    let cards = thuminal_daemon::wake::cards();
+    let wakeable = |name: &str, list: &[TailnetHost]| list.iter().find(|h| h.node == name).unwrap().wakeable;
+    assert_eq!((wakeable("b", &found), wakeable("never", &found)), (!cards.is_empty(), false));
+    assert!(a.local.request(Request::WakeHost { node: "never".into() }).await.is_err(), "본 적이 없으면 깨우지 못한다");
+
+    // 다른 계정 · 다른 웹 페이지는 대신 깨워 달라고 하지 못한다
+    let body = serde_json::json!({ "macs": ["02:00:00:00:00:01"] }).to_string();
+    assert_eq!(b.post("/api/wake", &[(CLIENT_HEADER, "daemon")], &body).await, 200);
+    assert_eq!(b.post("/api/wake", &[("Origin", "https://evil.example")], &body).await, 401);
+    assert_eq!(b.post("/api/wake", &[(CLIENT_HEADER, "daemon")], r#"{"macs":["ff:ff:ff:ff:ff:ff"]}"#).await, 400);
+
+    b.local.request(Request::SetRemote { enabled: Some(false), port: None, lan: None }).await.unwrap();
+    let (gone, _) = hosts(&a.local, true).await;
+    if cards.is_empty() {
+        return; // 랜카드가 없는 CI 컴퓨터
+    }
+    assert!(wakeable("b", &gone), "꺼진 뒤에도 깨울 수 있다");
+    match a.local.request(Request::WakeHost { node: "b".into() }).await.unwrap() {
+        Response::HostWoken { by } => assert_eq!(by.len(), 1, "같은 컴퓨터라 같은 네트워크다: {by:?}"),
+        r => panic!("{r:?}"),
+    }
 }
 
 /// 부 버전 26 까지의 데몬 흉내: `/api/check` 는 401, 모르는 주소는 웹 화면 파일을 준다

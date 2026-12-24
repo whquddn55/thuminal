@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use thuminal_audio_pulse::Pulse;
 use thuminal_clipboard::ClipboardBackend;
 use thuminal_clipboard_x11::X11Clipboard;
 use thuminal_codec_openh264::OpenH264;
@@ -28,7 +29,8 @@ pub fn input() -> InputFactory {
 }
 
 pub fn audio() -> Option<Arc<dyn AudioSource>> {
-    None
+    let pulse = Pulse::new();
+    pulse.found().then(|| Arc::new(pulse) as _)
 }
 
 pub fn clipboard() -> Arc<dyn ClipboardBackend> {

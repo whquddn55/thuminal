@@ -42,7 +42,10 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 ///     도우미와 데몬 사이: `ScreenHost` · `ScreenListening` · `ScreenWatchers` 요청, `ScreenAdmit` · `ScreenKick` 이벤트)
 /// 29: 컴퓨터끼리 클립보드 공유 ([`clipboard`]. `GetClipboard` · `ListClips` 등 요청, `ClipboardChanged` · `ClipProgress` 이벤트,
 ///     데몬끼리 `SyncClips` · `/api/clip/<해시>`)
-pub const PROTOCOL_MINOR: u32 = 29;
+/// 30: 잠든 컴퓨터 깨우기 (`WakeHost` 요청, `TailnetHost.wakeable`, `/api/hello` 의 `cards`, `/api/wake`)
+pub const PROTOCOL_MINOR: u32 = 30;
+/// 잠든 컴퓨터 깨우기(`wake_host` 요청, `/api/wake`) 부터
+pub const WAKE_PROTOCOL_MINOR: u32 = 30;
 /// 구조화 claude 채팅 요청 부터 (`ChatSend` · `ChatAnswer` · `ChatControl` · `AgentChatPatch`)
 pub const STRUCTURED_CHAT_PROTOCOL_MINOR: u32 = 24;
 /// ClaudeProfileModels 요청(프로파일 공급자 모델 목록) 부터

@@ -32,6 +32,7 @@ pub mod sys;
 pub mod tailnet;
 pub mod teams;
 pub mod tickets;
+pub mod wake;
 pub mod worktree_watch;
 
 use std::sync::Arc;

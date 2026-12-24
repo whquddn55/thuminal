@@ -33,6 +33,7 @@ import {
   type RepoInfo,
   SCREEN_PROTOCOL_MINOR,
   type ScreenWatcher,
+  type TailnetHost,
   type SessionId,
   type SessionInfo,
   type OrcaSession,
@@ -210,6 +211,8 @@ export interface AppState {
   remoteHosts: RemoteHost[];
   /** 이 컴퓨터 화면을 보고 있는 다른 컴퓨터들 */
   screenWatchers: ScreenWatcher[];
+  /** 꺼져 있거나 답이 없지만 깨울 수 있는 컴퓨터들 (Tailscale 기기 id) */
+  wakeable: string[];
   /** 데몬에 다시 붙을 때마다 는다 (세션 번호가 같아도 다시 붙게 한다) */
   generation: number;
   /** 오른쪽 아래에 쌓아 띄우는 오류 · 알릴 것 (뒤가 가장 최근). 창 전체 상태 */
@@ -292,6 +295,7 @@ export const WINDOW_KEYS = [
   "activeHost",
   "remoteHosts",
   "screenWatchers",
+  "wakeable",
   "toasts",
   "update",
   "updating",
@@ -335,6 +339,9 @@ export const HOST_STATE_LABEL: Record<RemoteHostState, string> = {
 /** 그 컴퓨터나 이 컴퓨터에서 고쳐야 풀리는 상태 (계정이 다르거나 버전이 다르다) */
 /** 그 컴퓨터의 데몬이 원격 제어를 아는 버전이다. 옛 데몬에는 단추를 보이지 않는다 */
 export const canOpenScreen = (h: RemoteHost) => (h.protocol?.[1] ?? 0) >= SCREEN_PROTOCOL_MINOR;
+
+/** 꺼져 있거나 답이 없고, 랜카드 주소를 알아 깨워 볼 수 있다. 막 잠든 컴퓨터는 Tailscale 이 얼마 동안 켜진 것으로 본다 */
+export const canWake = (h: TailnetHost) => !!h.wakeable && (h.state === "offline" || h.state === "silent");
 
 export const hostStateIsError = (s: RemoteHostState) => s === "unauthorized" || s === "version_mismatch";
 
@@ -396,6 +403,7 @@ export class AppModel {
       dialogHost: "",
       remoteHosts: [],
       screenWatchers: [],
+      wakeable: [],
       generation: 0,
       toasts: [],
       update: null,
@@ -638,6 +646,7 @@ export class AppModel {
       };
     }
     if (this.isRoot) this.timers.push(window.setTimeout(() => void this.askRemoteAccess(), 4000));
+    void this.readWakeable();
     if (this.isRoot) void this.readScreenWatchers();
     if (this.isRoot && host.updates) {
       // 새 앱 버전: 시작하고 조금 뒤 한 번, 그 뒤로 6시간마다
@@ -929,6 +938,32 @@ export class AppModel {
     }
   }
 
+  /** 깨울 수 있는 컴퓨터를 읽는다. 옛 데몬은 `wakeable` 을 주지 않아 빈 목록이 된다 */
+  private async readWakeable() {
+    const { hosts } = this.services.host;
+    if (!this.isRoot || !hosts?.found || !hosts.wake) return;
+    try {
+      const { hosts: found } = await hosts.found();
+      this.set({ wakeable: found.filter(canWake).map((h) => h.node) });
+    } catch {
+      // 데몬이 아직 준비되지 않았다. 목록이 바뀔 때 다시 읽는다
+    }
+  }
+
+  /** 잠든 컴퓨터를 깨운다. 켜지면 껍데기가 저절로 다시 붙는다 */
+  wake = async (node: string, name: string) => {
+    try {
+      const { by } = (await this.root.services.host.hosts?.wake?.(node)) ?? { by: [] };
+      this.notice(
+        by.length
+          ? `${name} 컴퓨터에 깨우는 신호를 보냈어요. 켜지면 저절로 연결돼요.`
+          : `신호를 보냈지만 ${name} 컴퓨터와 같은 네트워크에 켜진 컴퓨터가 없어 닿지 않았을 수 있어요.`,
+      );
+    } catch (e) {
+      this.fail(e);
+    }
+  };
+
   /** 앱을 켜거나 데몬이 다시 떴을 때 이 컴퓨터 화면을 보고 있는 상대를 읽는다. 그 뒤로는 이벤트로 온다 */
   private async readScreenWatchers() {
     const { host } = this.services;
@@ -978,6 +1013,7 @@ export class AppModel {
         return;
       }
       case "tailnet_hosts_changed":
+        void this.readWakeable();
         void this.askRemoteAccess();
         return;
       case "screen_watchers_changed":
