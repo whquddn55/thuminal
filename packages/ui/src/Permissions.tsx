@@ -25,12 +25,12 @@ const TEXT: Record<PermissionId, { title: string; why: string; fix: string }> = 
   screen: {
     title: "화면 기록",
     why: "다른 컴퓨터에서 이 맥의 화면을 보고 소리를 들을 때 필요해요.",
-    fix: "시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 thuminal 원격 제어를 켜 주세요.",
+    fix: '시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 "thuminal 원격 제어"를 켜 주세요.',
   },
   input: {
     title: "손쉬운 사용",
     why: "다른 컴퓨터에서 이 맥의 마우스와 키보드를 쓸 때, 이 맥에서 원격 제어하며 ⌘Tab 같은 시스템 단축키를 넘길 때 필요해요.",
-    fix: "시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 thuminal 원격 제어를 켜 주세요.",
+    fix: '시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 "thuminal 원격 제어"를 켜 주세요.',
   },
   inbound: {
     title: "방화벽",
@@ -40,7 +40,7 @@ const TEXT: Record<PermissionId, { title: string; why: string; fix: string }> = 
   clipboard: {
     title: "다른 앱에서 붙여넣기",
     why: "이 맥에서 복사한 것을 다른 컴퓨터와 나눌 때 필요해요.",
-    fix: "시스템 설정 > 개인정보 보호 및 보안 > 다른 앱에서 붙여넣기에서 thuminal 원격 제어를 허용으로 바꿔 주세요.",
+    fix: '시스템 설정 > 개인정보 보호 및 보안 > 다른 앱에서 붙여넣기에서 "thuminal 원격 제어"를 허용으로 바꿔 주세요.',
   },
 };
 
@@ -154,7 +154,7 @@ export function PermissionsDialog({ api, onClose }: { api: PermissionsApi; onClo
         <DialogHeader>
           <DialogTitle>권한 확인</DialogTitle>
           <DialogDescription>
-            {done ? "필요한 권한이 모두 허용돼 있어요." : "알림과 원격 제어에 쓰는 권한이에요. 원격 제어를 쓰지 않으면 알림만 허용해도 돼요."} 설정 → 권한에서 언제든 다시 볼 수 있어요.
+            {done ? "필요한 권한이 모두 허용돼 있어요." : "thuminal이 하는 일에 필요한 권한이에요. 쓰지 않을 기능의 권한은 허용하지 않아도 돼요."} 설정 → 권한에서 언제든 다시 볼 수 있어요.
           </DialogDescription>
         </DialogHeader>
         <PermissionList api={api} {...state} />
