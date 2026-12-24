@@ -52,6 +52,8 @@ import { branchFromName, Dialogs } from "./overlays";
 import { RepoMark } from "./repo-icon";
 import { effectiveGroup, groupColorVar, repoGroups } from "./worktree-groups";
 import { ConnectionBand, type RemoteConnection } from "./connection-band";
+import { ClipsScreen } from "./clipboard/ClipboardHistory";
+import { copyText } from "./lib/copy-text";
 import { cn } from "./lib/utils";
 import type { Services } from "./services";
 import { agentStatus, type Status, StatusIndicator, statusOf } from "./Sidebar";
@@ -121,6 +123,7 @@ type Screen =
   | { kind: "changes"; ws: WorkspaceId }
   | { kind: "new"; ws?: WorkspaceId }
   | { kind: "doc"; ws: WorkspaceId; doc: DocSpec }
+  | { kind: "clips"; id?: number }
   | { kind: "settings"; page?: SettingsPage };
 
 /** 처음 열 곳 (안드로이드 앱 첫 화면 · 알림에서 골랐다) */
@@ -221,6 +224,7 @@ function AppMenu({
   before?: React.ReactNode;
 }) {
   const inApp = appBridge() !== null;
+  const clipboard = useApp((s) => s.clipboard !== null);
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
@@ -231,6 +235,7 @@ function AppMenu({
       <DropdownMenuContent align="end" className="min-w-44">
         {before}
         {before && <DropdownMenuSeparator />}
+        {clipboard && <DropdownMenuItem onSelect={() => go({ kind: "clips" })}>클립보드 기록</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => go({ kind: "settings" })}>설정</DropdownMenuItem>
         {inApp && <DropdownMenuItem onSelect={() => go({ kind: "settings", page: "about" })}>업데이트 확인</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => location.reload()}>새로 고침</DropdownMenuItem>
@@ -367,6 +372,7 @@ function Phone({ conn, onForget, start }: { conn: RemoteConnection; onForget: ()
       {screen.kind === "web" && <WebScreen key={screen.pane} ws={screen.ws} pane={screen.pane} back={back} menu={menu} />}
       {screen.kind === "changes" && <ChangesScreen ws={screen.ws} go={go} back={back} menu={menu} />}
       {screen.kind === "doc" && <DocScreen key={`${screen.ws}:${screen.doc.kind}:${screen.doc.file}`} ws={screen.ws} doc={screen.doc} go={go} swap={swap} back={back} menu={menu} />}
+      {screen.kind === "clips" && <ClipsScreen id={screen.id} open={(id) => go({ kind: "clips", id })} back={back} menu={menu} />}
       {screen.kind === "settings" && <SettingsScreen page={screen.page} go={(page) => go({ kind: "settings", page })} back={back} />}
     </div>
   );
@@ -1208,31 +1214,6 @@ function TeamButton({ session, ws, go }: { session: SessionId; ws: WorkspaceId; 
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-/**
- * 글을 클립보드에 쓴다. 안드로이드 앱 WebView 는 navigator.clipboard 를 막아 앱이 이어 주고,
- * 원격 접속은 보통 http(Tailscale 주소)라 navigator.clipboard 가 없을 수 있어 그때는 옛 방식(execCommand)으로 쓴다
- */
-function copyText(text: string) {
-  const app = appBridge();
-  if (app) return app.copyText(text);
-  if (navigator.clipboard && window.isSecureContext) {
-    void navigator.clipboard.writeText(text).catch(() => copyByCommand(text));
-    return;
-  }
-  copyByCommand(text);
-}
-
-function copyByCommand(text: string) {
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  Object.assign(ta.style, { position: "fixed", top: "0", left: "0", opacity: "0" });
-  document.body.appendChild(ta);
-  ta.select();
-  document.execCommand("copy");
-  ta.remove();
 }
 
 /** 머리 제목을 누르면 펼치는 에이전트 목록. 첫 화면까지 돌아가지 않고 옮긴다 */

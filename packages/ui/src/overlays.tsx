@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { type BranchList, isWorktreeWorkspace, type OrcaScan, type OrcaSession, type WorktreeGroup, type WorktreeInfo } from "@thuminal/term-core";
 
+import { ClipboardDialog } from "./clipboard/ClipboardHistory";
 import { Button } from "./components/ui/button";
 import { Checkbox } from "./components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
@@ -55,6 +56,8 @@ function HostDialogs() {
       return <WorktreeGroupDialog repo={dialog.repo} group={dialog.group} add={dialog.add} onClose={close} />;
     case "jump":
       return <JumpPalette onClose={close} />;
+    case "clipboard":
+      return <ClipboardDialog onClose={close} />;
     case "open-markdown":
       return <MarkdownPalette onClose={close} />;
     case "import-orca":
@@ -70,7 +73,7 @@ function HostDialogs() {
           <DialogContent className="sm:max-w-[420px]" showCloseButton={false}>
             <DialogHeader>
               <DialogTitle>{dialog.title}</DialogTitle>
-              <DialogDescription>{dialog.body}</DialogDescription>
+              <DialogDescription className="whitespace-pre-line">{dialog.body}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
               <Button variant="outline" onClick={cancel}>

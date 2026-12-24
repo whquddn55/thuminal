@@ -1,5 +1,5 @@
 // 설정 창: 왼쪽 칸 목록, 오른쪽 그 칸 내용. 칸은 테마, 글꼴, 단축키, 에이전트, 알림, 원격 접속(이 컴퓨터), 원격 컴퓨터(다른 컴퓨터 데몬 등록),
-// 정보(버전 · 업데이트 확인). 내용은 "이름 · 설명 | 조작" 줄(Row)을 묶음(Group)으로 늘어놓는다.
+// 클립보드(컴퓨터끼리 공유), 정보(버전 · 업데이트 확인). 내용은 "이름 · 설명 | 조작" 줄(Row)을 묶음(Group)으로 늘어놓는다.
 // 누르면 바로 적용된다 (따로 저장 단추가 없다).
 
 import {
@@ -7,6 +7,7 @@ import {
   BellIcon,
   BroadcastIcon,
   CheckIcon,
+  ClipboardTextIcon,
   CopyIcon,
   DesktopIcon,
   InfoIcon,
@@ -20,11 +21,12 @@ import { useEffect, useState } from "react";
 import { renderSVG } from "uqr";
 
 import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR, SCREEN_PROTOCOL_MINOR } from "@thuminal/term-core";
-import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, ScreenStatus, TailnetHost, UpdatesApi } from "@thuminal/term-core";
+import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, ClipboardApi, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, ScreenStatus, TailnetHost, UpdatesApi } from "@thuminal/term-core";
 import { type TerminalTheme, themes } from "@thuminal/themes";
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./components/ui/dialog";
 import { Switch } from "./components/ui/switch";
+import { bytes } from "./clipboard/clips";
 import { normalizeGroups } from "./groups";
 import { previewIdleScreen } from "./gym/idle";
 import { clearLock, setLockPassword, useIdleLock } from "./gym/lock";
@@ -1173,6 +1175,127 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
 }
 
 /** 정보: 앱 · 데몬 버전과 업데이트 확인 */
+const LIMITS: [number, string][] = [
+  [500 * 1024 ** 2, "500MB"],
+  [1024 ** 3, "1GB"],
+  [2 * 1024 ** 3, "2GB"],
+  [5 * 1024 ** 3, "5GB"],
+];
+
+/** 컴퓨터끼리 클립보드 공유. 켜고 끈 것은 모든 컴퓨터에 퍼지고, 잠시 멈춤과 한도는 이 데몬 것이다 */
+export function ClipboardSection() {
+  const model = useModel().root;
+  const st = useApp((s) => s.clipboard);
+  const { remote, isRemote } = model.services.host;
+  if (!st) return null;
+  const set = (c: Parameters<ClipboardApi["set"]>[0]) => void model.setClipboard((api) => api.set(c));
+  const on = st.on === true;
+  const until = st.paused_until ? `${new Date(st.paused_until).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })}까지` : "다시 시작할 때까지";
+  const low = st.limit < st.limit_set;
+  const limits = LIMITS.some(([n]) => n === st.limit_set) ? LIMITS : [...LIMITS, [st.limit_set, bytes(st.limit_set)] as [number, string]].sort((a, b) => a[0] - b[0]);
+  return (
+    <>
+      <Group>
+        <Toggle checked={on} onChange={(v) => set({ on: v })} title={isRemote ? "이 컴퓨터의 클립보드 공유" : "클립보드 공유"}>
+          글 · 이미지 · 파일을 같은 Tailscale 계정의 컴퓨터끼리 직접 주고받아요. 비밀번호 관리자가 비밀로 표시한 것은 빼지만, 그 밖에 복사한 비밀번호나 토큰은 컴퓨터마다 {st.days}일 동안 남아요.
+        </Toggle>
+        {on && !st.available && <Row title={<span className="text-xs text-agent-attention">이 컴퓨터에서는 아직 클립보드에 저절로 넣지 못해요. 기록에서 보고 글만 복사할 수 있어요.</span>} />}
+        {on && st.offline && (
+          <Row title={<span className="text-xs text-agent-attention">{st.offline}</span>}>
+            {remote && (
+              <button className={button} onClick={() => model.setDialog({ kind: "settings", section: "remote" })}>
+                원격 접속 설정
+              </button>
+            )}
+          </Row>
+        )}
+        {on && st.notice && <Row title={<span className="text-xs text-agent-attention">{st.notice}</span>} />}
+        {on && (
+          <Row title="잠시 멈춤" desc={st.paused ? `${until} 이 컴퓨터에서 복사한 것을 보내지 않고, 다른 컴퓨터 것을 넣지 않아요.` : "비밀번호처럼 남기고 싶지 않은 것을 복사하기 전에 멈춰요."} className="flex-wrap">
+            {st.paused ? (
+              <button className={button} onClick={() => set({ paused: false })}>
+                다시 시작
+              </button>
+            ) : (
+              <>
+                <button className={button} onClick={() => set({ paused: true, pauseMinutes: 10 })}>
+                  10분
+                </button>
+                <button className={button} onClick={() => set({ paused: true, pauseMinutes: 60 })}>
+                  1시간
+                </button>
+                <button className={button} onClick={() => set({ paused: true })}>
+                  다시 시작할 때까지
+                </button>
+              </>
+            )}
+          </Row>
+        )}
+      </Group>
+
+      <Group title="함께 쓰는 컴퓨터" note="컴퓨터를 끄고 켠 것은 모든 컴퓨터에 똑같이 적용돼요. 꺼져 있던 컴퓨터는 켜지면 그동안의 기록을 받아 와요.">
+        {st.devices.map((d) => {
+          const [dot, state] =
+            d.link === "outdated" ? ["bg-agent-attention", "업데이트 필요"] : d.me ? ["bg-agent-done", "이 컴퓨터"] : d.on !== true ? ["bg-muted-foreground/40", ""] : d.link === "connected" ? ["bg-agent-done", "연결됨"] : ["bg-muted-foreground/40", "연결 안 됨"];
+          return (
+            <Row
+              key={d.id || d.name}
+              title={
+                <span className="flex items-center gap-2">
+                  <span className={cn("size-2 shrink-0 rounded-full", dot)} />
+                  <span className="truncate">{d.name}</span>
+                  <span className={cn("text-xs", d.link === "outdated" ? "text-agent-attention" : "text-muted-foreground")}>{state}</span>
+                </span>
+              }
+              desc={d.link === "outdated" ? "그 컴퓨터의 thuminal을 업데이트하면 함께 쓸 수 있어요." : undefined}
+            >
+              {d.id && <Switch checked={d.on === true} aria-label={`${d.name} 클립보드 공유`} onCheckedChange={(v) => void model.setClipboard((api) => api.setDevice(d.id, v))} />}
+            </Row>
+          );
+        })}
+        {st.devices.length < 2 && <Row title={<span className="text-xs text-muted-foreground">함께 쓸 다른 컴퓨터를 아직 찾지 못했어요. 그 컴퓨터에서 thuminal의 원격 접속을 켜 주세요.</span>} />}
+      </Group>
+
+      <Group title="기록">
+        <Row title={`기록 ${st.count.toLocaleString()}개 · ${bytes(st.used)}`} desc={`${st.days}일이 지나거나 용량을 넘으면 오래된 것부터 지워요. 고정한 것은 남아요.`}>
+          {!isRemote && (
+            <button className={button} onClick={() => model.setDialog({ kind: "clipboard" })}>
+              기록 보기 ({shortcutLabel("clipboard")})
+            </button>
+          )}
+        </Row>
+        <Row title="이 컴퓨터에서 쓸 용량" desc={low ? <span className="text-agent-attention">디스크 여유가 적어 지금은 {bytes(st.limit)}까지만 써요.</span> : undefined}>
+          <select className={input} value={st.limit_set} onChange={(e) => set({ limit: Number(e.target.value) })}>
+            {limits.map(([n, label]) => (
+              <option key={n} value={n}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </Row>
+        <Row title="모두 지우기" desc="고정하지 않은 기록을 모든 컴퓨터에서 지워요.">
+          <button
+            className={cn(button, "text-destructive hover:bg-destructive/10")}
+            disabled={st.count === 0}
+            onClick={() =>
+              model.setDialog({
+                kind: "confirm",
+                title: "클립보드 기록을 모두 지울까요?",
+                body: "고정하지 않은 기록을 함께 쓰는 모든 컴퓨터에서 지워요. 꺼져 있는 컴퓨터에서는 켜질 때 지워져요. 되돌릴 수 없어요.",
+                action: "모두 지우기",
+                run: () => void model.services.host.clipboard?.clear().catch(model.fail),
+                back: isRemote ? null : { kind: "settings", section: "clipboard" },
+              })
+            }
+          >
+            모두 지우기
+          </button>
+        </Row>
+      </Group>
+    </>
+  );
+}
+
 function AboutSection({ updates }: { updates?: UpdatesApi }) {
   const model = useModel();
   const update = useApp((s) => s.update);
@@ -1346,6 +1469,7 @@ const SECTIONS: { id: Section; label: string; icon: React.ReactNode; desc: strin
   { id: "idle", label: "화면 보호기", icon: <BarbellIcon />, desc: "자리를 비우면 창을 덮는 화면이에요. 바꾸면 바로 적용되고 이 앱에 남아요." },
   { id: "remote", label: "원격 접속", icon: <BroadcastIcon />, desc: "폰이나 다른 컴퓨터에서 Tailscale로 이 컴퓨터에 연결해요. 설정은 데몬에 남아요." },
   { id: "hosts", label: "원격 컴퓨터", icon: <DesktopIcon />, desc: "다른 컴퓨터의 thuminal에 연결해요. 끊기면 알아서 다시 연결해요." },
+  { id: "clipboard", label: "클립보드", icon: <ClipboardTextIcon />, desc: "한 컴퓨터에서 복사한 것을 내 다른 컴퓨터에서 바로 붙여 넣어요. 설정은 데몬에 남아요." },
   { id: "about", label: "정보", icon: <InfoIcon />, desc: "버전과 업데이트" },
 ];
 
@@ -1354,13 +1478,14 @@ export function SettingsDialog() {
   const open = useApp((s) => s.dialog?.kind === "settings");
   const want = useApp((s) => (s.dialog?.kind === "settings" ? s.dialog.section : undefined));
   const update = useApp((s) => s.update);
+  const clipboard = useApp((s) => s.clipboard !== null);
   const [section, setSection] = useState<Section>("theme");
   // 칸을 정해 열면 (새 탭 메뉴의 "에이전트 설정…") 그 칸으로 간다
   useEffect(() => {
     if (open && want) setSection(want);
   }, [open, want]);
   const { remote, hosts, updates } = model.services.host;
-  const shown = SECTIONS.filter((s) => (s.id === "remote" ? remote : s.id === "hosts" ? hosts : true));
+  const shown = SECTIONS.filter((s) => (s.id === "remote" ? remote : s.id === "hosts" ? hosts : s.id === "clipboard" ? clipboard : true));
   const cur = shown.find((s) => s.id === section) ?? shown[0];
 
   return (
@@ -1403,6 +1528,8 @@ export function SettingsDialog() {
               <NotifySection />
             ) : cur.id === "idle" ? (
               <IdleScreenSection />
+            ) : cur.id === "clipboard" ? (
+              <ClipboardSection />
             ) : cur.id === "about" ? (
               <AboutSection updates={updates} />
             ) : (

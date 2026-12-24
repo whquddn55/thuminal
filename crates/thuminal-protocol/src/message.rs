@@ -1097,10 +1097,12 @@ pub enum Request {
     },
     /// 다른 컴퓨터(`ClipDeviceStatus.id`)를 공유에 넣거나 뺀다. 모든 컴퓨터에 퍼진다 (minor 29)
     SetClipboardDevice { device: String, on: bool },
-    /// 기록을 최근 것부터. `query` 는 글 · 파일 이름에서 찾는다 (minor 29)
+    /// 기록을 최근 것부터. `query` 는 글 · 파일 이름에서 찾고, `pinned` 면 고정한 것만 (minor 29)
     ListClips {
         #[serde(default)]
         query: String,
+        #[serde(default)]
+        pinned: bool,
         #[serde(default)]
         skip: u32,
         #[serde(default)]

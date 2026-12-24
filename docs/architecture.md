@@ -221,6 +221,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **한도**: 30일, 2GB(설정에서 바꾼다). 디스크 여유가 5GB 아래면 100MB. 고정하지 않은 것 가운데 오래된 것부터 그 컴퓨터에서만 지운다. 사용자가 지우면 모든 컴퓨터의 기록과, 우리가 넣어 둔 클립보드에서도 지운다.
 - **도우미**(`thuminal-screen clipboard`)는 공유가 켜진 동안만 돈다. X11 은 넣은 프로그램이 살아 있어야 붙여 넣을 수 있어, 데몬이 꺼지거나 업데이트되어도 넣은 것이 클립보드에 있는 동안 남아 있다. X 서버가 여럿이면 한 클립보드로 다룬다 (`THUMINAL_X11_DISPLAYS` 로 고를 수 있다).
 - 지금 클립보드를 읽고 쓰는 것은 Linux X11 뿐이다. 다른 OS 는 기록을 맞추고 보기만 한다. 어댑터가 지킬 것은 `thuminal-clipboard` 의 모듈 설명에 있다.
+- **화면** (`ui/src/clipboard/`): 기록 창(⌥⌘V, 사이드바 맨 아래 단추), 설정 → 클립보드, 폰 메뉴의 [클립보드 기록]. 상태는 root 모델 하나가 들고(`clipboard`), 데몬이 옛 버전이거나 토큰으로 붙은 화면이면 모두 감춘다. 데스크톱의 [복사]는 데몬이 넣고(다른 컴퓨터에도 들어간다), 폰 · 웹의 [복사]는 글을 그 기기에 넣는다. 켜는 물음은 나눌 컴퓨터가 있을 때 데스크톱에서 한 번만 뜬다.
 - **시험**: `cargo test -p thuminal-screen --test clipboard` 가 데몬과 Xvfb 를 여럿 띄워 끝에서 끝까지 본다.
 
 ## 데이터 폴더
@@ -265,6 +266,7 @@ shell/              셸 통합 파일, claude 실행기(claude-launch), 프로�
 - `ps [-a] [--json]`: 세션마다 셸 pid · CPU · 메모리 · 연 포트(`-a` 면 그 밑 프로세스까지), 데몬 자신, LISTEN 포트와 붙인 곳(세션 · 워크트리 · 근거). 요청 `list_processes` 하나와 제목을 찍을 세션 목록 하나
 - `remote status|on|off|url|rotate|rm <id>`: 원격 접속 켜기·끄기, 접속 주소 보기(`pair` 도 같다), 토큰 바꾸기, 예전 기기 토큰 지우기
 - `--host <컴퓨터> screen`: 그 컴퓨터의 화면을 보고 조작하는 창을 연다. `screen [on|off|kick]` 은 이 컴퓨터를 누가 보고 있는지, 허용 여부, 끊기
+- `clip ls|show|copy|fetch|pin|rm`: 컴퓨터끼리 함께 쓰는 클립보드 기록 보기 · 다시 복사 · 받기 · 고정 · 지우기. `clip pause [분]|resume|on|off|status` 는 이 컴퓨터의 공유 설정. 기록 번호는 데몬마다 다르다
 - `repo …`, `wt …`: 저장소 등록, 워크트리 만들기·지우기·상태. `wt rm --force` 는 워크트리만, `--delete-branch` 는 합친 브랜치만 지우고, 합치지 않은 브랜치는 `--force-branch` 를 줘야 지운다. `wt new --name` · `wt set --name/--pin/--unpin` 은 사이드바 이름·고정을 바꾼다 (`update_worktree`)
 
 ## 화면 (`packages/ui`)

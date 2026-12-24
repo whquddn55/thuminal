@@ -37,6 +37,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "openMarkdown", label: "Markdown 파일 열기", group: "화면", keys: ["⇧⌘O"] },
   { id: "floating", label: "플로팅 워크스페이스", group: "화면", keys: ["⌥⌘A", "⌃`"], inDialog: true },
   { id: "floatingMax", label: "플로팅 워크스페이스 (최대화)", group: "화면", keys: ["⌥⇧⌘A"], inDialog: true },
+  { id: "clipboard", label: "클립보드 기록", group: "화면", keys: ["⌥⌘V"] },
   { id: "settings", label: "설정", group: "화면", keys: ["⌘,"] },
   { id: "tabN", label: "n 번째 탭", group: "탭 · 칸", keys: ["⌃1~9"], digits: true, inDialog: true },
   { id: "prevTab", label: "이전 탭", group: "탭 · 칸", keys: ["⇧⌘["] },

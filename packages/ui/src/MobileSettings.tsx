@@ -3,14 +3,14 @@
 // 테마 · 터미널 글꼴은 데스크톱과 같은 컴포넌트다. 알림 · 컴퓨터 · 정보는 폰에서 하는 일이 달라 여기서 그린다:
 // 알림 종류는 안드로이드 설정이 들고, 컴퓨터 목록은 앱 첫 화면이 들고, 앱 업데이트는 앱(Updater)이 한다.
 
-import { BellIcon, CaretRightIcon, DesktopIcon, InfoIcon, PaletteIcon, TextAaIcon } from "@phosphor-icons/react";
+import { BellIcon, CaretRightIcon, ClipboardTextIcon, DesktopIcon, InfoIcon, PaletteIcon, TextAaIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 
 import { appBridge, type AppUpdateInfo } from "./app-bridge";
 import { cn } from "./lib/utils";
 import { Header } from "./mobile-parts";
-import { button, FontSection, Group, Row, ThemeSection } from "./Settings";
-import { useModel } from "./store";
+import { button, ClipboardSection, FontSection, Group, Row, ThemeSection } from "./Settings";
+import { useApp, useModel } from "./store";
 
 /** 폰 터미널 글자 크기를 남기는 키 */
 export const FONT_KEY = "thuminal.mobileFontSize";
@@ -22,26 +22,28 @@ const FONT_MAX = 20;
 /** GitHub 에 게시한 최신 APK (업데이트를 확인하지 못하는 옛 앱이 한 번 손으로 받는다) */
 const APK_URL = "https://github.com/whquddn55/thuminal/releases/latest/download/thuminal.apk";
 
-export type SettingsPage = "theme" | "font" | "notify" | "computers" | "about";
+export type SettingsPage = "theme" | "font" | "notify" | "computers" | "clipboard" | "about";
 
 const PAGES: { id: SettingsPage; label: string; icon: React.ReactNode; desc: string; app?: boolean }[] = [
   { id: "theme", label: "테마", icon: <PaletteIcon />, desc: "누르면 바로 바뀌어요." },
   { id: "font", label: "터미널 글꼴", icon: <TextAaIcon />, desc: "글꼴 · 굵기는 데스크톱과 같고, 글자 크기는 이 폰에만 남아요." },
   { id: "notify", label: "알림", icon: <BellIcon />, desc: "에이전트가 묻거나 일을 마쳤을 때 알려요.", app: true },
   { id: "computers", label: "컴퓨터", icon: <DesktopIcon />, desc: "연결한 컴퓨터를 고르거나 더해요.", app: true },
+  { id: "clipboard", label: "클립보드", icon: <ClipboardTextIcon />, desc: "내 컴퓨터끼리 복사한 것을 같이 써요." },
   { id: "about", label: "정보", icon: <InfoIcon />, desc: "버전과 업데이트" },
 ];
 
 /** 설정 화면. page 가 없으면 항목 목록 */
 export function SettingsScreen({ page, go, back }: { page?: SettingsPage; go: (page: SettingsPage) => void; back: () => void }) {
   const inApp = appBridge() !== null;
+  const clipboard = useApp((s) => s.clipboard !== null);
   const cur = PAGES.find((p) => p.id === page);
   if (!cur) {
     return (
       <>
         <Header title="설정" back={back} />
         <div className="min-h-0 flex-1 overflow-y-auto pt-2 pb-[var(--thm-safe-bottom)]">
-          {PAGES.filter((p) => inApp || !p.app).map((p) => (
+          {PAGES.filter((p) => (p.id === "clipboard" ? clipboard : inApp || !p.app)).map((p) => (
             <button
               key={p.id}
               className="mx-2 flex min-h-14 w-[calc(100%-1rem)] items-center gap-3 rounded-lg px-3 py-2 text-left active:bg-accent [&_svg]:size-5 [&_svg]:shrink-0"
@@ -64,7 +66,7 @@ export function SettingsScreen({ page, go, back }: { page?: SettingsPage; go: (p
     <>
       <Header title={cur.label} sub={cur.desc} back={back} />
       <div key={cur.id} className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 pt-4 pb-[calc(var(--thm-safe-bottom)+24px)] select-text">
-        {cur.id === "theme" ? <ThemeSection /> : cur.id === "font" ? <PhoneFont /> : cur.id === "notify" ? <PhoneNotify /> : cur.id === "computers" ? <PhoneComputers /> : <PhoneAbout />}
+        {cur.id === "theme" ? <ThemeSection /> : cur.id === "font" ? <PhoneFont /> : cur.id === "notify" ? <PhoneNotify /> : cur.id === "computers" ? <PhoneComputers /> : cur.id === "clipboard" ? <ClipboardSection /> : <PhoneAbout />}
       </div>
     </>
   );

@@ -272,7 +272,7 @@ impl Board {
             return Ok(Reading::Nothing);
         }
         let Some((_, list)) = self.convert(a.TARGETS)? else { return Ok(Reading::Nothing) };
-        let targets: Vec<Atom> = list.chunks_exact(4).map(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let targets: Vec<Atom> = list.as_chunks::<4>().0.iter().map(|b| u32::from_ne_bytes(*b)).collect();
         if targets.contains(&a.SECRET) {
             return Ok(Reading::Secret);
         }
@@ -452,7 +452,7 @@ impl Board {
         let pair = self.atoms.ATOM_PAIR;
         let r = self.conn.get_property(false, to, property, AtomEnum::ANY, 0, 4096).map_err(ClipboardError::other)?.reply().map_err(ClipboardError::other)?;
         let Some(mut atoms) = r.value32().map(Iterator::collect::<Vec<u32>>) else { return Ok(false) };
-        for p in atoms.chunks_exact_mut(2) {
+        for p in atoms.as_chunks_mut::<2>().0 {
             if p[1] == NONE || p[0] == self.atoms.MULTIPLE || !self.give(to, p[1], p[0])? {
                 p[1] = NONE;
             }
@@ -523,7 +523,7 @@ impl Board {
 
 /// UTF-8 이 아니면 머리(BOM)를 보고 UTF-16 으로 읽는다 (HTML 을 UTF-16 으로 주는 프로그램이 있다). 끝의 0 은 뗀다
 fn decode(b: &[u8]) -> String {
-    let wide = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
+    let wide = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect::<Vec<_>>());
     let text = match b {
         [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
         [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),

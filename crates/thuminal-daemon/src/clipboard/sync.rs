@@ -98,7 +98,7 @@ pub async fn watch(server: Arc<Server>) {
                 }
                 _ = tick.tick() => {
                     n += 1;
-                    if n % 3600 == 0 {
+                    if n.is_multiple_of(3600) {
                         clip.state.lock().unwrap().dirty = true;
                     }
                     let c = clip.clone();

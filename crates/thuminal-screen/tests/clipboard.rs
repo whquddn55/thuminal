@@ -128,7 +128,7 @@ impl Computer {
     }
 
     async fn clips(&self) -> Vec<Clip> {
-        match self.c.request(Request::ListClips { query: String::new(), skip: 0, limit: 0 }).await.unwrap() {
+        match self.c.request(Request::ListClips { query: String::new(), pinned: false, skip: 0, limit: 0 }).await.unwrap() {
             Response::Clips { clips, .. } => clips,
             r => panic!("{r:?}"),
         }
@@ -357,7 +357,7 @@ async fn only_the_same_account_sees_the_clipboard() {
     let old = Client::connect_ws(&base, stored["token"].as_str().unwrap(), "옛 앱").await.unwrap();
     let mut events = old.events();
     assert!(old.list().await.is_ok());
-    for r in [Request::GetClipboard, sync, Request::ListClips { query: String::new(), skip: 0, limit: 0 }, Request::RemoveClips { ids: vec![], all: true }] {
+    for r in [Request::GetClipboard, sync, Request::ListClips { query: String::new(), pinned: false, skip: 0, limit: 0 }, Request::RemoveClips { ids: vec![], all: true }] {
         match old.request(r).await {
             Err(ClientError::Daemon(_, why)) => assert!(why.contains("같은 Tailscale 계정"), "{why}"),
             r => panic!("{r:?}"),
@@ -430,6 +430,14 @@ async fn files_and_folders_arrive_as_files() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(a.clips().await.len(), 1);
 
+    // PNG 파일 하나는 파일로도 그림으로도 붙는다. 그래도 기록은 파일 하나다
+    let (shot, picture) = (src.path().join("shot.png"), png(64, 48));
+    std::fs::write(&shot, &picture).unwrap();
+    let _p = copy(a.display(), &[("text/uri-list", &uris(&[&shot]))], None);
+    eventually("b 에 그림으로도 붙여 넣는다", true, || paste(b.display(), "image/png").is_some_and(|p| p == picture));
+    assert_eq!(pasted(b.display())[0].file_name().unwrap(), "shot.png");
+    assert_eq!(b.clips().await[0].kind, ClipKind::Files);
+
     // 큰 파일: 이름과 크기만 먼저 가고, 받기를 눌러야 받는다
     let limit = 100 * 1024 * 1024;
     for x in [&a, &b] {
@@ -450,7 +458,7 @@ async fn files_and_folders_arrive_as_files() {
     let clip = async || b.clips().await.into_iter().find(|c| c.id == id).unwrap();
     let c = clip().await;
     assert_eq!((c.state, c.size), (ClipState::Remote, limit + 5_000_000));
-    assert_eq!(std::fs::read_dir(a.home().join("clipboard/blobs")).unwrap().count(), 2, "보내는 쪽도 큰 파일은 베껴 두지 않는다");
+    assert_eq!(std::fs::read_dir(a.home().join("clipboard/blobs")).unwrap().count(), 3, "보내는 쪽도 큰 파일은 베껴 두지 않는다");
 
     // 받는 도중 보내는 컴퓨터가 꺼졌다 켜지면 받은 데서 잇는다
     let mut events = b.c.events();

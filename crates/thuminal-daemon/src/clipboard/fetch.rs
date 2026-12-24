@@ -96,7 +96,7 @@ impl Clipboard {
         self.changed(false);
         if !stop && self.store()?.here(&c) {
             // 이미 있다. 넣기만 한다
-            self.put(self.store()?, now, c);
+            self.put(self.store()?, now, c, true);
         }
         self.jobs.wake();
         Ok(())
@@ -194,7 +194,7 @@ impl Clipboard {
                         && let Ok(store) = c.store()
                         && let Some(now) = store.get(id)
                     {
-                        c.put(store, now.wanted_at, now);
+                        c.put(store, now.wanted_at, now, true);
                     }
                 })
                 .await;

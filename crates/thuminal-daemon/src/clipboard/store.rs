@@ -526,13 +526,14 @@ impl Store {
     }
 
     /// 최근 것부터. 같은 내용을 여러 번 복사했으면 마지막 것만 보인다. `limit` 개가 넘게 있으면 하나 더 준다
-    pub fn list(&self, query: &str, skip: u32, limit: u32) -> Result<Vec<Copy>> {
+    pub fn list(&self, query: &str, pinned_only: bool, skip: u32, limit: u32) -> Result<Vec<Copy>> {
         let like = format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
         let mut found = self.copies(
             "e where op = 'copy' and dropped = 0 and (?1 = '%%' or text like ?1 escape '\\')
              and not exists (select 1 from entries n where n.print = e.print and n.op = 'copy' and n.dropped = 0 and (n.at > e.at or (n.at = e.at and n.id > e.id)))
+             and (not ?4 or print in (select print from entries where op = 'copy' and pinned = 1))
              order by at desc, id desc limit ?2 offset ?3",
-            params![like, limit as i64 + 1, skip as i64],
+            params![like, limit as i64 + 1, skip as i64, pinned_only],
         )?;
         let pinned = self.pinned()?;
         for c in &mut found {
@@ -720,7 +721,7 @@ mod tests {
     }
 
     fn texts(s: &Store) -> Vec<String> {
-        s.list("", 0, 100).unwrap().into_iter().map(|c| c.content.text).collect()
+        s.list("", false, 0, 100).unwrap().into_iter().map(|c| c.content.text).collect()
     }
 
     const T: u64 = 1_800_000_000_000;
@@ -813,7 +814,8 @@ mod tests {
         assert!(texts(&c).is_empty());
         pull(&c, &a, T + 20, 0);
         assert_eq!(texts(&c), ["둘 것"]);
-        assert!(c.list("", 0, 9).unwrap()[0].pinned);
+        let pinned = c.list("", true, 0, 9).unwrap();
+        assert!(pinned.len() == 1 && pinned[0].pinned, "고정한 것만 고른다");
 
         assert_eq!(pull(&a, &b, T + 30, 0).deleted, ["p-지울 것"]);
         assert_eq!(texts(&a), ["둘 것"]);
@@ -851,11 +853,11 @@ mod tests {
         }
         assert_eq!(texts(&a), ["Hello 세계", "hello", "100%"]);
         assert_eq!(a.count(), 3);
-        let find = |q: &str| a.list(q, 0, 10).unwrap().into_iter().map(|c| c.content.text).collect::<Vec<_>>();
+        let find = |q: &str| a.list(q, false, 0, 10).unwrap().into_iter().map(|c| c.content.text).collect::<Vec<_>>();
         assert_eq!(find("hell"), ["Hello 세계", "hello"]);
         assert_eq!(find("%"), ["100%"]);
         assert_eq!(find("세"), ["Hello 세계"]);
-        assert_eq!(a.list("", 1, 1).unwrap().len(), 2, "더 있으면 하나 더 준다");
+        assert_eq!(a.list("", false, 1, 1).unwrap().len(), 2, "더 있으면 하나 더 준다");
     }
 
     #[test]

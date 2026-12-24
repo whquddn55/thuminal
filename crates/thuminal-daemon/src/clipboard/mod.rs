@@ -47,6 +47,8 @@ const TEXT_HEAD: usize = 4_000;
 const LIST_TEXT: usize = 2_000;
 /// 묻지 않고 받는 가장 큰 것
 const AUTO_MAX: u64 = 200 * 1024 * 1024;
+/// 이보다 큰 PNG 파일은 파일로만 넣는다 (그림으로 넣으려면 도우미가 메모리에 든다)
+const PICTURE_MAX: u64 = 50 * 1024 * 1024;
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const LIMIT_MIN: u64 = 100 * 1024 * 1024;
 /// 디스크 여유가 이보다 적으면 한도를 [`LIMIT_MIN`] 으로 줄인다
@@ -377,11 +379,11 @@ impl Clipboard {
         }
     }
 
-    fn list(&self, query: &str, skip: u32, limit: u32) -> Result<Response> {
+    fn list(&self, query: &str, pinned: bool, skip: u32, limit: u32) -> Result<Response> {
         let store = self.store()?;
         let limit = if limit == 0 { 50 } else { limit.min(200) };
         let names = store.devices()?.into_iter().map(|d| (d.id, d.name)).collect();
-        let mut found = store.list(query.trim(), skip, limit)?;
+        let mut found = store.list(query.trim(), pinned, skip, limit)?;
         let more = found.len() > limit as usize;
         found.truncate(limit as usize);
         let auto_max = self.auto_max();
@@ -392,9 +394,12 @@ impl Clipboard {
         self.store()?.get(id).ok_or_else(|| "지워진 기록이에요".into())
     }
 
-    /// 다시 복사한다. 새 변화로 남겨 다른 컴퓨터에도 들어간다
+    /// 다시 복사한다. 새 변화로 남겨 다른 컴퓨터에도 들어간다. 잠시 멈춘 동안에는 이 컴퓨터에만 넣는다
     fn copy_again(&self, id: u64) -> Result<()> {
         let store = self.store()?;
+        if !self.on() {
+            return Err("클립보드 공유가 꺼져 있어요".into());
+        }
         let _hold = store.blobs.read().unwrap();
         let c = self.get(id)?;
         if !store.here(&c) {
@@ -402,9 +407,12 @@ impl Clipboard {
         }
         let now = now_ms();
         let print = c.content.print.clone();
-        store.add(vec![ClipChange::Copy { content: c.content, pin: None }], &c.local_paths, now, now)?;
+        let paused = self.state.lock().unwrap().paused;
+        if !paused {
+            store.add(vec![ClipChange::Copy { content: c.content.clone(), pin: None }], &c.local_paths, now, now)?;
+        }
         drop(_hold);
-        self.changed(true);
+        self.changed(!paused);
         // 이미 그것이 클립보드에 있어도, 다른 프로그램이 읽지 못하는 상태일 수 있어 다시 넣는다
         let mut s = self.state.lock().unwrap();
         s.touched_at = s.touched_at.min(now - 1);
@@ -413,7 +421,7 @@ impl Clipboard {
         }
         s.dirty = true;
         drop(s);
-        self.settle();
+        if paused { self.put(store, now, c, true) } else { self.settle() }
         Ok(())
     }
 
@@ -480,11 +488,11 @@ impl Clipboard {
         let store = self.store()?;
         let c = self.get(id)?;
         // 그림 파일 하나를 복사했으면 그것도 보인다
-        let file = || c.content.files.iter().find(|f| f.blob.is_some()).filter(|f| media::content_type(&f.path).starts_with("image/")).and_then(|f| f.blob.as_ref());
-        let blob = c.content.png.as_ref().or_else(file).filter(|b| b.size <= AUTO_MAX).ok_or("그림이 아니에요")?;
+        let file = || c.content.files.iter().find_map(|f| f.blob.as_ref().map(|b| (b, media::content_type(&f.path)))).filter(|(_, kind)| kind.starts_with("image/"));
+        let (blob, kind) = c.content.png.as_ref().map(|b| (b, "image/png")).or_else(file).filter(|(b, _)| b.size <= AUTO_MAX).ok_or("그림이 아니에요")?;
         let path = store.find_blob(&blob.hash).ok_or("아직 받지 않은 그림이에요")?;
         let bytes = std::fs::read(path).map_err(|e| format!("그림을 읽지 못했어요: {e}"))?;
-        let (media_type, bytes) = if thumb { crate::images::thumbnail(&bytes)? } else { ("image/png".into(), bytes) };
+        let (media_type, bytes) = if thumb { crate::images::thumbnail(&bytes)? } else { (kind.into(), bytes) };
         use base64::Engine;
         Ok(Response::AgentImageData { media_type, data: base64::engine::general_purpose::STANDARD.encode(bytes) })
     }
@@ -641,18 +649,18 @@ impl Clipboard {
     fn settle(&self) {
         let Ok(store) = &self.store else { return };
         if let Some(c) = store.newest() {
-            self.put(store, c.at, c);
+            self.put(store, c.at, c, false);
         }
     }
 
-    /// 이 컴퓨터 클립보드가 `since` 보다 먼저 바뀌었을 때만 넣는다
-    fn put(&self, store: &Store, since: u64, c: Copy) {
+    /// 이 컴퓨터 클립보드가 `since` 보다 먼저 바뀌었을 때만 넣는다. `asked` 면 사용자가 고른 것이라 잠시 멈췄어도 넣는다
+    fn put(&self, store: &Store, since: u64, c: Copy, asked: bool) {
         let _one = self.putting.lock().unwrap();
         let now = now_ms();
         let due = |s: &mut State| {
             // 시계가 뒤로 옮겨졌을 수 있다
             s.touched_at = s.touched_at.min(now);
-            s.host.is_some() && !s.paused && since > s.touched_at && s.current.as_ref() != Some(&c.content.print)
+            s.host.is_some() && (asked || !s.paused) && since > s.touched_at && s.current.as_ref() != Some(&c.content.print)
         };
         if !self.on() || !due(&mut self.state.lock().unwrap()) || !store.here(&c) {
             return;
@@ -668,7 +676,16 @@ impl Clipboard {
                 self.state.lock().unwrap().unpacked.insert(c.id, now);
                 let _hold = store.blobs.read().unwrap();
                 match files::unpack(store, &c) {
-                    Ok(paths) => put.files = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+                    Ok(paths) => {
+                        put.files = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                        // PNG 파일 하나면 그림으로도 넣는다. 파일을 받지 않는 프로그램(그림판, 터미널의 claude)에도 붙는다
+                        if let [one] = &put.files[..]
+                            && media::content_type(one) == "image/png"
+                            && c.size() <= PICTURE_MAX
+                        {
+                            put.png_path = Some(one.clone());
+                        }
+                    }
                     Err(e) => {
                         warn!(event = "clipboard_unpack_failed", id = c.id, error = %e);
                         self.state.lock().unwrap().notice = Some(e);
@@ -897,7 +914,7 @@ impl Server {
                     c.set_device(&device, on)?;
                     Response::Ok
                 }
-                Request::ListClips { query, skip, limit } => c.list(&query, skip, limit)?,
+                Request::ListClips { query, pinned, skip, limit } => c.list(&query, pinned, skip, limit)?,
                 Request::CopyClip { id } => {
                     c.copy_again(id)?;
                     Response::Ok
@@ -965,7 +982,7 @@ mod tests {
         }
 
         fn list(&self) -> Vec<Clip> {
-            match self.clip.list("", 0, 0).unwrap() {
+            match self.clip.list("", false, 0, 0).unwrap() {
                 Response::Clips { clips, .. } => clips,
                 r => panic!("{r:?}"),
             }
@@ -989,9 +1006,9 @@ mod tests {
         assert_eq!(d.put(), None);
         assert_eq!(d.list()[0].text, "여기서 복사");
         // 비밀을 복사하면 읽지 않지만, 그 앞의 것이 덮지도 않는다
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(400));
         assert!(d.clip.touched(1));
-        d.arrive(3, "비밀보다 먼저", 3);
+        d.arrive(3, "비밀보다 먼저", 200);
         assert_eq!(d.put(), None);
         std::thread::sleep(Duration::from_millis(5));
         d.arrive(4, "새것", 0);
@@ -1005,6 +1022,21 @@ mod tests {
         assert_eq!(d.put(), Some(ClipPut::default()));
         d.clip.settle();
         assert_eq!(d.put(), None);
+    }
+
+    #[test]
+    fn copying_again_while_paused_stays_here() {
+        let mut d = desk();
+        d.copy("하나").unwrap();
+        d.copy("둘").unwrap();
+        d.clip.set(None, Some(true), None, None).unwrap();
+        assert!(!d.clip.touched(1), "멈춘 동안은 읽지 않는다");
+        let one = d.list()[1].id;
+        d.clip.copy_again(one).unwrap();
+        assert_eq!(d.put().unwrap().text.unwrap(), "하나");
+        assert_eq!(d.list()[0].text, "둘", "다른 컴퓨터에 넘길 변화를 남기지 않는다");
+        d.clip.set(Some(false), None, None, None).unwrap();
+        assert!(d.clip.copy_again(one).is_err());
     }
 
     #[test]

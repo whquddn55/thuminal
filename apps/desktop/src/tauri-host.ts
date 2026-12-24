@@ -12,7 +12,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { FileConflictError, agentSettingsState } from "@thuminal/term-core";
+import { FileConflictError, agentSettingsState, clipboardApi } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
@@ -207,6 +207,8 @@ export class TauriHostApi implements HostApi {
     const { x, y, w, h } = this.at(r);
     return [x, y, w, h];
   };
+
+  readonly clipboard = clipboardApi((request, pick) => this.req(request, pick));
 
   readonly git: GitApi = {
     status: (worktree) => this.req<GitStatus>({ type: "git_status", worktree }, (r) => r.status),

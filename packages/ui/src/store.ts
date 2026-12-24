@@ -15,6 +15,9 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import {
   baseName,
   type ClaudeProfile,
+  type ClipboardApi,
+  type ClipboardStatus,
+  CLIPBOARD_PROTOCOL_MINOR,
   type DaemonEvent,
   DEFAULT_GROUP,
   FLOATING_WORKSPACE,
@@ -113,7 +116,7 @@ export interface NewWorktree {
 }
 
 /** 설정창의 칸. remote 는 이 컴퓨터 원격 접속, hosts 는 내가 붙는 원격 컴퓨터 */
-export type SettingsSection = "theme" | "font" | "keys" | "agent" | "notify" | "idle" | "remote" | "hosts" | "about";
+export type SettingsSection = "theme" | "font" | "keys" | "agent" | "notify" | "idle" | "remote" | "hosts" | "clipboard" | "about";
 
 export type Dialog =
   | { kind: "new-worktree"; repo: string; parent?: string; ticketKey?: string; ticketTitle?: string }
@@ -121,6 +124,8 @@ export type Dialog =
   /** 워크트리 그룹 만들기(`add` 워크트리를 넣는다) · 이름과 색 바꾸기(`group`) */
   | { kind: "worktree-group"; repo: string; group?: WorktreeGroup; add?: string }
   | { kind: "jump" }
+  /** 클립보드 기록 */
+  | { kind: "clipboard" }
   /** section 이 있으면 그 칸을 펴서 연다 */
   | { kind: "settings"; section?: SettingsSection }
   /** ⌘⇧O: 지금 워크트리의 Markdown 파일을 골라 연다 */
@@ -213,6 +218,12 @@ export interface AppState {
   screenWatchers: ScreenWatcher[];
   /** 꺼져 있거나 답이 없지만 깨울 수 있는 컴퓨터들 (Tailscale 기기 id) */
   wakeable: string[];
+  /** 컴퓨터끼리 클립보드 공유. 데몬이 옛 버전이거나 토큰으로 붙어 볼 수 없으면 null. 창 전체 상태 (root 의 데몬 것) */
+  clipboard: ClipboardStatus | null;
+  /** 클립보드 기록이 바뀔 때마다 는다 (열린 기록 창이 다시 읽는다) */
+  clipsChanged: number;
+  /** 받는 중인 클립보드 기록마다 받은 바이트 */
+  clipProgress: Record<number, number>;
   /** 데몬에 다시 붙을 때마다 는다 (세션 번호가 같아도 다시 붙게 한다) */
   generation: number;
   /** 오른쪽 아래에 쌓아 띄우는 오류 · 알릴 것 (뒤가 가장 최근). 창 전체 상태 */
@@ -296,6 +307,9 @@ export const WINDOW_KEYS = [
   "remoteHosts",
   "screenWatchers",
   "wakeable",
+  "clipboard",
+  "clipsChanged",
+  "clipProgress",
   "toasts",
   "update",
   "updating",
@@ -404,6 +418,9 @@ export class AppModel {
       remoteHosts: [],
       screenWatchers: [],
       wakeable: [],
+      clipboard: null,
+      clipsChanged: 0,
+      clipProgress: {},
       generation: 0,
       toasts: [],
       update: null,
@@ -648,6 +665,8 @@ export class AppModel {
     if (this.isRoot) this.timers.push(window.setTimeout(() => void this.askRemoteAccess(), 4000));
     void this.readWakeable();
     if (this.isRoot) void this.readScreenWatchers();
+    if (this.isRoot) void this.readClipboard();
+    if (this.isRoot) this.timers.push(window.setTimeout(() => void this.askClipboard(), 6000));
     if (this.isRoot && host.updates) {
       // 새 앱 버전: 시작하고 조금 뒤 한 번, 그 뒤로 6시간마다
       this.timers.push(window.setTimeout(() => void this.checkUpdate(), 5000));
@@ -923,7 +942,7 @@ export class AppModel {
       const names = (await hosts.found()).hosts.filter((h) => h.state === "ready" || h.state === "outdated").map((h) => h.name);
       if (!names.length || this.askedRemoteAccess || this.get().dialog) return;
       this.askedRemoteAccess = true;
-      const set = (enabled: boolean) => void remote.set({ enabled }).catch(this.fail);
+      const set = (enabled: boolean) => void remote.set({ enabled }).then(() => this.askClipboard(), this.fail);
       this.setDialog({
         kind: "confirm",
         title: "이 컴퓨터를 내 다른 컴퓨터에서도 쓸까요?",
@@ -976,6 +995,69 @@ export class AppModel {
     }
   }
 
+  private clipboardReading: Promise<void> | null = null;
+  private clipboardAgain = false;
+
+  /** 클립보드 공유 상태를 읽는다. 읽는 동안 또 바뀌면 끝난 뒤 한 번 더 읽는다 */
+  private readClipboard(): Promise<void> {
+    const { host } = this.services;
+    if (this.clipboardReading) {
+      this.clipboardAgain = true;
+      return this.clipboardReading;
+    }
+    const read = async () => {
+      do {
+        this.clipboardAgain = false;
+        try {
+          const minor = (await host.daemon()).protocol?.[1] ?? 0;
+          this.set({ clipboard: host.clipboard && minor >= CLIPBOARD_PROTOCOL_MINOR ? await host.clipboard.status() : null });
+        } catch {
+          // 토큰으로 붙은 화면은 데몬이 거절한다
+          this.set({ clipboard: null });
+        }
+      } while (this.clipboardAgain);
+    };
+    this.clipboardReading = read().finally(() => (this.clipboardReading = null));
+    return this.clipboardReading;
+  }
+
+  /** 클립보드 설정을 바꾸고 돌려받은 상태를 보인다 */
+  setClipboard = async (change: (api: ClipboardApi) => Promise<ClipboardStatus>) => {
+    const api = this.root.services.host.clipboard;
+    if (!api) return;
+    try {
+      this.set({ clipboard: await change(api) });
+    } catch (e) {
+      this.fail(e);
+    }
+  };
+
+  private askedClipboard = false;
+
+  /**
+   * 클립보드 공유를 켤지 정한 적이 없는데 나눌 컴퓨터가 있으면 한 번 묻는다. 복사한 비밀이 여러 컴퓨터에 남을 수 있어 저절로 켜지 않는다.
+   * 답은 데몬이 남긴다 (`on`). 다른 컴퓨터에서 켜면 이 컴퓨터도 함께 켜져 묻지 않는다
+   */
+  private async askClipboard() {
+    const { remote } = this.services.host;
+    const st = this.get().clipboard;
+    if (!this.isRoot || !remote || !st?.available || (st.on ?? null) !== null || this.askedClipboard || this.get().dialog) return;
+    const names = st.devices.filter((d) => !d.me && d.link !== "outdated").map((d) => d.name);
+    if (!names.length || !(await remote.status().then((r) => r.enabled, () => false))) return;
+    if (this.askedClipboard || this.get().dialog) return;
+    this.askedClipboard = true;
+    const set = (on: boolean) => void this.setClipboard((c) => c.set({ on }));
+    this.setDialog({
+      kind: "confirm",
+      title: "복사한 것을 내 컴퓨터끼리 같이 쓸까요?",
+      body: `한 컴퓨터에서 복사하면 ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` 등 ${names.length}대` : ""}에서 바로 붙여 넣을 수 있어요. 글 · 이미지 · 파일 모두 되고, 같은 Tailscale 계정의 컴퓨터끼리 직접 주고받아요.\n\n복사한 것은 컴퓨터마다 ${st.days}일 동안 남아요. 비밀번호 관리자가 비밀로 표시한 것은 빼지만, 그 밖에 복사한 비밀번호나 토큰은 함께 남아요. 설정 → 클립보드에서 언제든 끌 수 있어요.`,
+      action: "켜기",
+      run: () => set(true),
+      cancel: { label: "켜지 않기", run: () => set(false) },
+      gentle: true,
+    });
+  }
+
   private onEvent(e: DaemonEvent) {
     for (const missed of this.reading) missed.push(e);
     switch (e.type) {
@@ -1015,6 +1097,16 @@ export class AppModel {
       case "tailnet_hosts_changed":
         void this.readWakeable();
         void this.askRemoteAccess();
+        // 상대가 켜지거나 업데이트되면 목록의 상태가 바뀐다
+        if (this.isRoot && this.get().clipboard) void this.readClipboard().then(() => this.askClipboard());
+        return;
+      case "clipboard_changed":
+        if (!this.isRoot) return;
+        this.set((s) => ({ clipsChanged: s.clipsChanged + 1 }));
+        void this.readClipboard();
+        return;
+      case "clip_progress":
+        if (this.isRoot) this.set((s) => ({ clipProgress: { ...s.clipProgress, [e.id]: e.received } }));
         return;
       case "screen_watchers_changed":
         // 원격 컴퓨터 것은 그 컴퓨터가 알린다
@@ -1072,6 +1164,10 @@ export class AppModel {
         this.watchingSent = null;
         this.reportWatching();
         if (this.isRoot) void this.readScreenWatchers();
+        if (this.isRoot) {
+          this.set((s) => ({ clipsChanged: s.clipsChanged + 1, clipProgress: {} }));
+          void this.readClipboard();
+        }
         void this.reload();
         return;
     }
