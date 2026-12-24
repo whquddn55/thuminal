@@ -72,7 +72,8 @@ mod live {
                 ("끝에서 끝까지", whole),
             ];
             // 도우미가 무엇을 했는지 함께 본다
-            tracing_subscriber::fmt().with_ansi(false).with_writer(std::io::stdout).init();
+            let filter = tracing_subscriber::EnvFilter::new("info,thuminal_screen_core=debug,thuminal_screen_macos=debug");
+            tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(std::io::stdout).init();
             println!("권한: {:?}", access::now());
             open_window();
             let mut bad = 0;
@@ -665,7 +666,11 @@ mod live {
             let v = (turn % 20) as f64 / 20.0;
             stage(move |s, _| s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(v, 1.0 - v, 0.5, 1.0))));
             turn += 1;
-            match next(15_000)? {
+            let event = next(15_000).inspect_err(|_| {
+                println!("  멈추기 전까지 화면 {}장, 소리 {sounds}조각, {codec:?}, 바뀐 횟수 {turn}", late.len());
+                stacks("mac-stall.txt");
+            })?;
+            match event {
                 Event::Frame(f) => {
                     started.get_or_insert_with(Instant::now);
                     bytes += f.bytes;
@@ -721,6 +726,12 @@ mod live {
         rt.block_on(host.shut());
         settle();
         if size() != before { Err(format!("해상도가 되돌아오지 않았다: {:?}", size())) } else { Ok(None) }
+    }
+
+    /// 모든 스레드가 어디에 있는지 남긴다
+    fn stacks(name: &str) {
+        let Some(dir) = std::env::var_os("THUMINAL_PROBE_DIR") else { return };
+        let _ = Command::new("sample").args([std::process::id().to_string().as_str(), "1", "-file"]).arg(PathBuf::from(dir).join(name)).status();
     }
 
     fn fit() -> Outcome {

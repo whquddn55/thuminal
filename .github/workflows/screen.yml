@@ -38,16 +38,6 @@ jobs:
           echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
       - run: mkdir -p target/screen-probe
       - run: cargo clippy -p "$OS_CRATE" --all-targets
-      # 사용자의 맥처럼 한글 입력기를 켜 둔다. 시험이 끝나면 사라지는 컴퓨터다
-      - name: 한글 입력기
-        if: runner.os == 'macOS'
-        run: |
-          defaults write com.apple.HIToolbox AppleEnabledInputSources -array-add \
-            '<dict><key>Bundle ID</key><string>com.apple.inputmethod.Korean</string><key>InputSourceKind</key><string>Keyboard Input Method</string></dict>' \
-            '<dict><key>Bundle ID</key><string>com.apple.inputmethod.Korean</string><key>Input Mode</key><string>com.apple.inputmethod.Korean.2SetKorean</string><key>InputSourceKind</key><string>Input Mode</string></dict>'
-          killall TextInputMenuAgent || true
-          defaults read com.apple.HIToolbox
-          sw_vers
       - run: cargo test -p "$OS_CRATE" -p thuminal-screen-core -p thuminal-codec-openh264 --no-fail-fast -- --nocapture
         env:
           RUST_BACKTRACE: 1
