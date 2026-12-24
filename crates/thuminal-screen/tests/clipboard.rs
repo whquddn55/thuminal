@@ -129,7 +129,10 @@ async fn copies_reach_the_other_computers() {
     let ids = b.clips().await;
     b.c.request(Request::PinClip { id: ids[2].id, pinned: true }).await.unwrap();
     b.c.request(Request::RemoveClips { ids: vec![ids[0].id], all: false }).await.unwrap();
-    wait("c 에서도 지워진다", async || c.texts().await == ["b 의 새것", ""] && c.clips().await[1].pinned).await;
+    // a 도 기다린다. 고정한 것을 아직 모르는 컴퓨터에서 모두 지우면 그것까지 지운다
+    for x in [&a, &c] {
+        wait("다른 컴퓨터에서도 지워진다", async || x.texts().await == ["b 의 새것", ""] && x.clips().await[1].pinned).await;
+    }
     eventually("c 의 클립보드에서도 지운다", None, || paste_text(c.display()));
     a.c.request(Request::RemoveClips { ids: vec![], all: true }).await.unwrap();
     wait("고정한 것만 남는다", async || c.texts().await == [""] && b.texts().await == [""]).await;

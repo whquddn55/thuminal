@@ -1237,7 +1237,8 @@ export class AppModel {
     console.error("[thuminal]", this.hostKey || "로컬", e);
     const name = this.hostName();
     // Error 를 그대로 글로 바꾸면 앞에 "Error: " 가 붙는다
-    const text = e instanceof Error ? e.message : String(e);
+    // 데몬이 거절한 까닭은 그대로 읽을 수 있는 글이다. 껍데기가 앞에 붙이는 오류 이름은 뗀다
+    const text = (e instanceof Error ? e.message : String(e)).replace(/^데몬이 오류로 답했어요: [A-Z]\w* (?=.)/, "");
     this.toast("error", name ? `${name}: ${text}` : text);
   };
 

@@ -62,3 +62,14 @@ thuminal-vcs-git.workspace = true
 # 시험의 복사 · 붙여 넣기 프로그램 (thuminal-clipboard-x11/tests/desk)
 x11rb = "0.14"
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# 시험의 복사 · 붙여 넣기 프로그램 (thuminal-clipboard-windows/tests/other)
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_UI_WindowsAndMessaging",
+] }

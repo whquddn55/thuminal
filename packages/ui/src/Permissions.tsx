@@ -138,7 +138,7 @@ function PermissionList({ api, list, error, read }: { api: PermissionsApi } & Re
 /** 설정 → 권한 */
 export function PermissionsSection({ api }: { api: PermissionsApi }) {
   return (
-    <div className="flex flex-col gap-3 break-keep">
+    <div className="flex flex-col gap-3">
       <PermissionList api={api} {...usePermissions(api)} />
     </div>
   );
@@ -150,7 +150,7 @@ export function PermissionsDialog({ api, onClose }: { api: PermissionsApi; onClo
   const done = !!state.list?.every((p) => p.state === "granted");
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="break-keep sm:max-w-[520px]" showCloseButton={false} onInteractOutside={(e) => e.preventDefault()}>
+      <DialogContent className="sm:max-w-[520px]" showCloseButton={false} onInteractOutside={(e) => e.preventDefault()}>
         <DialogHeader>
           <DialogTitle>권한 확인</DialogTitle>
           <DialogDescription>
