@@ -62,7 +62,7 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 11] = [
+            let steps: [(&str, fn() -> Outcome); 12] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
@@ -70,6 +70,7 @@ mod live {
                 ("키", typing),
                 ("한/영", hangul),
                 ("전환 단축키가 듣는 때", shortcut_timing),
+                ("한/영 되풀이", hangul_again),
                 ("시스템 단축키 잡기", system_keys),
                 ("해상도", fit),
                 ("끝에서 끝까지", whole),
@@ -396,10 +397,13 @@ mod live {
         settle();
         let seen = take_seen();
         println!("  뒤로 · 휠: {seen:?}");
-        for want in ["단추 3", "휠 0 -40", "휠 -20 0"] {
-            if !seen.iter().any(|l| l.starts_with(want)) {
-                return Err(format!("{want} 이 오지 않았다"));
-            }
+        if !seen.iter().any(|l| l.starts_with("단추 3")) {
+            return Err("뒤로 단추가 오지 않았다".into());
+        }
+        // 앱이 바쁘면 macOS 가 잇단 휠을 하나로 합쳐 준다. 그래서 합을 본다
+        let turned = seen.iter().filter_map(|l| l.strip_prefix("휠 ")?.split_once(' ')).fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx.parse::<f64>().unwrap(), y + dy.parse::<f64>().unwrap()));
+        if turned != (-20.0, -40.0) {
+            return Err(format!("휠이 다르게 왔다: {turned:?}"));
         }
         Ok(None)
     }
@@ -548,6 +552,67 @@ mod live {
         let got = written();
         println!("  친 글: {got:?}");
         if got == "ab안녕하세요cd" { Ok(None) } else { Err(format!("한글이 다르다: {got}")) }
+    }
+
+    /// 한/영을 바꾸자마자 치기를 되풀이한다. 두 번에 한 번은 한글 입력기를 끝내 새로 뜨는 동안에도 맞는지 본다
+    fn hangul_again() -> Outcome {
+        if std::env::var_os("CI").is_none() || !set_shortcut(true) || !source::enabled(false).iter().any(|s| s == KOREAN) {
+            return Ok(Some("CI 에서 한글을 켰을 때만 한다".into()));
+        }
+        let Some((mut i, _)) = input()? else { return Ok(Some(DENIED.into())) };
+        let rounds = 60;
+        let (mut wrong, mut slow) = (Vec::new(), Vec::new());
+        for round in 0..rounds {
+            let fresh = round % 2 == 1;
+            source::select("com.apple.keylayout.US");
+            source::select("com.apple.keylayout.ABC");
+            if fresh {
+                let _ = Command::new("killall").arg("KoreanIM").stderr(std::process::Stdio::null()).status();
+            }
+            settle();
+            clear();
+            // 소스가 언제 바뀌는지 옆에서 적는다
+            let (begun, stop) = (Instant::now(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+            let log = Arc::new(Mutex::new(Vec::<(u128, String)>::new()));
+            let watcher = std::thread::spawn({
+                let (stop, log) = (stop.clone(), log.clone());
+                move || {
+                    let mut last = None;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let now = source::current();
+                        if now != last {
+                            let name = now.as_deref().and_then(|n| n.rsplit('.').next()).unwrap_or("?").to_string();
+                            log.lock().unwrap().push((begun.elapsed().as_millis(), name));
+                            last = now;
+                        }
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
+                }
+            });
+            let mark = |what: &str| log.lock().unwrap().push((begun.elapsed().as_millis(), what.into()));
+            letters(&mut i, "ab")?;
+            for (after, word) in [("한", "dkssud"), ("영", "cd")] {
+                mark("누름");
+                let at = Instant::now();
+                i.key(keys::HANGUL, true).map_err(text)?;
+                i.key(keys::HANGUL, false).map_err(text)?;
+                slow.push(at.elapsed().as_millis());
+                mark(after);
+                letters(&mut i, word)?;
+                mark("침");
+                std::thread::sleep(Duration::from_millis(if after == "한" { 120 } else { 400 }));
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = watcher.join();
+            let got = written();
+            if got != "ab안녕cd" {
+                println!("  {round}번째 (입력기 새로 뜸 {fresh}): {got:?} {:?}", log.lock().unwrap());
+                wrong.push(round);
+            }
+        }
+        slow.sort();
+        println!("  {rounds}번 가운데 틀린 것 {wrong:?}, 전환에 걸린 시간 가운데값 {}ms · 가장 길게 {}ms", slow[slow.len() / 2], slow[slow.len() - 1]);
+        if wrong.is_empty() { Ok(None) } else { Err(format!("{}번 틀렸다", wrong.len())) }
     }
 
     /// ⌃Space(이전 소스) · ⌃⌥Space(다음 소스)를 눌러 몇 ms 만에 바뀌는지 잰다. 재기만 한다
