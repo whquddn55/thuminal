@@ -39,5 +39,5 @@ pub fn permissions(_ask: Option<ScreenGrant>) -> ScreenAccess {
 }
 
 pub fn clipboard() -> Arc<dyn ClipboardBackend> {
-    Arc::new(Clipboard)
+    Arc::new(Clipboard::default())
 }

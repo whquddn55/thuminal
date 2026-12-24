@@ -26,6 +26,7 @@ jobs:
     env:
       # 데몬까지 끌어오지 않고 이 크레이트만 시험한다
       OS_CRATE: ${{ startsWith(github.ref_name, 'feat/screen-windows') && 'thuminal-screen-windows' || 'thuminal-screen-macos' }}
+      CLIPBOARD_CRATE: ${{ startsWith(github.ref_name, 'feat/screen-windows') && 'thuminal-clipboard-windows' || 'thuminal-clipboard-macos' }}
     steps:
       - uses: actions/checkout@v4
       # 데몬까지 잇는 시험(thuminal-screen)에 libghostty-vt 가 든다
@@ -92,6 +93,10 @@ jobs:
           Start-Sleep 5
           Get-PnpDevice -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, FriendlyName
       - run: mkdir -p target/screen-probe
+      # 이 컴퓨터의 진짜 클립보드를 쓴다
+      - name: 클립보드
+        run: cargo clippy -p "$CLIPBOARD_CRATE" --all-targets && cargo test -p "$CLIPBOARD_CRATE" -- --nocapture
+        timeout-minutes: 10
       - run: cargo clippy -p "$OS_CRATE" --all-targets
       - run: cargo test -p "$OS_CRATE" -p thuminal-screen-core -p thuminal-codec-openh264 --no-fail-fast -- --nocapture
         timeout-minutes: 10

@@ -43,7 +43,7 @@ crates/thuminal-screen (원격 제어 · 클립보드. host = 화면을 내는 �
       ├─ crates/thuminal-screen-service  (잠금 화면까지 보는 권한 높은 도우미. 권한을 다루는 코드는 여기만 둔다)
       ├─ crates/thuminal-codec-openh264  (H.264 소프트웨어 코덱 어댑터)
       ├─ crates/thuminal-codec-vaapi     (Linux 그래픽 카드로 만드는 H.264. 안 되면 소프트웨어로)
-      ├─ crates/thuminal-clipboard       (클립보드 인터페이스. 어댑터는 -x11, 뼈대만 있는 -windows · -macos)
+      ├─ crates/thuminal-clipboard       (클립보드 인터페이스. 어댑터는 -x11 · -windows, 뼈대만 있는 -macos)
       └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
 
 crates/thuminal-tailnet  (`tailscale status` 읽기. 데몬은 같은 계정인지, 보는 창은 직접 연결인지 본다)
@@ -64,7 +64,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 | 원격 제어 화면 잡기 · 입력 | `thuminal_screen_core` 의 `ScreenSource` · `InputSink` | X11 (XShm · XDamage · RandR · XTEST), Wayland (포털 RemoteDesktop · ScreenCast + PipeWire), macOS (ScreenCaptureKit · CGEvent), Windows (WGC · DXGI · GDI, SendInput) | |
 | 원격 제어 코덱 | `thuminal_screen_core` 의 `VideoEncoder` · `VideoDecoder` | OpenH264, VA-API (Linux 인코더), VideoToolbox (macOS, H.264 · HEVC), Media Foundation (Windows, H.264 · HEVC) | NVENC |
 | 원격 제어 소리 | `thuminal_screen_core` 의 `AudioSource` · `AudioCodec` · `AudioOutput` | PulseAudio 프로토콜(PipeWire 포함), ScreenCaptureKit, WASAPI(Windows 소리 잡기), Opus, cpal(보는 쪽 macOS · Windows) | |
-| 클립보드 | `thuminal_clipboard::ClipboardBackend` | X11 (XFixes · INCR) | Windows, macOS, Wayland |
+| 클립보드 | `thuminal_clipboard::ClipboardBackend` | X11 (XFixes · INCR), Windows (Win32) | macOS, Wayland |
 
 ## 데몬 (`thuminald`)
 
@@ -250,7 +250,9 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **파일 · 영상**: 목록에 이름과 크기를 먼저 싣는다. 합쳐서 200MB 까지는 보내는 쪽이 복사할 때 내용을 담아 두고 받는 쪽이 저절로 받는다. 더 크면 원래 자리에서 바로 내주고 [받기]를 눌러야 받는다 (그사이 파일이 바뀌면 주지 않는다). 4MB 씩 이어받고, 다 받으면 `clipboard/files/` 에 폴더 구조대로 펼쳐 파일로 넣는다. 다른 컴퓨터가 준 이름은 조각마다 걸러 그 폴더를 빠져나가지 못한다.
 - **한도**: 30일, 2GB(설정에서 바꾼다). 디스크 여유가 5GB 아래면 100MB. 고정하지 않은 것 가운데 오래된 것부터 그 컴퓨터에서만 지운다. 사용자가 지우면 모든 컴퓨터의 기록과, 우리가 넣어 둔 클립보드에서도 지운다.
 - **도우미**(`thuminal-screen clipboard`)는 공유가 켜진 동안만 돈다. X11 은 넣은 프로그램이 살아 있어야 붙여 넣을 수 있어, 데몬이 꺼지거나 업데이트되어도 넣은 것이 클립보드에 있는 동안 남아 있다. X 서버가 여럿이면 한 클립보드로 다룬다 (`THUMINAL_X11_DISPLAYS` 로 고를 수 있다).
-- 지금 클립보드를 읽고 쓰는 것은 Linux X11 뿐이다. 다른 OS 는 기록을 맞추고 보기만 한다. 어댑터가 지킬 것은 `thuminal-clipboard` 의 모듈 설명에 있다.
+- 지금 클립보드를 읽고 쓰는 것은 Linux X11 과 Windows 다. 다른 OS 는 기록을 맞추고 보기만 한다. 어댑터가 지킬 것은 `thuminal-clipboard` 의 모듈 설명에 있다.
+- **Windows**(`thuminal-clipboard-windows`)는 OS 가 내용을 들고 있어 도우미가 끝나도 붙여 넣을 수 있다. 우리가 넣은 것은 클립보드의 주인이 우리 창인지로 가른다. 한 번에 한 프로그램만 열 수 있어 2초까지 다시 해 보고, 멈춘 프로그램이 내용을 주지 않으면 8초에 그만둔다. 비밀 표시는 `ExcludeClipboardContentFromMonitorProcessing` · `Clipboard Viewer Ignore` 가 있거나 `CanIncludeInClipboardHistory` · `CanUploadToCloudClipboard` 가 0 인 것이다.
+- **Windows 의 클립보드 기록(Win+V)과 클라우드 클립보드**: 우리가 넣은 것은 Win+V 에는 남기고 클라우드에는 올리지 않게 표시한다(`CanUploadToCloudClipboard` = 0). 이미 우리가 나눈 것을 Microsoft 서버로 한 번 더 보낼 까닭이 없고, 거기서 다른 컴퓨터로 되돌아오기 때문이다. 우리 기록에서 지워도 Win+V 에 남은 것은 지우지 못한다.
 - **화면** (`ui/src/clipboard/`): 기록 창(⌥⌘V, 사이드바 맨 아래 단추), 설정 → 클립보드, 폰 메뉴의 [클립보드 기록]. 상태는 root 모델 하나가 들고(`clipboard`), 데몬이 옛 버전이거나 토큰으로 붙은 화면이면 모두 감춘다. 데스크톱의 [복사]는 데몬이 넣고(다른 컴퓨터에도 들어간다), 폰 · 웹의 [복사]는 글을 그 기기에 넣는다. 켜는 물음은 나눌 컴퓨터가 있을 때 데스크톱에서 한 번만 뜬다.
 - **시험**: `cargo test -p thuminal-screen --test clipboard` 가 데몬과 Xvfb 를 여럿 띄워 끝에서 끝까지 본다.
 
