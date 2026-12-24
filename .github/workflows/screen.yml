@@ -107,6 +107,23 @@ jobs:
         timeout-minutes: 12
       - run: cargo build -p thuminal-screen
         if: ${{ !cancelled() }}
+      # 잠금 화면까지 보는 서비스를 이 VM 에 깔고, 컨테이너를 다른 기기로 삼아 잠금을 풀고 승인 창에 답한 뒤 지운다
+      - name: 잠금 화면 · 권한 규칙
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: cargo clippy -p thuminal-screen-service --all-targets && cargo test -p thuminal-screen-service --lib -- --nocapture
+      - name: 잠금 화면 시험 준비
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: crates/thuminal-screen-service/tests/installed/setup.ps1
+        shell: pwsh
+      - name: 잠금 화면
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 10
+        env:
+          THUMINAL_SCREEN_EXE: ${{ github.workspace }}/target/debug/thuminal-screen.exe
+          THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
+        run: |
+          cargo test -p thuminal-screen-service --test installed -- --nocapture --test-threads=1
+          ${{ matrix.os == 'windows-2022' && 'cargo test -p thuminald --test screen_service -- --nocapture' || '' }}
       # 이 컴퓨터에서 잡기 · 코덱이 얼마나 되는지. 화면이 없는 컴퓨터여도 나머지는 잰다
       - name: 재기
         if: ${{ !cancelled() }}
