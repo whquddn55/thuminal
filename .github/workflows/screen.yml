@@ -92,3 +92,62 @@ jobs:
           path: target/screen-probe
           if-no-files-found: ignore
           retention-days: 7
+
+  # 설치본에 도우미 앱이 제대로 들어가고, 업데이트해도 권한이 이어질 서명인지. 오래 걸려 커밋 메시지에 [설치본] 이 있을 때만 돈다
+  bundle:
+    name: macOS 설치본
+    if: startsWith(github.ref_name, 'feat/screen-macos') && contains(github.event.head_commit.message, '[설치본]')
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      APPLE_SIGNING_IDENTITY: thuminal ci
+      # 안드로이드 앱은 빼고 만든다
+      ANDROID_HOME: /nonexistent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: screen-bundle
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # 진짜 인증서 대신 이 실행에서만 쓰고 버리는 것 (scripts/make-codesign-cert.sh 와 같은 모양)
+      - name: 버리는 인증서
+        run: |
+          cd "$RUNNER_TEMP"
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=%s\n[ext]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' "$APPLE_SIGNING_IDENTITY" > cert.cnf
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config cert.cnf -keyout key.pem -out cert.pem
+          openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -out cert.p12 -passout pass:ci || openssl pkcs12 -export -inkey key.pem -in cert.pem -out cert.p12 -passout pass:ci
+          kc="$RUNNER_TEMP/ci.keychain-db"
+          security create-keychain -p ci "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p ci "$kc"
+          security import cert.p12 -k "$kc" -P ci -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+      - run: scripts/build-app.sh
+      - name: 확인
+        run: |
+          app=target/release/bundle/macos/thuminal.app
+          helper="$app/Contents/Helpers/thuminal-screen.app"
+          find "$app/Contents/MacOS" "$app/Contents/Helpers" -type f | xargs ls -l
+          codesign --verify --deep --strict --verbose=2 "$app"
+          # 권한(TCC)은 이 조건에 붙는다. 실행 파일이 달라져도 같아야 한다
+          before="$(codesign -d -r- "$helper" 2>/dev/null)"
+          echo "$before"
+          cp target/release/thuminal "$RUNNER_TEMP/other"
+          scripts/bundle-screen-app.sh "$RUNNER_TEMP/other" "$RUNNER_TEMP" release
+          after="$(codesign -d -r- "$RUNNER_TEMP/thuminal-screen.app" 2>/dev/null)"
+          test "$before" = "$after"
+          echo "$before" | grep -q 'identifier "dev.thuminal.screen" and certificate leaf = H'
+          # 데이터 폴더로 복사해도 서명이 산다 (runtime.rs 가 하는 일)
+          cp -R "$helper" "$RUNNER_TEMP/copy.app"
+          codesign --verify --strict "$RUNNER_TEMP/copy.app"
+          open -W -n -g "$helper" --args permissions --out "$RUNNER_TEMP/permissions.json"
+          cat "$RUNNER_TEMP/permissions.json"
