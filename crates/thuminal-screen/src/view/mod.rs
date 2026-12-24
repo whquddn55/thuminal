@@ -19,15 +19,18 @@ use winit::monitor::MonitorHandle;
 use winit::window::{CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowAttributes, WindowId};
 
 mod bar;
+mod files;
 mod font;
 mod gpu;
 mod grab;
 mod keys;
 mod link;
+mod pointer;
 mod prefs;
 mod sound;
 
 use bar::{Action, Scene, Status};
+use files::Files;
 use gpu::{Area, Canvas, Gpu, Overlay};
 use grab::Grabber;
 pub use link::Target;
@@ -91,6 +94,8 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
         path: Path::Unknown,
         host_os: String::new(),
         toast: None,
+        files: Files::default(),
+        leaving: None,
         no_monitors: None,
         down: HashSet::new(),
         held: HashSet::new(),
@@ -132,6 +137,9 @@ struct App {
     host_os: String,
     /// 잠깐 보이는 알림과 걷을 때
     toast: Option<(String, Instant)>,
+    files: Files,
+    /// 파일을 보내는 중에 닫으려 했다. 이때까지 한 번 더 누르면 닫는다
+    leaving: Option<Instant>,
     /// 볼 모니터가 없는 까닭과, 기다리면 오는지
     no_monitors: Option<(String, bool)>,
     /// 상대에게 눌렀다고 보낸 키와, 이 컴퓨터에서 눌린 키 (맞바꾸기 전 번호 → 보낸 번호)
@@ -160,6 +168,8 @@ struct Pane {
     grabbed: bool,
     /// 막대가 차지한 자리 (논리 픽셀)
     bar: Option<egui::Rect>,
+    /// 파일을 보내는 상황이 차지한 자리
+    cards: Option<egui::Rect>,
     /// 전체 화면에서 막대를 언제까지 내려 두나, 언제 내리나
     bar_until: Option<Instant>,
     bar_from: Option<Instant>,
@@ -257,6 +267,7 @@ impl Pane {
             focused: false,
             grabbed: false,
             bar: None,
+            cards: None,
             bar_until: None,
             bar_from: None,
             repaint_at: None,
@@ -321,7 +332,7 @@ impl Pane {
         }
         let scale = self.window.scale_factor() as f32;
         let p = egui::pos2(p.x as f32 / scale, p.y as f32 / scale);
-        self.bar.is_some_and(|b| b.contains(p)) || egui::Popup::is_any_open(&self.egui)
+        [self.bar, self.cards].into_iter().flatten().any(|r| r.contains(p)) || egui::Popup::is_any_open(&self.egui)
     }
 
     /// 포인터가 가리키는 상대 화면의 자리 (0~1)
@@ -580,7 +591,8 @@ impl App {
                 self.set_status(Status::Connecting);
                 self.link.retry();
             }
-            Action::Quit => events.exit(),
+            Action::Quit if self.may_leave() => events.exit(),
+            Action::Quit => {}
         }
         self.redraw_all();
     }
@@ -594,6 +606,16 @@ impl App {
             self.speaker.stop();
         }
         v.audio(on);
+    }
+
+    /// 창을 닫아도 되나. 파일을 보내는 중이면 한 번은 알리고 그대로 둔다
+    fn may_leave(&mut self) -> bool {
+        if !self.files.busy() || self.leaving.is_some_and(|until| until > Instant::now()) {
+            return true;
+        }
+        self.leaving = Some(Instant::now() + TOAST);
+        self.say("파일을 보내고 있어요. 한 번 더 누르면 멈추고 닫아요");
+        false
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -748,6 +770,10 @@ impl App {
                 self.fitted.remove(&monitor);
                 self.say(message);
             }
+            Event::Files { id, progress } => {
+                self.files.progress(id, progress);
+                self.redraw_all();
+            }
             Event::Sound(_) | Event::Frame(_) | Event::Disconnected(_) => {}
         }
     }
@@ -790,14 +816,24 @@ impl App {
             has_picture: p.canvas.picture_size().is_some(),
         };
         let mut drawn = bar::Drawn { bar: None, actions: Vec::new() };
+        let can_send = match self.status {
+            Status::Live if self.can.files => Ok(()),
+            Status::Live => Err("그 컴퓨터의 thuminal을 업데이트하면 파일을 보낼 수 있어요"),
+            _ => Err("연결된 뒤에 보낼 수 있어요"),
+        };
+        let top = if p.fullscreen() { 0.0 } else { bar::HEIGHT };
+        let (mut cards, mut dismissed) = (None, None);
         let input = p.input.take_egui_input(&p.window);
         let out = p.egui.run_ui(input, |ui| {
             let d = bar::draw(ui, &scene);
             drawn.bar = d.bar;
             // 크기를 다시 재느라 한 번에 두 번 그리기도 한다
             drawn.actions.extend(d.actions);
+            let (rect, id) = self.files.draw(ui, p.window.id(), &self.name, can_send, top);
+            (cards, dismissed) = (rect, dismissed.or(id));
         });
         p.bar = drawn.bar;
+        p.cards = cards;
         let shapes = p.egui.tessellate(out.shapes, out.pixels_per_point);
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         let area = p.area();
@@ -805,6 +841,10 @@ impl App {
         p.window.pre_present_notify();
         let done = p.canvas.draw(gpu, area, wgpu::Color { r: 0.05, g: 0.055, b: 0.06, a: 1.0 }, over);
         p.repaint_at = if done { Instant::now().checked_add(delay) } else { Some(Instant::now()) };
+        if let Some(id) = dismissed {
+            self.files.dismiss(id);
+            self.redraw_all();
+        }
         drawn.actions
     }
 }
@@ -879,6 +919,13 @@ impl ApplicationHandler<Wake> for App {
             }
         }
         match event {
+            WindowEvent::HoveredFile(path) => self.files.enter(&self.panes[i].window, path),
+            WindowEvent::HoveredFileCancelled => {
+                self.files.leave();
+                self.panes[i].window.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) => self.files.dropped(&self.panes[i].window, path),
+            WindowEvent::CloseRequested if self.panes.len() == 1 && !self.may_leave() => {}
             WindowEvent::CloseRequested => {
                 self.release_all();
                 self.panes.remove(i);
@@ -979,8 +1026,25 @@ impl ApplicationHandler<Wake> for App {
             self.toast = None;
             self.redraw_all();
         }
+        if let Some((paths, place)) = self.files.take() {
+            match &self.viewer {
+                Some(v) if self.status == Status::Live && self.can.files => self.files.send(v, paths, place),
+                _ => {}
+            }
+            self.redraw_all();
+        }
+        let hover = self.files.hovering().and_then(|id| self.panes.iter().find(|p| p.window.id() == id)).map(|p| {
+            if self.files.follow(&p.window) {
+                p.window.request_redraw();
+            }
+            now + files::FOLLOW
+        });
+        let (swept, sweep) = self.files.sweep();
+        if swept {
+            self.redraw_all();
+        }
         let toast = self.toast.as_ref().map(|(_, until)| *until);
-        let mut next: Option<Instant> = [self.viewer.as_ref().map(|_| now + QUIET / 4), toast].into_iter().flatten().min();
+        let mut next: Option<Instant> = [self.viewer.as_ref().map(|_| now + QUIET / 4), toast, hover, sweep].into_iter().flatten().min();
         for p in &mut self.panes {
             // 화면이 멈추면 그릴 일이 없어 막대의 숫자도 옛것으로 남는다
             let still = p.latency.now().is_none();
@@ -1014,9 +1078,12 @@ impl ApplicationHandler<Wake> for App {
             self.grabber.release(&p.window);
         }
         self.speaker.stop();
-        // 연결을 닫는 소식이 나갈 틈을 준다. 없으면 상대는 시간이 다 돼서야 끊긴 줄 안다
+        for p in &self.panes {
+            p.window.set_visible(false);
+        }
+        self.files = Files::default();
         if self.viewer.take().is_some() {
-            std::thread::sleep(Duration::from_millis(80));
+            self.link.finish();
         }
     }
 }

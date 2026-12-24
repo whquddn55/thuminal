@@ -166,6 +166,7 @@ async fn start(number: u32) -> (Arc<Host>, std::net::SocketAddr, String) {
         codecs: Arc::new(OpenH264),
         audio: Some((Arc::new(Hum), Arc::new(Opus))),
         secure_attention: true,
+        folders: Arc::new(|_| None),
     });
     let id = Identity::generate().unwrap();
     let endpoint = id.listen("127.0.0.1:0".parse().unwrap()).unwrap();

@@ -97,6 +97,8 @@ pub struct Can {
     pub fit: bool,
     pub audio: bool,
     pub secure_attention: bool,
+    /// 끌어 놓은 파일을 받는다
+    pub files: bool,
 }
 
 pub async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, message: &T) -> std::io::Result<()> {
