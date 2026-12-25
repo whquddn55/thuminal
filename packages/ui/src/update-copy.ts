@@ -31,7 +31,7 @@ export function hostUpdateLabel(u: AppUpdateStatus | undefined, state: RemoteHos
       if (state !== "connected") return `${u.version ?? "새 버전"} 버전으로 다시 켜지는 중…`;
       return `${u.version ?? "새 버전"} 설치하는 중… 그 컴퓨터 화면에서 암호나 관리자 승인을 물을 수 있어요.`;
     case "failed":
-      return `업데이트하지 못했어요: ${u.error ?? "까닭을 알 수 없어요"}`;
+      return u.error || "업데이트하지 못했어요";
     default:
       return null;
   }
