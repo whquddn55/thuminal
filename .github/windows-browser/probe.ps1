@@ -91,6 +91,9 @@ try {
   [Probe]::SetForegroundWindow($app.MainWindowHandle) | Out-Null
   Start-Sleep 10
   (Shot "1-start").Dispose()
+  # 처음 켜면 뜨는 설정 창이 칸을 덮는다. 닫고 시작한다
+  [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+  Start-Sleep 1
 
   # 파이프로 받으면 CLI 가 띄운 데몬이 파이프를 물려받아 끝나지 않으므로 출력은 파일로 받는다
   $cli = Start-Process (Join-Path $Bin "thuminal.exe") -ArgumentList "browser", "open", "http://127.0.0.1:8765/probe.html" -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $Out "cli.out.log") -RedirectStandardError (Join-Path $Out "cli.err.log")
