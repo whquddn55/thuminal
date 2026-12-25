@@ -1,10 +1,13 @@
 # thuminal
 
-워크트리마다 터미널과 claude 를 띄워 관리하는 macOS 앱.
+워크트리마다 터미널과 claude 를 띄워 관리하는 데스크톱 앱 (macOS · Windows · Linux).
 
 - 앱을 끄거나 업데이트해도 터미널은 데몬 밑에서 계속 돈다.
 - 재부팅 뒤에는 세션을 되살리고 `claude --resume` 으로 대화를 잇는다.
 - 터미널은 Ghostty 엔진(데몬: libghostty-vt, 앱: ghostty-vt.wasm)과 WebGL 렌더러로 그린다.
+- 같은 Tailscale 계정의 컴퓨터는 저절로 등록되어 그 컴퓨터의 터미널도 함께 쓴다.
+- 다른 컴퓨터의 화면을 별도 창에서 보고 조작한다 (원격 제어).
+- 한 컴퓨터에서 복사한 글 · 그림 · 파일을 다른 컴퓨터에서 바로 붙여 넣는다. 중앙 서버가 없다.
 
 구조는 [docs/architecture.md](docs/architecture.md).
 
