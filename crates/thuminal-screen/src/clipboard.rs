@@ -75,16 +75,14 @@ pub async fn run(paths: Paths) -> Result<(), String> {
                 Ok(_) | Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => break,
             },
-            _ = again.tick(), if waiting.is_some() => {
-                if !changes.is_empty() || !backend.ready() {
-                    continue;
-                }
-                let Some(put) = waiting.take() else { continue };
-                (put, true)
-            }
+            _ = again.tick(), if waiting.is_some() && changes.is_empty() => match waiting.take() {
+                Some(put) => (put, true),
+                None => continue,
+            },
         };
         let (to, what) = (backend.clone(), put.clone());
-        let done = tokio::task::spawn_blocking(move || write(&*to, what)).await;
+        // 다시 넣을 때는 열리는지부터 본다. 넣기는 열릴 때까지 한동안 기다리고 큰 그림은 풀기도 한다
+        let done = tokio::task::spawn_blocking(move || if late && !to.ready() { Err(ClipboardError::Busy(String::new())) } else { write(&*to, what) }).await;
         waiting = None;
         match done {
             Ok(Ok(())) if late => info!(event = "clipboard_written_late"),

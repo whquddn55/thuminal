@@ -22,6 +22,30 @@ use crate::shell::ShellIntegration;
 /// 데몬을 띄운 터미널(예: Orca 안의 셸, tmux)의 정보가 새 세션에 새지 않게 한다.
 const SCRUBBED_ENV_PREFIXES: &[&str] = &["ORCA_", "THUMINAL_", "CLAUDE_CODE_", "CLAUDECODE", "TMUX"];
 
+/// Linux AppImage 가 앱을 켜며 넣는 것. zsh 는 `ARGV0` 이 있으면 부르는 명령마다 이름을 그것으로 바꾼다
+const APPIMAGE_ENV: &[&str] = &["APPDIR", "APPIMAGE", "APPIMAGE_EXTRACT_AND_RUN", "ARGV0", "GTK_THEME", "OWD"];
+
+/// AppImage 는 앱 묶음 안을 가리키는 변수(`PYTHONHOME` · `LD_LIBRARY_PATH` · `PATH` …)도 남긴다. 그대로 물려주면 터미널에서
+/// python 이 뜨지 않고 다른 프로그램이 묶음의 라이브러리를 쓴다. 묶음 안 경로만 덜어 낸다. (바꿀 것, 지울 이름)
+fn without_appimage(vars: &BTreeMap<String, String>) -> (BTreeMap<String, String>, Vec<String>) {
+    let (mut env, mut remove) = (BTreeMap::new(), Vec::new());
+    let Some(dir) = vars.get("APPDIR").map(|d| d.trim_end_matches('/')).filter(|d| !d.is_empty()) else { return (env, remove) };
+    let inside = |p: &str| p.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    for (k, v) in vars {
+        if APPIMAGE_ENV.contains(&k.as_str()) {
+            remove.push(k.clone());
+        } else if v.split(':').any(inside) {
+            let kept: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
+            if kept.is_empty() {
+                remove.push(k.clone());
+            } else {
+                env.insert(k.clone(), kept.join(":"));
+            }
+        }
+    }
+    (env, remove)
+}
+
 /// `SendKeys` 의 한 걸음이 기다릴 수 있는 가장 긴 때
 const KEY_WAIT_MAX_MS: u32 = 2_000;
 
@@ -599,13 +623,12 @@ impl Manager {
     }
 
     /// 데몬이 띄우는 프로세스(세션 · `exec`)의 환경: 바깥에서 물려받은 `THUMINAL_*` 등은 지우고 ([`SCRUBBED_ENV_PREFIXES`]),
-    /// 안의 CLI 가 이 데몬에 붙게 소켓 · 데이터 폴더 · CLI 경로를 넣는다. (넣을 것, 지울 이름)
+    /// AppImage 가 넣은 것을 걷어 내고 ([`without_appimage`]), 안의 CLI 가 이 데몬에 붙게 소켓 · 데이터 폴더 · CLI 경로를 넣는다.
+    /// (넣을 것, 지울 이름)
     pub(crate) fn child_env(&self) -> (BTreeMap<String, String>, Vec<String>) {
-        let env_remove = std::env::vars_os()
-            .map(|(k, _)| k.to_string_lossy().into_owned())
-            .filter(|k| SCRUBBED_ENV_PREFIXES.iter().any(|p| k.starts_with(p)))
-            .collect();
-        let mut env = BTreeMap::new();
+        let vars = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();
+        let (mut env, mut env_remove) = without_appimage(&vars);
+        env_remove.extend(vars.into_keys().filter(|k| SCRUBBED_ENV_PREFIXES.iter().any(|p| k.starts_with(p))));
         env.insert("THUMINAL_SOCKET".into(), self.socket.to_string_lossy().into_owned());
         // 위에서 바깥의 THUMINAL_* 를 지우므로 넘기지 않으면 기본 폴더의 다른 데몬을 찾는다
         if let Some(home) = self.socket.parent() {
@@ -1646,6 +1669,28 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminals_do_not_see_the_appimage() {
+        let vars = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let mount = [
+            ("APPDIR", "/tmp/.mount_thuAb1"),
+            ("ARGV0", "./thuminal.AppImage"),
+            ("GTK_THEME", "Adwaita:light"),
+            ("LD_LIBRARY_PATH", "/tmp/.mount_thuAb1/usr/lib/:/tmp/.mount_thuAb1/lib64/:"),
+            ("PATH", "/tmp/.mount_thuAb1/usr/bin/:/tmp/.mount_thuAb1/usr/sbin/:/home/u/bin:/usr/bin"),
+            ("PYTHONHOME", "/tmp/.mount_thuAb1/usr/"),
+            ("XDG_DATA_DIRS", "/tmp/.mount_thuAb1/usr/share:/usr/share:"),
+        ];
+        let mut all = vars(&mount);
+        all.extend(vars(&[("HOME", "/home/u"), ("NEAR", "/tmp/.mount_thuAb12/usr"), ("EMPTY", "a::b")]));
+        let (env, remove) = without_appimage(&all);
+        assert_eq!(env, vars(&[("PATH", "/home/u/bin:/usr/bin"), ("XDG_DATA_DIRS", "/usr/share")]));
+        assert_eq!(remove, ["APPDIR", "ARGV0", "GTK_THEME", "LD_LIBRARY_PATH", "PYTHONHOME"]);
+        // AppImage 가 아니면 사용자 것이라 두고 본다
+        all.remove("APPDIR");
+        assert_eq!(without_appimage(&all), Default::default());
+    }
 
     #[test]
     fn restored_command_drops_conversation_args() {
