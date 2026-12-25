@@ -16,7 +16,7 @@ async function boot() {
   const host = new TauriHostApi();
   // 글꼴 보통 굵기 면은 렌더러가 글자 그림판을 만들기 전에 등록해 둔다 (글꼴 · 크기는 설정창에서 바꾼다)
   await Promise.all([bootTrack("엔진 불러오는 중", engines.load()), bootTrack("글꼴 불러오는 중", registerTerminalFonts(host, loadTerminalFont().family))]);
-  const services: Services = { host, engines, renderer: webglRenderer, scrollback: 10_000 };
+  const services: Services = { host, engines, renderer: webglRenderer, scrollback: 10_000, turnOnDefaults: import.meta.env.PROD };
   createRoot(document.getElementById("root")!).render(<App services={services} />);
 }
 

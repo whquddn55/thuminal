@@ -780,6 +780,7 @@ pub fn run() {
             app.set_menu(app_menu(app.handle())?)?;
             notify::init(app.handle());
             update::manage(app.handle());
+            tauri::async_runtime::spawn(update::watch(app.handle().clone()));
             // 설치 글꼴 목록을 미리 읽어 둔다 (화면이 시작하자마자 터미널 글꼴을 찾는다)
             std::thread::spawn(|| {
                 let _ = fonts();

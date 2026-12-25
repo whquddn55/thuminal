@@ -10,7 +10,7 @@ use thuminal_daemon::tailnet::{Node, Path, ReadFuture, Snapshot, Tailnet};
 use thuminal_daemon::{Daemon, DaemonConfig};
 use thuminal_engine_ghostty::GhosttyFactory;
 use thuminal_protocol::paths::Paths;
-use thuminal_protocol::{CLIENT_HEADER, Event, RemoteStatus, Request, Response, TailnetHost, TailnetHostState};
+use thuminal_protocol::{AppUpdatePhase, AppUpdateStatus, CLIENT_HEADER, Event, RemoteStatus, Request, Response, TailnetHost, TailnetHostState};
 use thuminal_pty_portable::PortablePty;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -185,7 +185,8 @@ async fn others_need_the_token() {
         assert_eq!(c.get("/api/summary", &[(CLIENT_HEADER, "test")]).await.0, 401, "{why}");
         assert_eq!(c.get("/api/peers", &[(CLIENT_HEADER, "test")]).await.0, 401, "{why}");
         // 옛 토큰은 아직 받는다
-        assert!(Client::connect_ws(&c.base(), &c.token(), "desktop").await.is_ok(), "{why}");
+        let by_token = Client::connect_ws(&c.base(), &c.token(), "desktop").await.expect(why);
+        assert!(by_token.request(Request::UpdateApp).await.is_err(), "{why}: 토큰만으로는 업데이트를 시키지 못한다");
         assert_eq!(status(&c.local).await.tailnet_error.is_some(), failed, "{why}");
     });
     futures_util::future::join_all(runs).await;
@@ -240,6 +241,54 @@ async fn ticket_needs_the_account_too() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     hosts(&c.local, true).await;
     assert_eq!(c.get(&format!("/api/fonts?family=x&token={ticket}"), &[]).await.0, 401, "표만으로는 열리지 않는다");
+}
+
+async fn update(c: &Client, r: Request) -> Result<AppUpdateStatus, ClientError> {
+    c.request(r).await.map(|r| match r {
+        Response::AppUpdate { update } => update,
+        r => panic!("다른 답: {r:?}"),
+    })
+}
+
+/// 다른 컴퓨터가 부탁하면 이 컴퓨터의 앱이 받고, 진행이 부탁한 쪽에 간다. 계정으로 확인한 상대만 부탁할 수 있다
+#[tokio::test(flavor = "multi_thread")]
+async fn updates_the_app_of_another_computer() {
+    let c = Computer::start(free_port(), net(node("me", 1), vec![node("me", 1), node("mac", 1)])).await;
+    let far = Client::connect_ws(&c.base(), "", "desktop").await.unwrap();
+    let why = update(&far, Request::UpdateApp).await.unwrap_err().to_string();
+    assert!(why.contains("한 번도 켜지 않아"), "앱이 온 적이 없으면 켤 자리를 모른다: {why}");
+
+    let app = Client::connect(&Paths::new(c.dir.path()), "desktop").await.unwrap();
+    let here = |v: &str| Request::AppHere { version: v.into(), exe: "/no/such/app".into() };
+    assert_eq!(update(&app, here("0.4.0")).await.unwrap().phase, AppUpdatePhase::Idle);
+    // 멀리서 제가 앱이라고 하거나 진행을 꾸미지 못한다
+    let progress = |phase, percent| Request::AppUpdateProgress { phase, version: Some("0.4.1".into()), percent, error: None };
+    assert!(update(&far, here("9.9.9")).await.is_err());
+    assert!(far.request(progress(AppUpdatePhase::Latest, None)).await.is_err());
+
+    let (mut app_events, mut far_events) = (app.events(), far.events());
+    let asked = update(&far, Request::UpdateApp).await.unwrap();
+    assert_eq!((asked.phase, asked.app.as_deref()), (AppUpdatePhase::Waiting, Some("0.4.0")));
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, async { while app_events.recv().await.unwrap() != Event::AppUpdateWanted {} }).await.expect("앱에 닿지 않았다");
+    app.request(progress(AppUpdatePhase::Downloading, Some(40))).await.unwrap();
+    let seen = async {
+        loop {
+            if let Event::AppUpdateChanged { update } = far_events.recv().await.unwrap()
+                && update.percent == Some(40)
+            {
+                break update;
+            }
+        }
+    };
+    assert_eq!(tokio::time::timeout(limit, seen).await.expect("진행이 오지 않았다").version.as_deref(), Some("0.4.1"));
+
+    // 설치하러 앱이 끝났다가 새 버전으로 온다
+    app.request(progress(AppUpdatePhase::Installing, None)).await.unwrap();
+    drop(app);
+    let app = Client::connect(&Paths::new(c.dir.path()), "desktop").await.unwrap();
+    assert_eq!(update(&app, here("0.4.1")).await.unwrap().phase, AppUpdatePhase::Latest);
+    assert_eq!(update(&far, Request::GetAppUpdate).await.unwrap().app.as_deref(), Some("0.4.1"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

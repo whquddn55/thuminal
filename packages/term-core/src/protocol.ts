@@ -331,6 +331,8 @@ export const ACCESS_PROTOCOL_MINOR = 32;
 export const SCREEN_LOCK_PROTOCOL_MINOR = 31;
 /** 데몬이 글 · 키를 틈을 두고 끝까지 넣어 주는(`send_keys`) 부 버전 */
 export const KEYS_PROTOCOL_MINOR = 26;
+/** 앱 원격 업데이트(`update_app`)와 Windows 방화벽 허용 묻기(`screen_access` 의 `inbound`)를 아는 데몬 */
+export const APP_UPDATE_PROTOCOL_MINOR = 33;
 
 /** `send_keys` 의 한 걸음: 글을 넣고 다음 것까지 `wait_ms` 만큼 기다린다 */
 export interface KeyStep {
@@ -650,6 +652,8 @@ export type DaemonEvent =
   | { type: "clipboard_changed"; head: number }
   /** 받는 중인 클립보드 기록의 진행 (부 버전 29) */
   | { type: "clip_progress"; id: number; received: number; size: number }
+  /** 그 컴퓨터 앱의 업데이트가 나아갔다 (부 버전 33) */
+  | { type: "app_update_changed"; update: AppUpdateStatus }
   /** 앱 껍데기가 데몬에 다시 붙었다 (데몬이 다시 떴다). 세션 목록을 다시 읽고 다시 붙는다 */
   | { type: "daemon_reconnected" };
 
@@ -827,6 +831,21 @@ export interface ScreenLock {
   notice?: string | null;
   /** 켜졌지만 안 되는 것과 그 까닭 */
   problem?: string | null;
+}
+
+/** waiting: 앱이 켜지기를 기다린다 · latest: 이미 최신이거나 업데이트를 마쳤다 */
+export type AppUpdatePhase = "idle" | "waiting" | "checking" | "downloading" | "installing" | "latest" | "failed";
+
+/** 그 컴퓨터 앱의 업데이트 (`update_app` · `get_app_update`, 부 버전 33) */
+export interface AppUpdateStatus {
+  /** 그 컴퓨터에 깔린 앱 버전. 앱을 켠 적이 없으면 없다 */
+  app?: string | null;
+  phase: AppUpdatePhase;
+  /** 받고 있는 버전 */
+  version?: string | null;
+  percent?: number | null;
+  /** 실패한 까닭 */
+  error?: string | null;
 }
 
 export type ClipKind = "text" | "image" | "files";

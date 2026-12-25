@@ -46,6 +46,8 @@ pub trait ScreenHelper: Send + Sync + 'static {
 
 /// 권한을 묻는 도우미가 답할 때까지
 const ACCESS: Duration = Duration::from_secs(10);
+/// 관리자 승인 창에서 사용자가 고를 때까지
+const APPROVE: Duration = Duration::from_secs(180);
 
 /// 도우미를 띄우는 명령.
 ///
@@ -124,10 +126,11 @@ impl ScreenHelper for UserHelper {
             match ask {
                 Some(ScreenGrant::Screen) => cmd.args(["--ask", "screen"]),
                 Some(ScreenGrant::Input) => cmd.args(["--ask", "input"]),
+                Some(ScreenGrant::Inbound) => cmd.args(["--ask", "inbound"]),
                 None => &mut cmd,
             };
             cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-            let ended = tokio::time::timeout(ACCESS, cmd.status()).await;
+            let ended = tokio::time::timeout(if ask == Some(ScreenGrant::Inbound) { APPROVE } else { ACCESS }, cmd.status()).await;
             let text = std::fs::read(&out);
             let _ = std::fs::remove_file(&out);
             let access = text.ok().and_then(|t| serde_json::from_slice::<ScreenAccess>(&t).ok());

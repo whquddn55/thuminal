@@ -1,7 +1,7 @@
-//! Tailscale 로 들어오는 연결을 Windows 방화벽이 받아 주나. 읽기만 한다 (규칙을 넣으려면 관리자여야 한다).
+//! Tailscale 로 들어오는 연결을 Windows 방화벽이 받아 주나. 읽기만 한다 (규칙은 관리자 승인을 받아 thuminal-screen-service 가 넣는다).
 //!
-//! 보통은 Tailscale 이 제 주소로 오는 것을 모두 받는 규칙(`Tailscale-In`)을 넣어 두어 된다. 그 규칙이 없거나 어댑터의 네트워크
-//! 종류와 맞지 않으면 처음 연결할 때 Windows 가 묻고, 거기서 취소하면 막는 규칙이 남는다.
+//! 보통은 Tailscale 이 제 주소로 오는 것을 모두 받는 규칙(`Tailscale-In`)을 넣어 두어 된다. 그래도 처음 문을 여는 프로그램을 보면
+//! Windows 가 물을 수 있고, 답할 때까지(그리고 거기서 취소하면) 그 실행 파일을 막는 규칙이 이긴다. 데몬(TCP)과 화면 도우미(UDP)를 다 본다.
 
 use std::net::Ipv4Addr;
 
@@ -21,6 +21,7 @@ use windows::core::{GUID, Interface};
 use crate::system::{com, failed};
 
 const ANY: i32 = 256;
+const TCP: i32 = 6;
 const UDP: i32 = 17;
 
 /// 켜져 있는, 들어오는 쪽 규칙 하나
@@ -36,11 +37,12 @@ struct Rule {
     remote: String,
 }
 
-/// 이 프로그램이 Tailscale 주소에서 여는 문에 다른 컴퓨터가 닿나. Tailscale 이 꺼져 있으면 모른다(`None`)
+/// 이 프로그램과 옆의 데몬이 Tailscale 주소에서 여는 문에 다른 컴퓨터가 닿나. Tailscale 이 꺼져 있으면 모른다(`None`)
 pub fn lets_tailscale_in() -> Result<Option<bool>> {
     com();
     let Some((address, network)) = tailscale() else { return Ok(None) };
-    let program = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let me = std::env::current_exe().unwrap_or_default();
+    let daemon = me.with_file_name("thuminald.exe");
     // SAFETY: COM 은 위에서 준비했고, 받은 개체는 이 함수 안에서만 쓴다
     unsafe {
         let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_ALL).map_err(failed("방화벽을 읽지 못했다"))?;
@@ -55,12 +57,13 @@ pub fn lets_tailscale_in() -> Result<Option<bool>> {
             }
         }
         let rules = rules(&policy).map_err(failed("방화벽 규칙을 읽지 못했다"))?;
-        Ok(Some(judge(&rules, address, profiles, &program)))
+        let open = |program: &std::path::Path, protocol| judge(&rules, address, profiles, &program.display().to_string(), protocol);
+        Ok(Some(open(&me, UDP) && (!daemon.is_file() || open(&daemon, TCP))))
     }
 }
 
 /// 막는 규칙이 받는 규칙을 이긴다. 맞는 규칙이 없으면 막는다
-fn judge(rules: &[Rule], address: Ipv4Addr, profiles: i32, program: &str) -> bool {
+fn judge(rules: &[Rule], address: Ipv4Addr, profiles: i32, program: &str, protocol: i32) -> bool {
     let whole = |s: &str| s.is_empty() || s == "*";
     let here = |s: &str| {
         whole(s)
@@ -71,7 +74,7 @@ fn judge(rules: &[Rule], address: Ipv4Addr, profiles: i32, program: &str) -> boo
     };
     let mut fits = rules
         .iter()
-        .filter(|r| r.profiles & profiles != 0 && matches!(r.protocol, ANY | UDP) && r.service.is_empty())
+        .filter(|r| r.profiles & profiles != 0 && (r.protocol == ANY || r.protocol == protocol) && r.service.is_empty())
         .filter(|r| r.program.is_empty() || r.program.eq_ignore_ascii_case(program))
         .filter(|r| here(&r.local))
         .peekable();
@@ -178,12 +181,12 @@ mod tests {
 
     #[test]
     fn the_rule_tailscale_adds_is_enough() {
-        let judge = |rules: &[Rule]| judge(rules, ME, PRIVATE, r"C:\a\thuminal-screen.exe");
+        let judge = |rules: &[Rule]| judge(rules, ME, PRIVATE, r"C:\a\thuminal-screen.exe", UDP);
         assert!(judge(&[tailscale_in()]));
         assert!(!judge(&[]), "규칙이 없으면 Windows 가 묻는다");
         assert!(!judge(&[Rule { profiles: 4, ..tailscale_in() }]), "공용 네트워크에만 듣는 규칙");
         assert!(!judge(&[Rule { local: "100.80.9.9".into(), ..tailscale_in() }]), "다른 주소의 규칙");
-        assert!(!judge(&[Rule { protocol: 6, ..tailscale_in() }]), "TCP 만 받는 규칙");
+        assert!(!judge(&[Rule { protocol: TCP, ..tailscale_in() }]), "TCP 만 받는 규칙");
         assert!(!judge(&[Rule { program: r"C:\b.exe".into(), ..tailscale_in() }]), "다른 프로그램의 규칙");
         // 처음 물을 때 취소하면 남는 규칙
         let refused = Rule { allow: false, protocol: UDP, profiles: 7, program: r"c:\A\Thuminal-Screen.exe".into(), ..Default::default() };

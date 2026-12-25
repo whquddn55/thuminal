@@ -4,6 +4,7 @@
 
 import type {
   AgentChat,
+  AppUpdateStatus,
   AgentSession,
   BranchCompare,
   ChatControlOp,
@@ -540,6 +541,8 @@ export interface HostApi {
   readonly hostId?: string;
   /** Dock 배지 숫자 (0 이면 지운다) */
   setBadge?(count: number): Promise<void>;
+  /** 이 HostApi 가 가리키는 컴퓨터의 앱을 원격으로 업데이트하기 (데몬 부 버전 `APP_UPDATE_PROTOCOL_MINOR` 부터) */
+  readonly appUpdate?: AppUpdateApi;
   /** 앱 업데이트 (데스크톱 껍데기의 로컬 HostApi 만) */
   readonly updates?: UpdatesApi;
   /** 데몬 이벤트 구독. 돌려준 함수로 끊는다 */
@@ -558,6 +561,13 @@ export interface AppUpdate {
 
 /** 업데이트 설치 진행. 내려받는 동안 download 가 여러 번, 다 받으면 install 이 한 번 온다 */
 export type UpdateProgress = { phase: "download"; downloaded: number; total: number | null } | { phase: "install" };
+
+/** 그 컴퓨터의 앱이 스스로 새 버전을 받아 설치하고 다시 켜지게 한다. 진행은 `app_update_changed` 로 온다 */
+export interface AppUpdateApi {
+  status(): Promise<AppUpdateStatus>;
+  /** 하는 중이면 지금 상태를 준다. 앱이 꺼져 있으면 데몬이 켠다 */
+  start(): Promise<AppUpdateStatus>;
+}
 
 /** 앱 업데이트: GitHub Release 의 latest.json 을 보고, 서명을 확인해 설치한다 */
 export interface UpdatesApi {

@@ -7,6 +7,8 @@
 //! 자기 것과 다를 때만 데몬을 다시 시작한다.
 //!
 //! - 빌드 폴더 안 차림은 데몬이 리소스를 찾는 자리(실행 파일 옆 `claude-plugin`)와 맞춘다. 데몬은 세션에 옆의 CLI 를 넘기고, 원격 제어 도우미도 옆의 것을 띄운다.
+//! - Windows 는 빌드마다 폴더를 나누지 않고 늘 `runtime/daemon/` 에 둔다. 방화벽이 실행 파일의 자리로 허용을 기억해, 자리가 바뀌면
+//!   업데이트할 때마다 다시 묻고 그 컴퓨터 앞에서 허용할 때까지 다른 컴퓨터의 연결을 막는다. 도는 옛 데몬은 이름을 비켜 두고 새것을 넣는다.
 //! - 웹 화면은 데몬 빌드 id 해시에 들지 않아 빌드 폴더에 두면 웹 화면만 바뀐 업데이트가 닿지 않는다.
 //!   그래서 고정 폴더 `runtime/web` 에 두고 앱 버전이 바뀌면 바꿔 끼운다 (데몬은 요청마다 이 폴더에서 읽는다).
 //! - 쓰지 않는 옛 빌드 폴더는 새 데몬이 시작할 때 지운다 (thuminald `prune_runtime`. 데몬 동작이라 데몬 빌드 id 에 드는 쪽에 둔다).
@@ -23,6 +25,8 @@ const TOOLS: [&str; 2] = ["thuminal", "thuminal-screen"];
 const SCREEN_APP: &str = "thuminal-screen.app";
 /// `runtime/web` 을 채운 앱 버전
 const WEB_VERSION: &str = ".version";
+/// 고정 폴더에 든 데몬의 빌드 id
+const BUILD: &str = ".build";
 
 fn exe(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
@@ -68,6 +72,10 @@ pub fn prepare_daemon(paths: &Paths) -> PathBuf {
 /// 빌드 폴더를 만든다. 이미 다 복사돼 있으면 그대로 쓴다
 fn stage(paths: &Paths, src: &Path) -> std::io::Result<PathBuf> {
     let root = paths.runtime();
+    if cfg!(windows) {
+        let dir = root.join("daemon");
+        return restage(&dir, src, thuminal_protocol::DAEMON_BUILD).map(|_| dir);
+    }
     let dir = root.join(thuminal_protocol::DAEMON_BUILD);
     if dir.join(READY).is_file() {
         refresh_tools(&dir, src);
@@ -108,6 +116,36 @@ fn stage(paths: &Paths, src: &Path) -> std::io::Result<PathBuf> {
     }
     tracing::info!(event = "daemon_staged", dir = %dir.display());
     Ok(dir)
+}
+
+/// 고정 폴더(`dir`)의 것을 이 앱의 것으로 바꿔 끼운다. 이미 이 빌드면 CLI 와 원격 제어만 맞춘다
+fn restage(dir: &Path, src: &Path, build: &str) -> std::io::Result<()> {
+    let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    // 그 폴더의 CLI 가 데몬을 띄우려 부른 것이다. 옆에 있는 것을 그대로 쓴다
+    if same(dir, src) {
+        return Ok(());
+    }
+    if dir.join(READY).is_file() && std::fs::read_to_string(dir.join(BUILD)).is_ok_and(|b| b == build) {
+        refresh_tools(dir, src);
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    // 반쯤 바꾼 채 끊기면 다음에 처음부터 다시 한다
+    let _ = std::fs::remove_file(dir.join(READY));
+    for name in ["thuminald"].into_iter().chain(TOOLS).map(exe) {
+        if !refresh_tool(dir, src, &name) {
+            return Err(std::io::Error::other(format!("{name} 을 바꾸지 못했다")));
+        }
+    }
+    if let Some(plugin) = bundled_resource(src, "claude-plugin", ".claude-plugin/plugin.json") {
+        let dest = dir.join("claude-plugin");
+        let _ = std::fs::remove_dir_all(&dest);
+        copy_dir(&plugin, &dest)?;
+    }
+    std::fs::write(dir.join(BUILD), build)?;
+    std::fs::write(dir.join(READY), env!("CARGO_PKG_VERSION"))?;
+    tracing::info!(event = "daemon_staged", dir = %dir.display());
+    Ok(())
 }
 
 /// 빌드 폴더의 CLI 와 원격 제어를 이 앱의 것으로 바꿔 끼운다. 세션 안 CLI(상태 줄 · 훅 · `THUMINAL_CLI`)와 화면 도우미는
@@ -267,6 +305,46 @@ mod tests {
         std::fs::write(src.join(exe("thuminal")), "newer").unwrap();
         refresh_tools(&dir, &src);
         assert_eq!(std::fs::read_to_string(dir.join(exe("thuminal"))).unwrap(), "new");
+    }
+
+    #[test]
+    fn keeps_the_daemon_in_one_place() {
+        let t = tempfile::tempdir().unwrap();
+        let (dir, src) = (t.path().join("runtime/daemon"), t.path().join("app"));
+        let read = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap();
+        let put = |text: &str| {
+            std::fs::create_dir_all(src.join("claude-plugin/.claude-plugin")).unwrap();
+            for name in ["thuminald", "thuminal", "thuminal-screen"] {
+                std::fs::write(src.join(exe(name)), text).unwrap();
+            }
+            std::fs::write(src.join("claude-plugin/.claude-plugin/plugin.json"), text).unwrap();
+        };
+        put("one");
+        restage(&dir, &src, "b1").unwrap();
+        assert_eq!((read(&exe("thuminald")), read("claude-plugin/.claude-plugin/plugin.json")), ("one".into(), "one".into()));
+        std::fs::write(dir.join("claude-plugin/gone"), "x").unwrap();
+        // 같은 빌드면 데몬을 건드리지 않는다
+        put("two");
+        restage(&dir, &src, "b1").unwrap();
+        assert_eq!(read(&exe("thuminald")), "one");
+        // 다른 빌드면 같은 자리에서 바꾼다. 지금 도는 것이 있어도 된다
+        #[cfg(windows)]
+        let mut running = {
+            std::fs::copy(std::env::var("COMSPEC").unwrap(), dir.join("thuminald.exe")).unwrap();
+            std::process::Command::new(dir.join("thuminald.exe")).args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap()
+        };
+        restage(&dir, &src, "b2").unwrap();
+        assert_eq!((read(&exe("thuminald")), read(&exe("thuminal")), read(BUILD)), ("two".into(), "two".into(), "b2".into()));
+        assert!(!dir.join("claude-plugin/gone").exists());
+        #[cfg(windows)]
+        {
+            assert!(running.try_wait().unwrap().is_none(), "돌던 것이 끝났다");
+            running.kill().unwrap();
+            running.wait().unwrap();
+        }
+        // 그 폴더의 CLI 가 부르면 제 것을 제 위에 복사하지 않는다
+        restage(&dir, &dir, "b3").unwrap();
+        assert_eq!((read(&exe("thuminald")), read(BUILD)), ("two".into(), "b2".into()));
     }
 
     #[test]

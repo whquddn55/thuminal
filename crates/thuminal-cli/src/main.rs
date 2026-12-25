@@ -12,6 +12,7 @@ mod layout;
 mod profile;
 mod remote;
 mod tickets;
+mod update;
 mod workspace;
 
 use std::collections::BTreeMap;
@@ -72,6 +73,8 @@ enum Command {
     /// 앱에 등록한 다른 컴퓨터 (`--host` 로 고른다)
     #[command(subcommand)]
     Host(HostCmd),
+    /// 앱을 최신 버전으로 업데이트한다. `--host <컴퓨터>` 와 쓰면 그 컴퓨터의 앱이 받아 설치하고 다시 켜진다 (꺼져 있으면 켠다)
+    Update,
     /// 명령 한 줄을 실행하고 출력과 종료 코드를 그대로 돌려받는다. `--host` 와 쓰면 ssh 로 명령 하나 돌리기와 같다.
     /// 시간이 넘으면 종료 코드 124
     Run {
@@ -1062,6 +1065,7 @@ async fn run(cli: Cli) -> Res<ExitCode> {
         Command::Clip(cmd) => clip::run(&connect().await?, cmd).await?,
         Command::Host(HostCmd::Ls { json }) => host_ls(json).await?,
         Command::Host(HostCmd::Wake { name }) => host_wake(&name).await?,
+        Command::Update => update::run().await?,
         Command::Run { cwd, timeout, stdin, json, command } => return run_command(cwd, timeout, stdin, json, command).await,
         Command::Ps { all, json } => ps(&connect().await?, all, json).await?,
         Command::Term(cmd) => return term(cmd).await,

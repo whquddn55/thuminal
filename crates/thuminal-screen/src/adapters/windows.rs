@@ -30,7 +30,13 @@ pub fn audio() -> Option<Arc<dyn AudioSource>> {
 }
 
 /// 화면 · 입력은 따로 허락받지 않고, 다른 컴퓨터의 연결을 방화벽이 받아 줘야 한다
-pub fn permissions(_ask: Option<ScreenGrant>) -> ScreenAccess {
+pub fn permissions(ask: Option<ScreenGrant>) -> ScreenAccess {
+    if ask == Some(ScreenGrant::Inbound) {
+        let asked = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string()).and_then(|rt| rt.block_on(thuminal_screen_service::ask_inbound()));
+        if let Err(e) = asked {
+            eprintln!("{e}");
+        }
+    }
     let inbound = thuminal_screen_windows::lets_tailscale_in().unwrap_or_else(|e| {
         eprintln!("{e}");
         None

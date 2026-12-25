@@ -99,8 +99,9 @@ const NO_TAILSCALE: i32 = 11;
 const FILES: i32 = 12;
 const SERVICE: i32 = 13;
 const SILENT: i32 = 14;
+pub(crate) const FIREWALL: i32 = 15;
 
-fn trouble(code: i32) -> impl Fn(String) -> Trouble {
+pub(crate) fn trouble(code: i32) -> impl Fn(String) -> Trouble {
     move |detail| Trouble { code, detail }
 }
 
@@ -111,6 +112,7 @@ fn explain(code: u32) -> String {
         FILES => "Program Files 폴더에 파일을 쓰지 못했어요".into(),
         SERVICE => "Windows 서비스를 등록하지 못했어요".into(),
         SILENT => "Windows 서비스가 시작되지 않았어요".into(),
+        FIREWALL => "Windows 방화벽 규칙을 바꾸지 못했어요".into(),
         n => format!("알 수 없는 까닭으로 실패했어요 ({n})"),
     }
 }
@@ -170,7 +172,7 @@ pub fn uninstall() -> Result<(), Trouble> {
     remove(&dir).map_err(trouble(FILES))
 }
 
-fn elevated() -> Result<(), Trouble> {
+pub(crate) fn elevated() -> Result<(), Trouble> {
     match Token::of_this_process() {
         Ok(t) if t.is_elevated() => Ok(()),
         _ => Err(trouble(NOT_ADMIN)("관리자 권한이 아니다".into())),
@@ -276,7 +278,7 @@ fn remove(dir: &Path) -> Result<(), String> {
     retry(|| fs::remove_dir_all(dir)).map_err(text)
 }
 
-fn system_folder() -> Result<PathBuf, String> {
+pub(crate) fn system_folder() -> Result<PathBuf, String> {
     let mut room = [0u16; 260];
     // SAFETY: 길이를 함께 넘긴다
     let n = unsafe { GetSystemDirectoryW(Some(&mut room)) } as usize;
@@ -445,7 +447,7 @@ fn block_on<T>(f: impl Future<Output = T>) -> Result<T, String> {
 }
 
 /// 관리자 승인 창을 띄우고, 승인받아 돈 것이 끝날 때까지 기다린다
-async fn elevate(exe: PathBuf, args: PCWSTR) -> Result<(), String> {
+pub(crate) async fn elevate(exe: PathBuf, args: PCWSTR) -> Result<(), String> {
     let args = args.0 as usize;
     let code = tokio::task::spawn_blocking(move || {
         let file = wide(&exe);

@@ -22,6 +22,8 @@ mod address;
 #[cfg(windows)]
 mod attention;
 #[cfg(windows)]
+mod inbound;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod launch;
@@ -36,6 +38,8 @@ pub mod token;
 #[cfg(windows)]
 pub mod trust;
 
+#[cfg(windows)]
+pub use inbound::{allow_inbound, ask_inbound};
 #[cfg(windows)]
 pub use install::{Trouble, disable, enable, install, status, uninstall};
 #[cfg(windows)]

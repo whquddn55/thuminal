@@ -10,6 +10,9 @@
 //! 다시 시작한 앱이 떠 있는 데몬의 빌드 id 를 보고 다를 때만 세션을 남긴 채 다시 시작한다 (`replace_stale_daemon`).
 //! 그때는 세션이 화면 저장본으로 되살아나고 claude 는 `--resume` 으로 이어지지만, 터미널 안에서 돌던 프로세스는 다시 시작해야 한다.
 //!
+//! 다른 컴퓨터가 부탁한 업데이트(`watch`)도 같은 길로 받는다. 부탁은 데몬이 전하고(daemon `app_update.rs`), 진행을 데몬에 알리면 데몬이
+//! 부탁한 쪽과 이 앱 화면에 퍼뜨린다. 앞에 사람이 없으므로 묻지 않고, Linux deb 는 암호 없는 sudo 가 되면 그것으로 설치한다.
+//!
 //! 업데이트를 묻기 전에 이번 버전의 데몬 빌드 id(Release 에 함께 올리는 `daemon-build.json`)와 떠 있는 데몬의 빌드 id 를
 //! 견줘 데몬이 다시 시작되는지 알려 준다. 데몬 코드가 그대로인 업데이트에서 터미널이 끊긴다고 겁주지 않기 위해서다.
 
@@ -18,6 +21,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
+use thuminal_client::Client;
+use thuminal_protocol::{APP_UPDATE_PROTOCOL_MINOR, AppUpdatePhase as Phase, Event, Request, Response};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::Mutex;
 
@@ -141,6 +146,117 @@ pub async fn update_install(app: AppHandle, pending: State<'_, Pending>, progres
 
 pub fn manage(app: &AppHandle) {
     app.manage(Pending::default());
+}
+
+/// 로컬 데몬에 이 컴퓨터의 앱이라고 알리고, 다른 컴퓨터가 부탁한 업데이트를 한다. 데몬에 다시 붙을 때마다 새로 알린다
+pub async fn watch(app: AppHandle) {
+    let state = app.state::<AppState>();
+    loop {
+        let client = state.client.lock().await.clone().filter(|c| !c.is_closed());
+        if let Some(c) = client.filter(|c| c.hello().is_some_and(|(_, _, minor)| minor >= APP_UPDATE_PROTOCOL_MINOR)) {
+            let mut events = c.events();
+            let here = Request::AppHere { version: env!("CARGO_PKG_VERSION").into(), exe: place() };
+            let mut wanted = matches!(c.request(here).await, Ok(Response::AppUpdate { update }) if update.phase == Phase::Waiting);
+            loop {
+                if std::mem::take(&mut wanted) {
+                    asked(&app, &c).await;
+                }
+                tokio::select! {
+                    e = events.recv() => match e {
+                        Ok(Event::AppUpdateWanted) => wanted = true,
+                        Ok(_) => {}
+                        // 밀려서 놓친 것 가운데 있었을 수 있다
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            wanted = matches!(c.request(Request::GetAppUpdate).await, Ok(Response::AppUpdate { update }) if update.phase == Phase::Waiting);
+                        }
+                        Err(_) => break,
+                    },
+                    _ = c.closed() => break,
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// 앱이 꺼졌을 때 데몬이 켤 자리. AppImage 는 마운트가 아니라 그 파일이다
+fn place() -> String {
+    std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok()).map(|p| p.display().to_string()).unwrap_or_default()
+}
+
+/// 부탁받은 업데이트를 하고 앱을 다시 시작한다. 실패하면 까닭을 알리고 그대로 둔다
+async fn asked(app: &AppHandle, c: &Client) {
+    let tell = |phase, version: Option<String>, percent, error| async move {
+        let _ = c.request(Request::AppUpdateProgress { phase, version, percent, error }).await;
+    };
+    tell(Phase::Checking, None, None, None).await;
+    let done = async {
+        let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("업데이트를 확인하지 못했어요: {e}"))?;
+        let Some(update) = update else {
+            tell(Phase::Latest, None, None, None).await;
+            return Ok(false);
+        };
+        let version = Some(update.version.clone());
+        tell(Phase::Downloading, version.clone(), Some(0), None).await;
+        // 받는 쪽이 기다리지 않게 진행은 따로 보낸다
+        let (seen, mut look) = tokio::sync::watch::channel(0u8);
+        let mut got = 0u64;
+        let download = update.download(
+            |len, total| {
+                got += len as u64;
+                let percent = total.filter(|t| *t > 0).map_or(0, |t| (got * 100 / t).min(100) as u8);
+                seen.send_if_modified(|p| std::mem::replace(p, percent) != percent);
+            },
+            || {},
+        );
+        let report = async {
+            while look.changed().await.is_ok() {
+                let percent = *look.borrow_and_update();
+                tell(Phase::Downloading, version.clone(), Some(percent), None).await;
+                tokio::time::sleep(PROGRESS_EVERY).await;
+            }
+        };
+        let bytes = tokio::select! {
+            b = download => b.map_err(|e| format!("업데이트를 내려받지 못했어요: {e}"))?,
+            _ = report => unreachable!("받는 동안 보내는 쪽이 살아 있다"),
+        };
+        tell(Phase::Installing, version, None, None).await;
+        tracing::info!(event = "update_install", version = %update.version, asked = true);
+        // Windows 는 설치 프로그램을 띄우고 앱이 끝난다. 설치하는 동안 암호를 물으며 오래 멈출 수 있어 따로 돌린다
+        tokio::task::spawn_blocking(move || install_quietly(&update, &bytes)).await.map_err(|e| e.to_string())??;
+        Ok::<_, String>(true)
+    }
+    .await;
+    match done {
+        Ok(true) => app.restart(),
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!(event = "asked_update_failed", error = %e);
+            tell(Phase::Failed, None, None, Some(e)).await;
+        }
+    }
+}
+
+/// 되도록 묻지 않고 설치한다. deb 는 암호 없는 sudo 가 안 되면 그 컴퓨터 화면에 암호 창이 뜬다
+fn install_quietly(update: &Update, bytes: &[u8]) -> CmdResult<()> {
+    #[cfg(target_os = "linux")]
+    if tauri::utils::platform::bundle_type() == Some(tauri::utils::config::BundleType::Deb) && sudo_deb(bytes).is_some() {
+        return Ok(());
+    }
+    update.install(bytes).map_err(|e| format!("업데이트를 설치하지 못했어요. 그 컴퓨터에서 직접 업데이트해 주세요: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+fn sudo_deb(bytes: &[u8]) -> Option<()> {
+    let dir = tempfile::Builder::new().prefix("thuminal-update").tempdir().ok()?;
+    let file = dir.path().join("thuminal.deb");
+    std::fs::write(&file, bytes).ok()?;
+    let out = std::process::Command::new("sudo").args(["-n", "dpkg", "-i"]).arg(&file).stdin(std::process::Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        tracing::info!(event = "sudo_install_skipped", error = %String::from_utf8_lossy(&out.stderr).trim());
+        return None;
+    }
+    Some(())
 }
 
 #[cfg(test)]

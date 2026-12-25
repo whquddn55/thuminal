@@ -27,7 +27,7 @@ const APPIMAGE_ENV: &[&str] = &["APPDIR", "APPIMAGE", "APPIMAGE_EXTRACT_AND_RUN"
 
 /// AppImage 는 앱 묶음 안을 가리키는 변수(`PYTHONHOME` · `LD_LIBRARY_PATH` · `PATH` …)도 남긴다. 그대로 물려주면 터미널에서
 /// python 이 뜨지 않고 다른 프로그램이 묶음의 라이브러리를 쓴다. 묶음 안 경로만 덜어 낸다. (바꿀 것, 지울 이름)
-fn without_appimage(vars: &BTreeMap<String, String>) -> (BTreeMap<String, String>, Vec<String>) {
+pub(crate) fn without_appimage(vars: &BTreeMap<String, String>) -> (BTreeMap<String, String>, Vec<String>) {
     let (mut env, mut remove) = (BTreeMap::new(), Vec::new());
     let Some(dir) = vars.get("APPDIR").map(|d| d.trim_end_matches('/')).filter(|d| !d.is_empty()) else { return (env, remove) };
     let inside = |p: &str| p.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));

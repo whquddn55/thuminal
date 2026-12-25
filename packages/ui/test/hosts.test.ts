@@ -594,84 +594,88 @@ describe("호스트 모델", () => {
   });
 });
 
-describe("첫 실행 권한 확인", () => {
-  /** 원격 접속을 켤지 정한 적이 없고, 같은 계정에 thuminal 컴퓨터가 있는 새 설치본 */
-  async function fresh(list: Permission[] | Promise<Permission[]>, more: object = {}) {
+describe("처음 설정", () => {
+  /** 원격 접속과 클립보드 공유를 켤지 정한 적이 없는 새 설치본. `turnOnDefaults` 는 배포한 앱만 준다 */
+  async function fresh({ remote = {}, on = null as boolean | null, turnOnDefaults = true, seen = false } = {}) {
+    storage.clear();
+    if (seen) storage.set("thuminal.setup-seen", "1");
+    const st = { enabled: false, decided: false, ...remote };
+    const clip = { available: true, on, days: 30, devices: [] };
     const local = fakeHost(undefined, { sessions: [], worktrees: [], layouts: [] });
     Object.assign(local.api, {
-      permissions: { list: async () => list },
-      remote: { status: async () => ({ enabled: false, decided: false }) },
-      hosts: { onChange: () => () => undefined, found: async () => ({ hosts: [{ name: "집 맥", state: "ready" }], error: null }) },
-      ...more,
+      daemon: async () => ({ engine: "ghostty", version: "0.4.1", protocol: [1, 33] }),
+      remote: { status: async () => ({ ...st }), set: async (c: object) => ({ ...Object.assign(st, c, { decided: true }) }), screen: async () => ({ watchers: [] }) },
+      clipboard: { status: async () => ({ ...clip }), set: async (c: object) => ({ ...Object.assign(clip, c) }) },
+      hosts: { onChange: () => () => undefined, found: async () => ({ hosts: [], error: null }) },
     });
-    const root = new S.AppModel({ host: local.api, engines: {}, renderer: () => null, scrollback: 100 } as unknown as Store.AppModel["services"]);
+    const root = new S.AppModel({ host: local.api, engines: {}, renderer: () => null, scrollback: 100, turnOnDefaults } as unknown as Store.AppModel["services"]);
     await root.start({ gitStatus: false });
     await flush();
-    return { root, local };
+    return { root, st, clip };
   }
 
-  it("한 번만 보이고, 닫으면 원격 접속을 켤지 묻는다", async () => {
-    const { root } = await fresh([{ id: "screen", state: "unasked" }]);
-    expect(root.get().dialog).toEqual({ kind: "permissions" });
-    root.closePermissions();
-    await flush();
-    expect(root.get().dialog).toMatchObject({ kind: "confirm", action: "켜기" });
-    expect((await fresh([{ id: "screen", state: "unasked" }])).root.get().dialog).toBeNull();
-  });
-
-  it("모두 꺼 두어 답이 없는 컴퓨터뿐이어도 묻는다. 다른 컴퓨터가 없거나 확인하지 못한 것뿐이면 묻지 않는다", async () => {
-    const withHosts = async (hosts: { name: string; state: string }[]) => {
-      const { root, local } = await fresh([], { hosts: { onChange: () => () => undefined, found: async () => ({ hosts, error: null }) } });
-      local.emit({ type: "tailnet_hosts_changed" });
-      await flush();
-      return root.get().dialog as { body: string } | null;
-    };
-    const silent = await withHosts([{ name: "집 맥", state: "silent" }, { name: "노트북", state: "offline" }]);
-    expect(silent?.body).toContain("컴퓨터 2대(집 맥, 노트북)");
-    expect(silent?.body).toContain("그 컴퓨터의 thuminal에서도");
-    const mixed = await withHosts([{ name: "집 맥", state: "ready" }, { name: "노트북", state: "silent" }]);
-    expect(mixed?.body).toContain("컴퓨터 1대(집 맥)");
-    expect(await withHosts([])).toBeNull();
-    expect(await withHosts([{ name: "남의 PC", state: "denied" }])).toBeNull();
-  });
-
-  it("권한 → 원격 접속 → 클립보드 차례로 하나씩 묻는다", async () => {
-    let enabled = false;
-    const { root } = await fresh([{ id: "notify", state: "unasked" }], {
-      remote: { status: async () => ({ enabled, decided: enabled }), set: async (c: { enabled: boolean }) => void (enabled = c.enabled) },
-      daemon: async () => ({ engine: "ghostty", version: "0.4.0", protocol: [1, 32] }),
-      clipboard: { status: async () => ({ available: true, on: null, days: 30, devices: [{ id: "a", name: "이 컴퓨터", me: true }, { id: "b", name: "집 맥", me: false, link: "on" }] }) },
-    });
-    expect(root.get().dialog).toEqual({ kind: "permissions" });
-    root.closePermissions();
-    await flush();
-    const asked = () => root.get().dialog as { title: string; run: () => void };
-    expect(asked().title).toContain("다른 컴퓨터에서도");
-    const { run } = asked();
-    root.setDialog(null);
-    run();
-    await flush();
-    expect(asked().title).toContain("복사한 것을");
-  });
-
-  it("권한을 읽는 동안에는 다른 것을 묻지 않는다", async () => {
-    let answer: (list: Permission[]) => void = () => undefined;
-    const { root, local } = await fresh(new Promise((r) => (answer = r)));
-    local.emit({ type: "tailnet_hosts_changed" });
-    await flush();
+  it("내 기기끼리 쓰는 기능을 켜고, 무엇이 켜졌는지 한 번 보인다", async () => {
+    const { root, st, clip } = await fresh();
+    expect([st.enabled, clip.on]).toEqual([true, true]);
+    expect(root.get().clipboard?.on).toBe(true);
+    expect(root.get().dialog).toEqual({ kind: "setup" });
+    root.closeSetup();
     expect(root.get().dialog).toBeNull();
-    answer([{ id: "notify", state: "granted" }]);
-    await flush();
-    expect(root.get().dialog).toEqual({ kind: "permissions" });
+    expect(storage.get("thuminal.setup-seen")).toBe("1");
+    expect((await fresh({ seen: true })).root.get().dialog).toBeNull();
   });
 
-  it("허용할 것이 없는 컴퓨터와 읽지 못한 때, 확인하지 못한 것뿐인 때는 띄우지 않는다. 다음에 다시 본다", async () => {
-    expect((await fresh([])).root.get().dialog).toBeNull();
-    expect((await fresh([{ id: "inbound", state: "unknown" }])).root.get().dialog).toBeNull();
-    const failed = Promise.reject<Permission[]>(new Error("도우미가 없다"));
-    failed.catch(() => undefined);
-    expect((await fresh(failed)).root.get().dialog).toBeNull();
-    expect((await fresh([{ id: "notify", state: "denied" }])).root.get().dialog).toEqual({ kind: "permissions" });
+  it("직접 끈 것은 다시 켜지 않는다", async () => {
+    const off = await fresh({ remote: { decided: true } });
+    // 원격 접속을 껐으면 나눌 길이 없어 클립보드도 그대로 둔다
+    expect([off.st.enabled, off.clip.on]).toEqual([false, null]);
+    const clip = await fresh({ on: false });
+    expect([clip.st.enabled, clip.clip.on]).toEqual([true, false]);
+  });
+
+  it("개발 앱은 켜지 않는다", async () => {
+    const { st, clip } = await fresh({ turnOnDefaults: false });
+    expect([st.enabled, clip.on]).toEqual([false, null]);
+  });
+});
+
+describe("다른 컴퓨터 업데이트", () => {
+  it("옛 버전인 컴퓨터만 고르고, 부탁한 뒤 진행과 결과를 보인다", async () => {
+    const { root, child, remote } = await setup();
+    let started = 0;
+    Object.assign(remote.api, {
+      daemon: async () => ({ engine: "ghostty", version: "0.4.0", protocol: [1, 33] }),
+      appUpdate: { status: async () => ({ app: "0.4.1", phase: "idle" }), start: async () => (started++, { app: "0.4.1", phase: "waiting" }) },
+    });
+    remote.emit({ type: "daemon_reconnected" });
+    await flush();
+    const can = () => S.canUpdateHost(root.get(), root.get().remoteHosts[0]);
+    root.set({ appVersion: "0.4.1" });
+    expect(can(), "같은 버전").toBe(false);
+    root.set({ appVersion: "0.4.10" });
+    expect(can()).toBe(true);
+
+    root.confirmHostUpdates([HOST]);
+    const asked = root.get().dialog as { title: string; run: () => void };
+    expect(asked.title).toBe("집 맥 컴퓨터를 업데이트할까요?");
+    asked.run();
+    await flush();
+    expect(started).toBe(1);
+    expect(can(), "하는 중에는 또 누르지 못한다").toBe(false);
+    remote.emit({ type: "app_update_changed", update: { app: "0.4.1", phase: "downloading", version: "0.4.10", percent: 40 } });
+    expect(child.get().appUpdates[HOST].percent).toBe(40);
+    expect(root.get().updating, "이 컴퓨터의 진행이 아니다").toBeNull();
+    remote.emit({ type: "app_update_changed", update: { app: "0.4.10", phase: "latest" } });
+    expect(root.get().toasts.at(-1)?.text).toBe("집 맥: thuminal 0.4.10 버전이에요.");
+    expect(can()).toBe(false);
+  });
+
+  it("다른 컴퓨터가 이 앱의 업데이트를 부탁하면 진행을 띄우고, 실패하면 걷는다", async () => {
+    const { root, local } = await setup();
+    local.emit({ type: "app_update_changed", update: { app: "0.4.0", phase: "downloading", version: "0.4.1", percent: 7 } });
+    expect(root.get().updating).toEqual({ version: "0.4.1", asked: true, progress: { phase: "download", downloaded: 7, total: 100 } });
+    local.emit({ type: "app_update_changed", update: { app: "0.4.0", phase: "failed", error: "내려받지 못했어요" } });
+    expect(root.get().updating).toBeNull();
   });
 });
 

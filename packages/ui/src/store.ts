@@ -13,6 +13,8 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import {
+  APP_UPDATE_PROTOCOL_MINOR,
+  type AppUpdateStatus,
   baseName,
   type ClaudeProfile,
   type ClipboardApi,
@@ -64,7 +66,8 @@ import { allowed, loadNotifySettings, type Notice, noticeFor, type NotifySetting
 import { replayEvents } from "./reload";
 import { tabTitle } from "./tab-title";
 import { TerminalController } from "./terminal-controller";
-import { updateConfirmBody } from "./update-copy";
+import { hostUpdateBody, updateConfirmBody } from "./update-copy";
+import { newer } from "./version";
 import type { ResolvedLink } from "./terminal-link-hover";
 import {
   clampFontSize,
@@ -115,10 +118,10 @@ export interface NewWorktree {
   prompt?: string;
 }
 
-/** 설정창의 칸. remote 는 이 컴퓨터 원격 접속, hosts 는 내가 붙는 원격 컴퓨터 */
-/** 권한 확인 창을 이미 보였는지 (localStorage) */
-const PERMISSIONS_SEEN_KEY = "thuminal.permissions-seen";
+/** 처음 설정 창을 이미 보였는지 (localStorage) */
+const SETUP_SEEN_KEY = "thuminal.setup-seen";
 
+/** 설정창의 칸. remote 는 이 컴퓨터 원격 접속, hosts 는 내가 붙는 원격 컴퓨터 */
 export type SettingsSection = "theme" | "font" | "keys" | "agent" | "notify" | "idle" | "remote" | "hosts" | "clipboard" | "permissions" | "about";
 
 export type Dialog =
@@ -134,8 +137,8 @@ export type Dialog =
   /** ⌘⇧O: 지금 워크트리의 Markdown 파일을 골라 연다 */
   | { kind: "open-markdown" }
   | { kind: "import-orca" }
-  /** 첫 실행 때 한 번 보이는 권한 확인 */
-  | { kind: "permissions" }
+  /** 첫 실행 때 한 번 보이는 설정: 기본으로 켠 기능과 허용할 권한 */
+  | { kind: "setup" }
   /** 되돌릴 수 없는 일을 하기 전에 묻는 창 */
   /** back: 답한 뒤 돌아갈 창 (설정창에서 물었으면 설정창) */
   /** cancel: 취소 단추 글과 취소했을 때 할 일 · gentle: 잃는 것이 없는 물음 (붉은 단추를 쓰지 않는다) */
@@ -235,8 +238,12 @@ export interface AppState {
   toasts: Toast[];
   /** 새 앱 버전 (데스크톱 껍데기만 확인한다) */
   update: AppUpdate | null;
-  /** 설치 중인 업데이트와 진행. 앱이 다시 시작될 때까지 오른쪽 아래에 띄운다 */
-  updating: { version: string; progress: UpdateProgress | null } | null;
+  /** 설치 중인 업데이트와 진행. asked 면 다른 컴퓨터가 부탁한 것이다. 앱이 다시 시작될 때까지 오른쪽 아래에 띄운다 */
+  updating: { version: string; progress: UpdateProgress | null; asked?: boolean } | null;
+  /** 이 앱의 버전 */
+  appVersion: string | null;
+  /** 컴퓨터마다(호스트 id, 이 컴퓨터는 "") 깔린 앱 버전과 원격 업데이트 진행. 옛 데몬의 컴퓨터는 없다 */
+  appUpdates: Record<string, AppUpdateStatus>;
 }
 
 /** 에이전트 팀 팝업 (리더 세션마다). 목록 → 팀원 하나(터미널) → 뒤로 목록 */
@@ -318,6 +325,8 @@ export const WINDOW_KEYS = [
   "toasts",
   "update",
   "updating",
+  "appVersion",
+  "appUpdates",
 ] as const satisfies readonly (keyof AppState)[];
 const WINDOW_KEY_SET = new Set<string>(WINDOW_KEYS);
 
@@ -355,13 +364,22 @@ export const HOST_STATE_LABEL: Record<RemoteHostState, string> = {
   version_mismatch: "버전이 다름",
 };
 
-/** 그 컴퓨터나 이 컴퓨터에서 고쳐야 풀리는 상태 (계정이 다르거나 버전이 다르다) */
 /** 그 컴퓨터의 데몬이 원격 제어를 아는 버전이다. 옛 데몬에는 단추를 보이지 않는다 */
 export const canOpenScreen = (h: RemoteHost) => (h.protocol?.[1] ?? 0) >= SCREEN_PROTOCOL_MINOR;
 
 /** 꺼져 있거나 답이 없고, 랜카드 주소를 알아 깨워 볼 수 있다. 막 잠든 컴퓨터는 Tailscale 이 얼마 동안 켜진 것으로 본다 */
 export const canWake = (h: TailnetHost) => !!h.wakeable && (h.state === "offline" || h.state === "silent");
 
+/** 업데이트하는 중이다 */
+export const updateBusy = (u: AppUpdateStatus | undefined) => !!u && ["waiting", "checking", "downloading", "installing"].includes(u.phase);
+
+/** 여기서 업데이트할 수 있는 컴퓨터다: 데몬이 부탁을 알아듣고, 그 앱이 이 앱이 아는 가장 새 버전보다 낮다 */
+export function canUpdateHost(s: Pick<AppState, "update" | "appVersion" | "appUpdates">, h: RemoteHost): boolean {
+  const u = s.appUpdates[h.id];
+  return h.state === "connected" && !!u && !updateBusy(u) && newer(s.update?.version ?? s.appVersion, u.app);
+}
+
+/** 그 컴퓨터나 이 컴퓨터에서 고쳐야 풀리는 상태 (계정이 다르거나 버전이 다르다) */
 export const hostStateIsError = (s: RemoteHostState) => s === "unauthorized" || s === "version_mismatch";
 
 /** 원격 호스트 알림을 누르면 돌아올 번호를 이 수부터 센다 (로컬 세션 번호와 겹치지 않게) */
@@ -430,6 +448,8 @@ export class AppModel {
       toasts: [],
       update: null,
       updating: null,
+      appVersion: null,
+      appUpdates: {},
       ...(parent ? pickWindow(this.root.get()) : {}),
     }));
     if (!parent) this.loadNoticeIds();
@@ -668,10 +688,9 @@ export class AppModel {
       };
     }
     if (this.isRoot) {
-      void this.showPermissions().finally(() => {
-        this.permissionsChecked = true;
-        this.timers.push(window.setTimeout(() => void this.askNext(), 4000));
-      });
+      this.showSetup();
+      void this.turnOnDefaults();
+      void host.updates?.version().then((appVersion) => this.set({ appVersion }), () => undefined);
     }
     void this.readWakeable();
     if (this.isRoot) void this.readScreenWatchers();
@@ -805,6 +824,7 @@ export class AppModel {
     } finally {
       this.reading.delete(missed);
     }
+    void this.readAppUpdate();
     localStorage.setItem(SEEN_SESSIONS_KEY, JSON.stringify(this.root.get().seenSessions));
     localStorage.setItem(SESSION_PINGS_KEY, JSON.stringify(this.root.get().sessionPings));
   }
@@ -935,65 +955,34 @@ export class AppModel {
     if (Object.keys(next).length) this.set((s) => ({ status: { ...s.status, ...next } }));
   }
 
-  /** 권한 확인 창을 띄울지 정했다. 그 전에는 다른 것을 묻지 않는다 */
-  private permissionsChecked = false;
-
-  /** 처음 실행했으면 이 컴퓨터에서 허용해야 하는 권한을 보인다. 허용할 것이 없는 OS 는 넘어간다 */
-  private async showPermissions() {
-    const { permissions } = this.services.host;
-    if (!permissions || localStorage.getItem(PERMISSIONS_SEEN_KEY)) return;
-    // 읽지 못했거나 확인하지 못한 것뿐이면(Tailscale 이 꺼진 Windows 의 방화벽) 할 일이 없다. 다음에 켤 때 다시 본다
-    const list = await permissions.list().catch(() => []);
-    if (list.some((p) => p.state !== "unknown") && !this.get().dialog) this.setDialog({ kind: "permissions" });
+  /** 처음 켰으면 기본으로 켠 기능과 허용할 권한을 한 번 보인다. 이 컴퓨터의 데스크톱 앱에서만 */
+  private showSetup() {
+    const { remote, hosts } = this.services.host;
+    if (remote && hosts && !localStorage.getItem(SETUP_SEEN_KEY) && !this.get().dialog) this.setDialog({ kind: "setup" });
   }
 
-  /** 권한 확인 창을 닫는다. 다시 뜨지 않고, 설정에서 볼 수 있다 */
-  closePermissions = () => {
-    localStorage.setItem(PERMISSIONS_SEEN_KEY, "1");
+  /** 처음 설정 창을 닫는다. 다시 뜨지 않고, 설정에서 바꿀 수 있다 */
+  closeSetup = () => {
+    localStorage.setItem(SETUP_SEEN_KEY, "1");
     this.setDialog(null);
-    void this.askNext();
   };
 
-  /** 처음에 물을 것(원격 접속 → 클립보드 공유)을 겹치지 않게 하나씩 묻는다. 창이 떠 있어 못 물은 것은 컴퓨터 목록이 바뀔 때 다시 본다 */
-  private async askNext() {
-    if (!this.permissionsChecked) return;
-    await this.askRemoteAccess();
-    await this.askClipboard();
-  }
-
-  /** 켤지 물었다 (앱을 켠 동안 한 번) */
-  private askedRemoteAccess = false;
-
   /**
-   * 원격 접속을 켤지 정한 적이 없는데 같은 계정에 다른 컴퓨터가 있으면 한 번 묻는다. 이 컴퓨터가 꺼 두면 다른 컴퓨터에서
-   * 이 컴퓨터를 찾지 못한다. 켜 둔 컴퓨터만 세면 모두 꺼져 있을 때 아무 데서도 묻지 않아 처음 켤 길이 없으므로, 답이 없는
-   * 컴퓨터도 센다. 답은 데몬이 남긴다 (`decided`). 옛 데몬은 그 값이 없어 묻지 않는다
+   * 내 기기끼리 쓰는 기능은 정한 적이 없으면 켠다 (원격 접속 → 클립보드 공유. 원격 제어 허용과 자동 등록은 데몬 · 껍데기의 기본이 켜짐이다).
+   * 정했는지는 데몬이 남기므로(`decided` · `on`) 직접 끈 것은 다시 켜지 않는다. 데몬의 기본값으로 두면 시험 · CLI 로 띄운 데몬까지 포트를 연다
    */
-  private async askRemoteAccess() {
-    const { remote, hosts } = this.services.host;
-    if (!this.isRoot || !remote || !hosts?.found || this.askedRemoteAccess || this.get().dialog) return;
+  private async turnOnDefaults() {
+    const { remote } = this.services.host;
+    if (!this.services.turnOnDefaults || !remote) return;
     try {
-      const st = await remote.status();
-      if (st.enabled || st.decided !== false) return;
-      const others = (await hosts.found()).hosts.filter((h) => h.state !== "denied");
-      const running = others.filter((h) => h.state === "ready" || h.state === "outdated");
-      const names = (running.length ? running : others).map((h) => h.name);
-      if (!names.length || this.askedRemoteAccess || this.get().dialog) return;
-      this.askedRemoteAccess = true;
-      const set = (enabled: boolean) => void remote.set({ enabled }).then(() => this.askClipboard(), this.fail);
-      this.setDialog({
-        kind: "confirm",
-        title: "이 컴퓨터를 내 다른 컴퓨터에서도 쓸까요?",
-        body: `같은 Tailscale 계정에서 컴퓨터 ${names.length}대(${names.slice(0, 3).join(", ")}${names.length > 3 ? " 등" : ""})를 찾았어요. ${
-          running.length ? "원격 접속을 켜면 그 컴퓨터들에 이 컴퓨터가 저절로 등록돼요." : "그 컴퓨터의 thuminal에서도 원격 접속을 켜면 서로 저절로 등록돼요."
-        } 설정 → 원격 접속에서 언제든 끌 수 있어요.`,
-        action: "켜기",
-        run: () => set(true),
-        cancel: { label: "켜지 않기", run: () => set(false) },
-        gentle: true,
-      });
-    } catch {
-      // 데몬이 아직 준비되지 않았다. 목록이 바뀔 때 다시 본다
+      let st = await remote.status();
+      if (!st.enabled && st.decided === false) st = await remote.set({ enabled: true });
+      await this.readClipboard();
+      const { clipboard } = this.get();
+      if (st.enabled && clipboard?.available && (clipboard.on ?? null) === null) await this.setClipboard((c) => c.set({ on: true }));
+    } catch (e) {
+      // 다음에 켤 때 다시 본다
+      console.warn("[thuminal] 기본 설정", e);
     }
   }
 
@@ -1072,32 +1061,6 @@ export class AppModel {
     }
   };
 
-  private askedClipboard = false;
-
-  /**
-   * 클립보드 공유를 켤지 정한 적이 없는데 나눌 컴퓨터가 있으면 한 번 묻는다. 복사한 비밀이 여러 컴퓨터에 남을 수 있어 저절로 켜지 않는다.
-   * 답은 데몬이 남긴다 (`on`). 다른 컴퓨터에서 켜면 이 컴퓨터도 함께 켜져 묻지 않는다
-   */
-  private async askClipboard() {
-    const { remote } = this.services.host;
-    const st = this.get().clipboard;
-    if (!this.isRoot || !remote || !st?.available || (st.on ?? null) !== null || this.askedClipboard || this.get().dialog) return;
-    const names = st.devices.filter((d) => !d.me && d.link !== "outdated").map((d) => d.name);
-    if (!names.length || !(await remote.status().then((r) => r.enabled, () => false))) return;
-    if (this.askedClipboard || this.get().dialog) return;
-    this.askedClipboard = true;
-    const set = (on: boolean) => void this.setClipboard((c) => c.set({ on }));
-    this.setDialog({
-      kind: "confirm",
-      title: "복사한 것을 내 컴퓨터끼리 같이 쓸까요?",
-      body: `한 컴퓨터에서 복사하면 ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` 등 ${names.length}대` : ""}에서 바로 붙여 넣을 수 있어요. 글 · 이미지 · 파일 모두 되고, 같은 Tailscale 계정의 컴퓨터끼리 직접 주고받아요.\n\n복사한 것은 컴퓨터마다 ${st.days}일 동안 남아요. 비밀번호 관리자가 비밀로 표시한 것은 빼지만, 그 밖에 복사한 비밀번호나 토큰은 함께 남아요. 설정 → 클립보드에서 언제든 끌 수 있어요.`,
-      action: "켜기",
-      run: () => set(true),
-      cancel: { label: "켜지 않기", run: () => set(false) },
-      gentle: true,
-    });
-  }
-
   private onEvent(e: DaemonEvent) {
     for (const missed of this.reading) missed.push(e);
     switch (e.type) {
@@ -1137,7 +1100,10 @@ export class AppModel {
       case "tailnet_hosts_changed":
         void this.readWakeable();
         // 상대가 켜지거나 업데이트되면 클립보드를 나눌 컴퓨터도 바뀐다
-        if (this.isRoot) void (this.get().clipboard ? this.readClipboard() : Promise.resolve()).then(() => this.askNext());
+        if (this.isRoot && this.get().clipboard) void this.readClipboard();
+        return;
+      case "app_update_changed":
+        this.noteAppUpdate(e.update);
         return;
       case "clipboard_changed":
         if (!this.isRoot) return;
@@ -1305,6 +1271,62 @@ export class AppModel {
       },
     });
   };
+
+  /** 이 화면이 이 컴퓨터의 업데이트를 부탁했다. 끝나면 결과를 알린다 */
+  private askedUpdate = false;
+
+  /** 그 컴퓨터의 앱 버전과 업데이트 진행을 읽는다. 앱이 업데이트하고 다시 켜져 연결이 새로 되면 다시 읽는다 */
+  private async readAppUpdate() {
+    const { host } = this.services;
+    if (!host.appUpdate) return;
+    try {
+      if (((await host.daemon()).protocol?.[1] ?? 0) >= APP_UPDATE_PROTOCOL_MINOR) this.noteAppUpdate(await host.appUpdate.status());
+    } catch {
+      // 데몬이 아직 준비되지 않았다. 다시 붙으면 읽는다
+    }
+  }
+
+  private noteAppUpdate(update: AppUpdateStatus) {
+    this.set((s) => ({ appUpdates: { ...s.appUpdates, [this.hostKey]: update } }));
+    if (this.isRoot) {
+      // 다른 컴퓨터가 부탁한 이 앱의 업데이트. 직접 누른 것과 같은 자리에 진행을 보인다
+      const { version, phase } = update;
+      if (version && phase === "downloading") this.set({ updating: { version, asked: true, progress: { phase: "download", downloaded: update.percent ?? 0, total: 100 } } });
+      else if (version && phase === "installing") this.set({ updating: { version, asked: true, progress: { phase: "install" } } });
+      else if (this.get().updating?.asked) this.set({ updating: null });
+      return;
+    }
+    // 데몬까지 다시 시작했으면 새 앱이 알려 올 때까지 버전이 비어 있다
+    if (!this.askedUpdate || updateBusy(update) || (!update.app && update.phase !== "failed")) return;
+    this.askedUpdate = false;
+    if (update.phase === "failed") this.fail(update.error || "업데이트하지 못했어요");
+    else this.notice(`${this.hostName()}: thuminal ${update.app} 버전이에요.`);
+  }
+
+  /** 다른 컴퓨터들의 앱을 업데이트할지 묻고 부탁한다 */
+  confirmHostUpdates = (ids: string[], back?: Dialog) => {
+    const hosts = ids.map((id) => this.hostModel(id)).filter((m) => m !== undefined);
+    if (!hosts.length) return;
+    this.setDialog({
+      kind: "confirm",
+      title: hosts.length > 1 ? `컴퓨터 ${hosts.length}대를 업데이트할까요?` : `${hosts[0].hostName()} 컴퓨터를 업데이트할까요?`,
+      body: hostUpdateBody(hosts.map((m) => m.hostName())),
+      action: "업데이트",
+      run: () => hosts.forEach((m) => void m.askAppUpdate()),
+      back,
+    });
+  };
+
+  private async askAppUpdate() {
+    this.askedUpdate = true;
+    try {
+      const update = await this.services.host.appUpdate?.start();
+      if (update) this.noteAppUpdate(update);
+    } catch (e) {
+      this.askedUpdate = false;
+      this.fail(e);
+    }
+  }
 
   // ---- 터미널 ----
 

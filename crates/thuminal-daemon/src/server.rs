@@ -38,6 +38,7 @@ pub struct Server {
     pub remote: Arc<crate::remote::Remote>,
     pub screens: crate::screen::Screens,
     pub clipboard: Arc<crate::clipboard::Clipboard>,
+    pub app: Arc<crate::app_update::AppUpdates>,
     pub shutdown: Arc<Notify>,
     pub started_at: u64,
     next_conn: AtomicU64,
@@ -52,8 +53,9 @@ impl Server {
         remote: Arc<crate::remote::Remote>,
         screens: crate::screen::Screens,
         clipboard: Arc<crate::clipboard::Clipboard>,
+        app: Arc<crate::app_update::AppUpdates>,
     ) -> Arc<Self> {
-        Arc::new(Self { manager, workspace, layouts, teams, remote, screens, clipboard, stop_mode: std::sync::Mutex::new(StopMode::Keep), shutdown: Arc::new(Notify::new()), started_at: now_ms(), next_conn: AtomicU64::new(1) })
+        Arc::new(Self { manager, workspace, layouts, teams, remote, screens, clipboard, app, stop_mode: std::sync::Mutex::new(StopMode::Keep), shutdown: Arc::new(Notify::new()), started_at: now_ms(), next_conn: AtomicU64::new(1) })
     }
 
     fn screen_status(&self) -> thuminal_protocol::ScreenStatus {
@@ -216,6 +218,7 @@ impl Server {
         self.manager.detach_all(conn);
         self.screens.leave(conn);
         self.clipboard.leave(conn);
+        self.app.leave(conn);
         self.manager.mark_seen(self.remote.push.clear_watching(conn));
         if let Some(e) = events {
             e.abort();
@@ -234,7 +237,7 @@ impl Server {
         // 화면 글 읽기도 대화 보기가 상태 줄을 옮기려고 2초마다 보내므로 남기지 않는다
         // git 상태 · 프로세스 목록은 화면이 몇 초마다 묻는 것이라 쓰임새를 세는 데 쓸모없고 로그만 키운다
         if !matches!(request, Request::AgentChat { offset, .. } if offset > 0)
-            && !matches!(request, Request::ReadScreen { .. } | Request::ReportAgentUsage { .. } | Request::GitStatus { .. } | Request::ListProcesses | Request::SyncClips { .. } | Request::ClipboardTouched)
+            && !matches!(request, Request::ReadScreen { .. } | Request::ReportAgentUsage { .. } | Request::GitStatus { .. } | Request::ListProcesses | Request::SyncClips { .. } | Request::ClipboardTouched | Request::AppUpdateProgress { .. })
         {
             info!(event = "request", conn, client, kind);
         }
@@ -396,6 +399,17 @@ impl Server {
                 .await
                 .map(|by| Response::HostWoken { by })
                 .map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message }),
+            // 같은 계정이면 이미 터미널을 쓸 수 있고, 받는 것은 서명을 확인한 최신 버전뿐이다
+            Request::UpdateApp if remote.is_some_and(|p| !p.account) => {
+                Err(ErrorBody { code: ErrorCode::InvalidRequest, message: "업데이트는 같은 Tailscale 계정의 기기에서만 부탁할 수 있어요".into() })
+            }
+            Request::UpdateApp => self.app.start().map(|update| Response::AppUpdate { update }).map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message }),
+            Request::GetAppUpdate => Ok(Response::AppUpdate { update: self.app.status() }),
+            Request::AppHere { version, exe } => Ok(Response::AppUpdate { update: self.app.join(conn, version, exe.into()) }),
+            Request::AppUpdateProgress { phase, version, percent, error } => {
+                self.app.progress(conn, phase, version, percent, error);
+                Ok(Response::Ok)
+            }
             Request::OpenScreen => {
                 let opened = if self.remote.screen_allowed() {
                     self.screens.open(remote, remote.map_or_else(|| client.to_string(), |p| self.remote.device_name(&p.device))).await
@@ -860,6 +874,10 @@ fn request_kind(r: &Request) -> &'static str {
         Request::RotateRemoteToken => "rotate_remote_token",
         Request::TailnetHosts { .. } => "tailnet_hosts",
         Request::WakeHost { .. } => "wake_host",
+        Request::UpdateApp => "update_app",
+        Request::GetAppUpdate => "get_app_update",
+        Request::AppHere { .. } => "app_here",
+        Request::AppUpdateProgress { .. } => "app_update_progress",
         Request::OpenScreen => "open_screen",
         Request::GetScreen => "get_screen",
         Request::SetScreen { .. } => "set_screen",
@@ -909,6 +927,8 @@ fn local_only(r: &Request) -> bool {
             | Request::ClipboardHost { .. }
             | Request::ClipboardTouched
             | Request::ClipboardCaptured { .. }
+            | Request::AppHere { .. }
+            | Request::AppUpdateProgress { .. }
     )
 }
 

@@ -1056,6 +1056,24 @@ pub enum Request {
     },
     /// 잠든 컴퓨터를 깨우는 신호를 보낸다 (minor 30). `node` 는 `TailnetHost.wakeable` 인 것. 켜져 있는 다른 컴퓨터들에게도 보내 달라고 한다
     WakeHost { node: String },
+    /// 이 컴퓨터의 앱을 최신 버전으로 업데이트해 달라 (minor 33). 앱이 꺼져 있으면 켠다. 받을 버전은 앱이 정한다.
+    /// 원격 연결은 같은 Tailscale 계정으로 확인한 상대에게서만 받는다. 답은 시작한 뒤의 `AppUpdate` 이고, 진행은 `AppUpdateChanged` 로 온다
+    UpdateApp,
+    /// 앱 버전과 업데이트 진행 (minor 33)
+    GetAppUpdate,
+    /// 이 연결이 이 컴퓨터의 앱이다 (minor 33). `exe` 는 앱이 꺼졌을 때 켤 자리. 답의 단계가 `waiting` 이면 바로 업데이트를 시작한다.
+    /// 원격 연결에서는 받지 않는다
+    AppHere { version: String, exe: String },
+    /// 앱이 업데이트 진행을 알린다 (minor 33). 원격 연결에서는 받지 않는다
+    AppUpdateProgress {
+        phase: AppUpdatePhase,
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default)]
+        percent: Option<u8>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// 이 컴퓨터 화면을 볼 표를 달라 (minor 28). 원격 연결이 보내고, 답의 포트로 직접 붙는다 (`thuminal-screen view`)
     OpenScreen,
     /// 원격 제어 상태 (minor 28)
@@ -1364,6 +1382,7 @@ pub enum Response {
     ClipSync { sync: crate::clipboard::ClipSync },
     ScreenAccess { access: ScreenAccess },
     ScreenLock { lock: ScreenLock },
+    AppUpdate { update: AppUpdateStatus },
     /// 새로 등록한 기기와 그 기기가 열 주소들 (주소마다 토큰이 들어 있다. 이 응답에서만 보인다)
     RemotePaired { device: RemoteDevice, urls: Vec<String> },
     Ok,
@@ -1416,6 +1435,10 @@ pub enum Event {
     ClipboardPut { put: crate::clipboard::ClipPut },
     /// 도우미에게만: 보던 상대를 모두 닫고 꺼져라. 다음 것은 다른 권한으로 뜬다 (minor 31)
     ScreenQuit,
+    /// 앱에게만 뜻이 있다: 지금 업데이트하라 (minor 33)
+    AppUpdateWanted,
+    /// 앱 업데이트가 나아갔거나 앱 버전이 바뀌었다 (minor 33)
+    AppUpdateChanged { update: AppUpdateStatus },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1562,6 +1585,43 @@ pub struct ScreenStatus {
 pub enum ScreenGrant {
     Screen,
     Input,
+    /// Windows 방화벽이 들어오는 연결을 받게 한다. 관리자 승인 창이 뜬다 (minor 33)
+    Inbound,
+}
+
+/// 앱 업데이트의 단계
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppUpdatePhase {
+    #[default]
+    Idle,
+    /// 앱에 부탁했다. 앱을 켜는 중일 수 있다
+    Waiting,
+    Checking,
+    Downloading,
+    /// 설치하고 앱을 다시 켜는 중. 데몬도 바뀌면 여기서 연결이 끊긴다
+    Installing,
+    /// 이미 최신 버전이다
+    Latest,
+    Failed,
+}
+
+/// 이 컴퓨터 앱의 버전과 업데이트 진행 (`GetAppUpdate`)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppUpdateStatus {
+    /// 마지막으로 켜진 앱의 버전. 데몬이 뜬 뒤 앱이 켜진 적이 없으면 비운다
+    #[serde(default)]
+    pub app: Option<String>,
+    #[serde(default)]
+    pub phase: AppUpdatePhase,
+    /// 받고 있는 새 버전
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 받은 만큼 (0~100)
+    #[serde(default)]
+    pub percent: Option<u8>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// 화면을 내보내고 클립보드를 나누는 데 필요한 OS 권한이 있는지. 이 OS 에 없는 것과 알 수 없는 것은 비운다. `thuminal-screen permissions` 가 찍는 것도 이것이다

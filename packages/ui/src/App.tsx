@@ -358,6 +358,8 @@ function UpdateProgressCard() {
   const status =
     p === null
       ? "내려받을 준비 중이에요"
+      : p.phase === "download" && updating.asked
+        ? "다른 컴퓨터에서 부탁해 내려받고 있어요"
       : p.phase === "install"
         ? "설치하고 있어요. 곧 앱이 다시 시작돼요"
         : p.total

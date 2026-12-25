@@ -21,7 +21,7 @@ import {
 import { useEffect, useState } from "react";
 import { renderSVG } from "uqr";
 
-import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR, SCREEN_LOCK_PROTOCOL_MINOR, SCREEN_PROTOCOL_MINOR } from "@thuminal/term-core";
+import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR, SCREEN_LOCK_PROTOCOL_MINOR, SCREEN_PROTOCOL_MINOR, APP_UPDATE_PROTOCOL_MINOR } from "@thuminal/term-core";
 import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, ClipboardApi, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, ScreenLock, ScreenStatus, TailnetHost, UpdatesApi } from "@thuminal/term-core";
 import { type TerminalTheme, themes } from "@thuminal/themes";
 
@@ -51,7 +51,9 @@ import {
   shortcutLabel,
   useShortcutOverrides,
 } from "./shortcuts";
-import { canOpenScreen, canWake, type SettingsSection, useApp, useModel, validProfileAlias, validProfileName } from "./store";
+import { canOpenScreen, canUpdateHost, canWake, updateBusy, type SettingsSection, useApp, useModel, validProfileAlias, validProfileName } from "./store";
+import { hostUpdateLabel } from "./update-copy";
+import { newer } from "./version";
 import { DEFAULT_TERMINAL_FONT, FONT_SIZE_MAX, FONT_SIZE_MIN, fontStack } from "./terminal-font";
 import { currentTheme } from "./theme";
 
@@ -153,7 +155,7 @@ export function Row({ title, desc, children, className }: { title: React.ReactNo
   );
 }
 
-function Toggle({ checked, onChange, title, children, disabled }: { checked: boolean; onChange: (v: boolean) => void; title: React.ReactNode; children?: React.ReactNode; disabled?: boolean }) {
+export function Toggle({ checked, onChange, title, children, disabled }: { checked: boolean; onChange: (v: boolean) => void; title: React.ReactNode; children?: React.ReactNode; disabled?: boolean }) {
   return (
     <label className={cn("block cursor-pointer", disabled && "pointer-events-none opacity-50")}>
       <Row title={title} desc={children}>
@@ -800,7 +802,7 @@ function ComputerName() {
 }
 
 /** Windows 잠금 화면 · 관리자 승인 창까지 제어하기. 켜고 끌 때마다 이 컴퓨터에 관리자 승인 창이 뜬다 */
-function LockScreenRow({ remote, lock, setLock, allowed }: { remote: RemoteApi; lock: ScreenLock; setLock: (l: ScreenLock) => void; allowed: boolean }) {
+export function LockScreenRow({ remote, lock, setLock, allowed }: { remote: RemoteApi; lock: ScreenLock; setLock: (l: ScreenLock) => void; allowed: boolean }) {
   const model = useModel();
   const [busy, setBusy] = useState(false);
   // 까닭은 도우미가 `problem` 으로 준다. 다시 켜면 이 앱의 것으로 새로 깐다
@@ -842,10 +844,10 @@ function LockScreenRow({ remote, lock, setLock, allowed }: { remote: RemoteApi; 
 }
 
 /** 원격 접속: 폰·다른 컴퓨터 브라우저가 Tailscale 로 이 컴퓨터 데몬에 붙는다. 설정은 데몬이 들고 있어 앱을 꺼도 받는다 */
-function RemoteSection({ remote }: { remote: RemoteApi }) {
+/** 이 컴퓨터의 원격 접속 · 원격 제어 상태 (설정과 처음 설정 창이 같이 쓴다) */
+export function useRemote(remote: RemoteApi) {
   const model = useModel();
   const [st, setSt] = useState<RemoteStatus | null>(null);
-  const [port, setPort] = useState("");
   const [screen, setScreen] = useState<ScreenStatus | null>(null);
   const [lock, setLock] = useState<ScreenLock | null>(null);
   useEffect(() => {
@@ -867,11 +869,18 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
       window.clearInterval(t);
     };
   }, [remote, model]);
+  const change = (c: { enabled?: boolean; port?: number; lan?: boolean }) => void remote.set(c).then(setSt, model.fail);
+  return { st, setSt, change, screen, setScreen, lock, setLock };
+}
+
+function RemoteSection({ remote }: { remote: RemoteApi }) {
+  const model = useModel();
+  const { st, setSt, change, screen, setScreen, lock, setLock } = useRemote(remote);
+  const [port, setPort] = useState("");
   useEffect(() => {
     if (st) setPort((p) => p || String(st.port));
   }, [st]);
   if (!st) return null;
-  const change = (c: { enabled?: boolean; port?: number; lan?: boolean }) => void remote.set(c).then(setSt, model.fail);
   // 예전 데몬(부 버전 8 전)은 상태에 주소가 없다 (앱과 데몬은 함께 업데이트된다)
   const urls = st.urls ?? [];
   const host = st.tailnet.find((a) => !a.includes(":")) ?? st.tailnet[0];
@@ -1072,6 +1081,11 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
   const [error, setError] = useState<string | null>(null);
   const { found, auto, changeAuto, busy: finding, refresh } = useFoundHosts(hosts);
   useEffect(() => hosts.onChange(setList), [hosts]);
+  const appUpdates = useApp((s) => s.appUpdates);
+  const update = useApp((s) => s.update);
+  const appVersion = useApp((s) => s.appVersion);
+  const updatable = list.filter((h) => canUpdateHost({ update, appVersion, appUpdates }, h));
+  const updateHosts = (ids: string[]) => model.root.confirmHostUpdates(ids, { kind: "settings", section: "hosts" });
   const registered = (f: TailnetHost) => list.some((h) => h.node === f.node || h.address === f.address);
   const others = (found?.hosts ?? []).filter((f) => !registered(f));
   const wakeable = (h: RemoteHost) => !!hosts.wake && !!h.node && !!found?.hosts.some((f) => f.node === h.node && canWake(f));
@@ -1100,6 +1114,13 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
             {finding ? "찾는 중…" : "다시 찾기"}
           </button>
         </Row>
+        {updatable.length > 1 && (
+          <Row title="업데이트" desc={`컴퓨터 ${updatable.length}대에 새 버전을 설치할 수 있어요.`}>
+            <button className={button} onClick={() => updateHosts(updatable.map((h) => h.id))}>
+              모두 업데이트
+            </button>
+          </Row>
+        )}
       </Group>
 
       <Group title="내 컴퓨터">
@@ -1130,9 +1151,20 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
                     h.warning && <div className="text-agent-attention">{h.warning}</div>
                   )}
                   {h.state !== "connected" && h.error && <div className="whitespace-pre-wrap">{h.error}</div>}
+                  {hostUpdateLabel(appUpdates[h.id]) && (
+                    <div className={cn("tabular-nums", appUpdates[h.id].phase === "failed" ? "whitespace-pre-wrap text-agent-attention" : "text-foreground")}>{hostUpdateLabel(appUpdates[h.id])}</div>
+                  )}
+                  {h.state === "connected" && stateOf(h) !== "outdated" && (h.protocol?.[1] ?? 0) < APP_UPDATE_PROTOCOL_MINOR && newer(update?.version ?? appVersion, h.daemonVersion) && (
+                    <div className="text-agent-attention">새 버전이 있어요. 이번에는 그 컴퓨터에서 직접 업데이트해 주세요. 다음부터는 여기서 할 수 있어요.</div>
+                  )}
                 </>
               }
             >
+              {(updatable.includes(h) || updateBusy(appUpdates[h.id])) && (
+                <button className={button} disabled={!updatable.includes(h)} onClick={() => updateHosts([h.id])}>
+                  업데이트
+                </button>
+              )}
               {h.state === "connected" && hosts.openScreen && canOpenScreen(h) && (
                 <button className={button} onClick={() => void hosts.openScreen?.(h.id).catch(model.fail)}>
                   원격 제어

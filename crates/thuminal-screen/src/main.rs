@@ -98,6 +98,7 @@ enum Command {
 enum Grant {
     Screen,
     Input,
+    Inbound,
 }
 
 fn main() {
@@ -145,6 +146,7 @@ fn permissions(ask: Option<Grant>, out: Option<PathBuf>, need_screen: bool) -> R
     let ask = ask.map(|g| match g {
         Grant::Screen => ScreenGrant::Screen,
         Grant::Input => ScreenGrant::Input,
+        Grant::Inbound => ScreenGrant::Inbound,
     });
     let access = adapters::permissions(ask);
     let text = serde_json::to_value(access).map_err(|e| e.to_string())?.to_string();

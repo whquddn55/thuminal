@@ -38,6 +38,8 @@ pub enum Action {
     Install,
     /// 깔았던 것과 바꾼 설정을 모두 되돌린다 (관리자 권한으로 부른다)
     Uninstall,
+    /// Windows 방화벽이 이 실행 파일과 옆의 데몬으로 들어오는 연결을 받게 한다 (관리자 권한으로 부른다)
+    AllowInbound,
     /// 서비스 본체. Windows 가 부른다
     #[command(hide = true)]
     Run,
@@ -61,6 +63,7 @@ pub fn main(action: Action) -> i32 {
         Action::Disable => show(privileged::disable()),
         Action::Install => return changed(privileged::install()),
         Action::Uninstall => return changed(privileged::uninstall()),
+        Action::AllowInbound => return changed(privileged::allow_inbound()),
         Action::Run => privileged::run(|log| tracing_subscriber::fmt().with_env_filter(log_filter()).with_ansi(false).with_writer(Mutex::new(log)).init()),
         Action::Host => {
             tracing_subscriber::fmt().with_env_filter(log_filter()).with_ansi(false).with_writer(io::stderr).init();

@@ -59,3 +59,5 @@ thuminal-engine-ghostty.workspace = true
 thuminal-pty-portable.workspace = true
 thuminal-vcs-git.workspace = true
 tempfile.workspace = true
+# 시간을 건너뛰는 시험 (app_update)
+tokio = { workspace = true, features = ["test-util"] }

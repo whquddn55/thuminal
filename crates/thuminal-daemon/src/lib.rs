@@ -4,6 +4,7 @@
 //! (`thuminald`) 이 정한다.
 
 pub mod agy;
+pub mod app_update;
 pub mod background;
 pub mod browser_proxy;
 pub mod chat;
@@ -99,8 +100,9 @@ impl Daemon {
         let teams = teams::Teams::new(manager.clone());
         let remote = remote::Remote::load(&paths.home, config.web_root, config.tailnet);
         let clipboard = clipboard::Clipboard::new(paths.home.clone(), config.screen_helper.clone(), workspace.computer_name(), manager.events.clone());
+        let app = app_update::AppUpdates::new(&paths.home, manager.events.clone());
         let screens = screen::Screens::new(paths.home.clone(), config.screen_helper, manager.events.clone());
-        Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote, screens, clipboard), listener, paths, _lock: lock })
+        Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote, screens, clipboard, app), listener, paths, _lock: lock })
     }
 
     pub async fn run(self) {

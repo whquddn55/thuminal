@@ -87,7 +87,7 @@ import { ResourceButton } from "./ResourceManager";
 import { useDaemonSupports } from "./file-features";
 import { TICKETS_PROTOCOL_MINOR } from "@thuminal/term-core";
 import { closeTickets, openTickets, useTicketBoard } from "./tickets/board";
-import { type AppModel, type AppState, canOpenScreen, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
+import { type AppModel, type AppState, canOpenScreen, canUpdateHost, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
 import { arrangeWorktrees, effectiveGroup, groupColorVar, groupFoldKey } from "./worktree-groups";
 
@@ -444,6 +444,7 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
   const repoById = new Map(repos.map((r) => [r.id, r]));
   const pinned = worktrees.filter((w) => w.pinned);
   const key = groupKey(`host:${host.id}`);
+  const updatable = useApp((s) => canUpdateHost(s, host));
   const wakeable = useApp((s) => host.state !== "connected" && !!host.node && s.wakeable.includes(host.node));
   // 이름은 그 컴퓨터 이름(그 컴퓨터의 기본 워크스페이스 이름)이라 바꾸면 그 컴퓨터와 거기 붙은 모든 화면이 같이 바뀐다
   const [renaming, setRenaming] = useState(false);
@@ -480,6 +481,7 @@ function RemoteHostSection({ host, collapsed, onToggle }: { host: RemoteHost; co
               이름 바꾸기
             </DropdownMenuItem>
             {wakeable && <DropdownMenuItem onSelect={() => void model.wake(host.node!, host.name)}>깨우기</DropdownMenuItem>}
+            {updatable && <DropdownMenuItem onSelect={() => model.root.confirmHostUpdates([host.id])}>업데이트…</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => void model.root.services.host.hosts?.reconnect(host.id).catch(model.fail)}>다시 연결</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => model.root.setDialog({ kind: "settings", section: "hosts" })}>원격 컴퓨터 설정…</DropdownMenuItem>
             <DropdownMenuSeparator />

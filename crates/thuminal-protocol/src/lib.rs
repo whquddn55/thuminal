@@ -47,7 +47,11 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 30: 잠든 컴퓨터 깨우기 (`WakeHost` 요청, `TailnetHost.wakeable`, `/api/hello` 의 `cards`, `/api/wake`)
 /// 31: 잠금 화면 · 관리자 승인 창까지 제어하기 (`GetScreenLock` · `SetScreenLock` 요청, `ScreenQuit` 이벤트)
 /// 32: 원격 제어에 필요한 OS 권한 (`ScreenAccess` 요청)
-pub const PROTOCOL_MINOR: u32 = 32;
+/// 33: 다른 컴퓨터에서 앱 업데이트하기 (`UpdateApp` · `GetAppUpdate` · `AppHere` · `AppUpdateProgress` 요청, `AppUpdateWanted` ·
+///     `AppUpdateChanged` 이벤트), Windows 방화벽 허용 묻기 (`ScreenGrant::Inbound`)
+pub const PROTOCOL_MINOR: u32 = 33;
+/// 앱 업데이트 부탁하기(`update_app` 요청)와 방화벽 허용 묻기 부터
+pub const APP_UPDATE_PROTOCOL_MINOR: u32 = 33;
 /// 원격 제어에 필요한 OS 권한 보기 · 묻기(`screen_access` 요청) 부터
 pub const ACCESS_PROTOCOL_MINOR: u32 = 32;
 /// 잠금 화면까지 제어하기(`get_screen_lock` · `set_screen_lock` 요청) 부터

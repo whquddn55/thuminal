@@ -12,7 +12,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { ACCESS_PROTOCOL_MINOR, FileConflictError, agentSettingsState, clipboardApi } from "@thuminal/term-core";
+import { ACCESS_PROTOCOL_MINOR, APP_UPDATE_PROTOCOL_MINOR, FileConflictError, agentSettingsState, clipboardApi } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
@@ -25,6 +25,8 @@ import type {
   AgentImage,
   FontFaceInfo,
   AppUpdate,
+  AppUpdateApi,
+  AppUpdateStatus,
   KeyStep,
   UpdateProgress,
   AgentSettings,
@@ -181,20 +183,22 @@ export class TauriHostApi implements HostApi {
       // 알림은 앱에, 나머지는 원격 제어 도우미에 붙는 권한이라 데몬이 답한다
       this.permissions = {
         list: async () => {
-          const [notify, access] = await Promise.all([invoke<PermissionState | null>("notify_permission"), this.screenAccess()]);
+          const [notify, access, daemon] = await Promise.all([invoke<PermissionState | null>("notify_permission"), this.screenAccess(), this.daemon()]);
           const list: Permission[] = [];
           if (notify) list.push({ id: "notify", state: notify });
           for (const id of ["screen", "input"] as const) {
             if (access?.[id] !== undefined) list.push({ id, state: access[id] ? "granted" : "unasked" });
           }
-          if (access && IS_WINDOWS) list.push({ id: "inbound", state: access.inbound === undefined ? "unknown" : access.inbound ? "granted" : "denied" });
+          // 관리자 승인을 받아 여는 것은 새 데몬만 안다
+          const blocked = (daemon.protocol?.[1] ?? 0) >= APP_UPDATE_PROTOCOL_MINOR ? "unasked" : "denied";
+          if (access && IS_WINDOWS) list.push({ id: "inbound", state: access.inbound === undefined ? "unknown" : access.inbound ? "granted" : blocked });
           // macOS 가 묻는 창은 늘 허용할 수 없어 설정에서만 켠다
           if (access?.clipboard !== undefined) list.push({ id: "clipboard", state: access.clipboard ? "granted" : "denied" });
           return list;
         },
         ask: async (id) => {
           if (id === "notify") await invoke<void>("notify_ask");
-          else if (id === "screen" || id === "input") await this.req({ type: "screen_access", ask: id });
+          else if (id !== "clipboard") await this.req({ type: "screen_access", ask: id });
         },
         openSettings: (id) => invoke<void>("open_permission_settings", { id }),
       };
@@ -243,6 +247,11 @@ export class TauriHostApi implements HostApi {
   };
 
   readonly clipboard = clipboardApi((request, pick) => this.req(request, pick));
+
+  readonly appUpdate: AppUpdateApi = {
+    status: () => this.req<AppUpdateStatus>({ type: "get_app_update" }, (r) => r.update),
+    start: () => this.req<AppUpdateStatus>({ type: "update_app" }, (r) => r.update),
+  };
 
   readonly git: GitApi = {
     status: (worktree) => this.req<GitStatus>({ type: "git_status", worktree }, (r) => r.status),
