@@ -688,8 +688,8 @@ export class AppModel {
       };
     }
     if (this.isRoot) {
-      this.showSetup();
-      void this.turnOnDefaults();
+      // 다 켠 뒤에 보인다. 먼저 띄우면 켜는 동안 읽은 옛 값 때문에 켜진 것이 꺼졌다고 보인다
+      void this.turnOnDefaults().then(() => this.showSetup());
       void host.updates?.version().then((appVersion) => this.set({ appVersion }), () => undefined);
     }
     void this.readWakeable();

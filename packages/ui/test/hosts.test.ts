@@ -601,22 +601,24 @@ describe("처음 설정", () => {
     if (seen) storage.set("thuminal.setup-seen", "1");
     const st = { enabled: false, decided: false, ...remote };
     const clip = { available: true, on, days: 30, devices: [] };
+    const shown: unknown[] = []; // 켜는 순간에 떠 있던 창
     const local = fakeHost(undefined, { sessions: [], worktrees: [], layouts: [] });
     Object.assign(local.api, {
       daemon: async () => ({ engine: "ghostty", version: "0.4.1", protocol: [1, 33] }),
-      remote: { status: async () => ({ ...st }), set: async (c: object) => ({ ...Object.assign(st, c, { decided: true }) }), screen: async () => ({ watchers: [] }) },
+      remote: { status: async () => ({ ...st }), set: async (c: object) => (shown.push(root.get().dialog), { ...Object.assign(st, c, { decided: true }) }), screen: async () => ({ watchers: [] }) },
       clipboard: { status: async () => ({ ...clip }), set: async (c: object) => ({ ...Object.assign(clip, c) }) },
       hosts: { onChange: () => () => undefined, found: async () => ({ hosts: [], error: null }) },
     });
-    const root = new S.AppModel({ host: local.api, engines: {}, renderer: () => null, scrollback: 100, turnOnDefaults } as unknown as Store.AppModel["services"]);
+    const root: Store.AppModel = new S.AppModel({ host: local.api, engines: {}, renderer: () => null, scrollback: 100, turnOnDefaults } as unknown as Store.AppModel["services"]);
     await root.start({ gitStatus: false });
     await flush();
-    return { root, st, clip };
+    return { root, st, clip, shown };
   }
 
   it("내 기기끼리 쓰는 기능을 켜고, 무엇이 켜졌는지 한 번 보인다", async () => {
-    const { root, st, clip } = await fresh();
+    const { root, st, clip, shown } = await fresh();
     expect([st.enabled, clip.on]).toEqual([true, true]);
+    expect(shown).toEqual([null]); // 창은 다 켠 뒤에 뜬다 (먼저 뜨면 꺼졌다고 보인다)
     expect(root.get().clipboard?.on).toBe(true);
     expect(root.get().dialog).toEqual({ kind: "setup" });
     root.closeSetup();
