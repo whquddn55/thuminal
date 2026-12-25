@@ -9,10 +9,11 @@ mod computer;
 mod other;
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use computer::{Net, free_port, wait};
-use other::{How, Other, alone, format, ps, wide};
+use other::{How, Other, alone, format, opened, ps, wide};
 use thuminal_client::Client;
 use thuminal_protocol::paths::Paths;
 use thuminal_protocol::*;
@@ -62,6 +63,22 @@ async fn pasted(script: &str, want: &str) {
             return;
         }
         assert!(start.elapsed() < Duration::from_secs(30), "붙여 넣은 것이 다르다: {got:?} != {want:?}");
+    }
+}
+
+/// 부를 때까지 클립보드를 쥐고 아무도 열지 못하게 한다
+fn hold() -> impl FnOnce() {
+    let ((tell, held), (open, wait)) = (mpsc::channel(), mpsc::channel::<()>());
+    let thread = std::thread::spawn(move || {
+        opened(None, || {
+            tell.send(()).unwrap();
+            let _ = wait.recv();
+        });
+    });
+    held.recv().unwrap();
+    move || {
+        drop(open);
+        thread.join().unwrap();
     }
 }
 
@@ -137,11 +154,33 @@ async fn windows_shares_with_another_computer() {
     // SAFETY: 인자가 없다
     wait("Windows 의 클립보드에서도 지운다", async || unsafe { CountClipboardFormats() } == 0).await;
 
+    // 클립보드를 열 수 없는 동안(잠금 화면에서도 이렇다) 온 것은 열리면 넣는다. 여럿이면 마지막 것만이다
+    let log = a.home().join("logs/clipboard.log");
+    let failed = async |n: usize| {
+        let count = || std::fs::read_to_string(&log).map_or(0, |t| t.matches("clipboard_write_failed").count());
+        wait("넣지 못했다고 적는다", async || count() == n).await;
+    };
+    let shut = hold();
+    copy(&seat, ClipCapture::Text { text: "잠긴 동안 1".into(), html: None }).await;
+    failed(1).await;
+    copy(&seat, ClipCapture::Text { text: "잠긴 동안 2".into(), html: None }).await;
+    failed(2).await;
+    shut();
+    pasted("Get-Clipboard -Raw", "잠긴 동안 2").await;
+    // 열리고 나서 여기서 복사한 것은 덮지 않는다
+    let shut = hold();
+    copy(&seat, ClipCapture::Text { text: "잠긴 동안 3".into(), html: None }).await;
+    failed(3).await;
+    shut();
+    let mine = Other::copy(&[(13, &wide("풀고 나서 복사"))], How::Now);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    pasted("Get-Clipboard -Raw", "풀고 나서 복사").await;
+    drop(mine);
+
     // 끄면 도우미가 끝나고, 넣어 둔 것은 그대로 붙여 넣을 수 있다
     copy(&seat, ClipCapture::Text { text: "마지막".into(), html: None }).await;
     pasted("Get-Clipboard -Raw", "마지막").await;
     a.set(Request::SetClipboard { on: Some(false), paused: None, pause_minutes: None, limit: None }).await;
-    let log = a.home().join("logs/clipboard.log");
     wait("도우미가 끝난다", async || std::fs::read_to_string(&log).is_ok_and(|t| t.contains("clipboard_ended"))).await;
     pasted("Get-Clipboard -Raw", "마지막").await;
 }

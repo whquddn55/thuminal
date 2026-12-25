@@ -26,6 +26,9 @@ const MAX_MACS: usize = 16;
 
 pub type Mac = [u8; 6];
 
+/// 진짜 주소 대신 온 값. macOS 27.3 은 앱에 모든 랜카드의 주소를 이것으로 준다
+const HIDDEN: Mac = [2, 0, 0, 0, 0, 0];
+
 /// 실물 랜카드 하나
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card {
@@ -56,13 +59,38 @@ pub fn cards() -> Vec<Card> {
         .into_iter()
         .filter(|i| i.is_physical())
         .filter_map(|i| {
-            let mac = i.mac_addr?.octets();
+            let mac = Some(i.mac_addr?.octets()).filter(|m| *m != HIDDEN).or_else(|| hidden(&i.name))?;
             let net = i.ipv4.iter().find(|n| !n.addr().is_link_local() && !is_tailnet(&IpAddr::V4(n.addr())))?;
             (mac != [0; 6]).then(|| Card { mac: show(&mac), ip: net.addr(), prefix: net.prefix_len() })
         })
         .collect();
     v.sort_by(|a, b| a.mac.cmp(&b.mac));
     v
+}
+
+/// macOS 가 감춘 랜카드 주소. 시스템 설정과 같은 값을 주는 `networksetup` 에 묻는다. 주소를 물을 때마다 부르므로 답을 외워 둔다
+#[cfg(target_os = "macos")]
+fn hidden(card: &str) -> Option<Mac> {
+    static KNOWN: Mutex<BTreeMap<String, Mac>> = Mutex::new(BTreeMap::new());
+    let mut known = KNOWN.lock().unwrap();
+    if let Some(mac) = known.get(card) {
+        return Some(*mac);
+    }
+    let out = std::process::Command::new("/usr/sbin/networksetup").args(["-getmacaddress", card]).output().ok()?;
+    let mac = find(&String::from_utf8_lossy(&out.stdout))?;
+    known.insert(card.into(), mac);
+    Some(mac)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hidden(_: &str) -> Option<Mac> {
+    None
+}
+
+/// `Ethernet Address: aa:bb:cc:dd:ee:ff (Device: en0)` 에서 주소만
+#[cfg(any(target_os = "macos", test))]
+fn find(text: &str) -> Option<Mac> {
+    text.split_whitespace().find_map(parse)
 }
 
 fn show(mac: &Mac) -> String {
@@ -76,7 +104,7 @@ pub fn parse(mac: &str) -> Option<Mac> {
         *b = parts.next().filter(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|p| u8::from_str_radix(p, 16).ok())?;
     }
     // 첫 바이트의 맨 끝 비트가 1 이면 한 기기가 아니라 여럿을 뜻하는 주소다
-    (parts.next().is_none() && out != [0; 6] && out[0] & 1 == 0).then_some(out)
+    (parts.next().is_none() && out != [0; 6] && out != HIDDEN && out[0] & 1 == 0).then_some(out)
 }
 
 /// 매직 패킷: 0xff 여섯 개 뒤에 MAC 주소 열여섯 번
@@ -196,6 +224,14 @@ mod tests {
             assert_eq!(buf[..6], [0xff; 6]);
             assert!(buf[6..102].chunks(6).all(|c| c == mac));
         }
+    }
+
+    #[test]
+    fn hidden_addresses() {
+        assert_eq!(parse("02:00:00:00:00:00"), None, "감춘 주소로는 깨울 수 없다");
+        assert_eq!(find("Ethernet Address: fc:b2:14:01:02:03 (Device: en0)\n"), Some([0xfc, 0xb2, 0x14, 1, 2, 3]));
+        assert_eq!(find("en9 is not a recognized hardware port or device.\n** Error: The parameters were not valid.\n"), None);
+        assert!(cards().iter().all(|c| parse(&c.mac).is_some()));
     }
 
     #[test]

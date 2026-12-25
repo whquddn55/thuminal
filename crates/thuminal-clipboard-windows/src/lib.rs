@@ -87,9 +87,13 @@ mod os {
                 match window.run(move |w| put(w, &offers, before))?? {
                     Put::Done => return Ok(()),
                     Put::Busy if start.elapsed() < board::BUSY => std::thread::sleep(board::RETRY),
-                    Put::Busy => return Err(ClipboardError::Failed("다른 프로그램이 클립보드를 쥐고 놓지 않아요".into())),
+                    Put::Busy => return Err(board::busy()),
                 }
             }
+        }
+
+        fn ready(&self) -> bool {
+            Open::now(None).is_some()
         }
     }
 

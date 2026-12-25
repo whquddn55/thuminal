@@ -14,12 +14,15 @@ use thuminal_protocol::paths::Paths;
 use thuminal_protocol::{CLIPBOARD_HELPER, CLIPBOARD_UNSUPPORTED, ClipCapture, ClipPut, Event, Request, Response};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::time::MissedTickBehavior;
 use tracing::{debug, info, warn};
 
 use crate::adapters;
 
 /// 데몬에 한 번에 보내는 가장 긴 글
 const MAX_TEXT: usize = 16 * 1024 * 1024;
+/// 클립보드를 열 수 없어 넣지 못한 것을 다시 넣어 보는 틈
+const AGAIN: Duration = Duration::from_secs(1);
 
 #[tokio::main(worker_threads = 2)]
 pub async fn run(paths: Paths) -> Result<(), String> {
@@ -46,8 +49,12 @@ pub async fn run(paths: Paths) -> Result<(), String> {
     let go = Arc::new(Notify::new());
     let reader = tokio::spawn(read_loop(client.clone(), backend.clone(), go.clone(), paths.home.join("clipboard").join("in")));
     let mut ended = told_to_end();
+    // 화면이 잠긴 Windows 처럼 클립보드를 열 수 없어 아직 넣지 못한 것. 그사이 여기서 복사하거나 새것이 오면 버린다
+    let mut waiting: Option<ClipPut> = None;
+    let mut again = tokio::time::interval(AGAIN);
+    again.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
+        let (put, late) = tokio::select! {
             _ = client.closed() => break,
             _ = &mut ended => break,
             c = changes.recv() => {
@@ -55,23 +62,43 @@ pub async fn run(paths: Paths) -> Result<(), String> {
                     break;
                 }
                 while changes.try_recv().is_ok() {}
+                waiting = None;
                 match client.request(Request::ClipboardTouched).await {
                     Ok(Response::ClipboardRead { read: true }) => go.notify_one(),
                     Ok(_) => {}
                     Err(_) => break,
                 }
+                continue;
             }
             e = events.recv() => match e {
-                Ok(Event::ClipboardPut { put }) => {
-                    let backend = backend.clone();
-                    let done = tokio::task::spawn_blocking(move || write(&*backend, put)).await;
-                    if let Ok(Err(e)) = done {
-                        warn!(event = "clipboard_write_failed", error = %e);
-                    }
-                }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Ok(Event::ClipboardPut { put }) => (put, false),
+                Ok(_) | Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => break,
+            },
+            _ = again.tick(), if waiting.is_some() => {
+                if !changes.is_empty() || !backend.ready() {
+                    continue;
+                }
+                let Some(put) = waiting.take() else { continue };
+                (put, true)
             }
+        };
+        let (to, what) = (backend.clone(), put.clone());
+        let done = tokio::task::spawn_blocking(move || write(&*to, what)).await;
+        waiting = None;
+        match done {
+            Ok(Ok(())) if late => info!(event = "clipboard_written_late"),
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                if matches!(e, ClipboardError::Busy(_)) {
+                    waiting = Some(put);
+                }
+                // 열리지 않는 동안 되풀이해 적지 않는다
+                if waiting.is_none() || !late {
+                    warn!(event = "clipboard_write_failed", error = %e, again = waiting.is_some());
+                }
+            }
+            Err(e) => warn!(event = "clipboard_write_panicked", error = %e),
         }
     }
     reader.abort();
