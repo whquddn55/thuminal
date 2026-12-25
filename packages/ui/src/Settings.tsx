@@ -1150,9 +1150,10 @@ function HostsSection({ hosts }: { hosts: RemoteHostsApi }) {
                   ) : (
                     h.warning && <div className="text-agent-attention">{h.warning}</div>
                   )}
-                  {h.state !== "connected" && h.error && <div className="whitespace-pre-wrap">{h.error}</div>}
-                  {hostUpdateLabel(appUpdates[h.id]) && (
-                    <div className={cn("tabular-nums", appUpdates[h.id].phase === "failed" ? "whitespace-pre-wrap text-agent-attention" : "text-foreground")}>{hostUpdateLabel(appUpdates[h.id])}</div>
+                  {/* 업데이트하느라 끊긴 것은 오류가 아니다 */}
+                  {h.state !== "connected" && h.error && !updateBusy(appUpdates[h.id]) && <div className="whitespace-pre-wrap">{h.error}</div>}
+                  {hostUpdateLabel(appUpdates[h.id], h.state) && (
+                    <div className={cn("tabular-nums", appUpdates[h.id].phase === "failed" ? "whitespace-pre-wrap text-agent-attention" : "text-foreground")}>{hostUpdateLabel(appUpdates[h.id], h.state)}</div>
                   )}
                   {h.state === "connected" && stateOf(h) !== "outdated" && (h.protocol?.[1] ?? 0) < APP_UPDATE_PROTOCOL_MINOR && newer(update?.version ?? appVersion, h.daemonVersion) && (
                     <div className="text-agent-attention">새 버전이 있어요. 이번에는 그 컴퓨터에서 직접 업데이트해 주세요. 다음부터는 여기서 할 수 있어요.</div>

@@ -1272,8 +1272,8 @@ export class AppModel {
     });
   };
 
-  /** 이 화면이 이 컴퓨터의 업데이트를 부탁했다. 끝나면 결과를 알린다 */
-  private askedUpdate = false;
+  /** 이 화면이 이 컴퓨터의 업데이트를 부탁했을 때의 앱 버전. 끝나면 결과를 알린다 */
+  private askedUpdate: string | null = null;
 
   /** 그 컴퓨터의 앱 버전과 업데이트 진행을 읽는다. 앱이 업데이트하고 다시 켜져 연결이 새로 되면 다시 읽는다 */
   private async readAppUpdate() {
@@ -1297,10 +1297,11 @@ export class AppModel {
       return;
     }
     // 데몬까지 다시 시작했으면 새 앱이 알려 올 때까지 버전이 비어 있다
-    if (!this.askedUpdate || updateBusy(update) || (!update.app && update.phase !== "failed")) return;
-    this.askedUpdate = false;
+    const before = this.askedUpdate;
+    if (before === null || updateBusy(update) || (!update.app && update.phase !== "failed")) return;
+    this.askedUpdate = null;
     if (update.phase === "failed") this.fail(update.error || "업데이트하지 못했어요");
-    else this.notice(`${this.hostName()}: thuminal ${update.app} 버전이에요.`);
+    else this.notice(update.app === before ? `${this.hostName()}: 이미 최신 버전이에요 (${update.app}).` : `${this.hostName()}: ${update.app} 버전으로 업데이트했어요.`);
   }
 
   /** 다른 컴퓨터들의 앱을 업데이트할지 묻고 부탁한다 */
@@ -1318,12 +1319,12 @@ export class AppModel {
   };
 
   private async askAppUpdate() {
-    this.askedUpdate = true;
+    this.askedUpdate = this.root.get().appUpdates[this.hostKey]?.app ?? "";
     try {
       const update = await this.services.host.appUpdate?.start();
       if (update) this.noteAppUpdate(update);
     } catch (e) {
-      this.askedUpdate = false;
+      this.askedUpdate = null;
       this.fail(e);
     }
   }

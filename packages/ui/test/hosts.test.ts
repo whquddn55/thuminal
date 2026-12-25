@@ -666,7 +666,7 @@ describe("다른 컴퓨터 업데이트", () => {
     expect(child.get().appUpdates[HOST].percent).toBe(40);
     expect(root.get().updating, "이 컴퓨터의 진행이 아니다").toBeNull();
     remote.emit({ type: "app_update_changed", update: { app: "0.4.10", phase: "latest" } });
-    expect(root.get().toasts.at(-1)?.text).toBe("집 맥: thuminal 0.4.10 버전이에요.");
+    expect(root.get().toasts.at(-1)?.text).toBe("집 맥: 0.4.10 버전으로 업데이트했어요.");
     expect(can()).toBe(false);
   });
 
