@@ -58,6 +58,11 @@ pub fn owner() -> Option<HWND> {
     unsafe { GetClipboardOwner() }.ok()
 }
 
+/// 화면이 잠겨 있으면 Windows 가 누구에게도 열어 주지 않는다. 다른 프로그램이 쥔 때와 오류 번호(5)가 같아 가르지 못한다
+pub fn busy() -> ClipboardError {
+    ClipboardError::Busy("화면이 잠겨 있거나 다른 프로그램이 클립보드를 쥐고 있어요".into())
+}
+
 pub struct Open(());
 
 impl Open {
@@ -74,7 +79,7 @@ impl Open {
                 return Ok(open);
             }
             if start.elapsed() > BUSY {
-                return Err(ClipboardError::Failed("다른 프로그램이 클립보드를 쥐고 놓지 않아요".into()));
+                return Err(busy());
             }
             std::thread::sleep(RETRY);
         }

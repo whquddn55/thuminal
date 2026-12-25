@@ -36,6 +36,9 @@ pub enum ClipboardError {
     /// 이 컴퓨터에서는 되지 않는다 (어댑터가 없다). 다시 해도 같다
     #[error("{0}")]
     Unsupported(String),
+    /// 지금은 클립보드를 열 수 없다 (Windows 의 잠금 화면, 다른 프로그램이 쥐고 있다). [`ClipboardBackend::ready`] 가 참이 되면 다시 한다
+    #[error("{0}")]
+    Busy(String),
     /// 지금은 되지 않는다 (화면이 아직 없다, 다른 프로그램이 대답하지 않는다)
     #[error("{0}")]
     Failed(String),
@@ -101,6 +104,12 @@ pub trait ClipboardBackend: Send + Sync + 'static {
     /// 클립보드를 이것으로 바꾼다. 빈 것([`Content::is_empty`])을 주면 **우리가 넣은 것이 아직 있을 때만** 비운다
     /// (지운 기록을 다른 컴퓨터 클립보드에서도 치울 때 쓴다. 사용자가 그사이 복사한 것은 건드리지 않는다)
     fn write(&self, content: Content) -> Result<()>;
+
+    /// 지금 클립보드를 열 수 있는지. `write` 가 [`ClipboardError::Busy`] 로 되지 않은 뒤 도우미가 다시 넣을 때를 고르며
+    /// 되풀이해 부르므로 바로 돌아와야 한다
+    fn ready(&self) -> bool {
+        true
+    }
 
     /// 클립보드가 한 컴퓨터에 여럿이면(X 서버 여러 개) 방금 읽은 것을 나머지에도 넣는다. 하나뿐인 OS 는 할 일이 없다
     fn mirror(&self, _content: Content) -> Result<()> {
