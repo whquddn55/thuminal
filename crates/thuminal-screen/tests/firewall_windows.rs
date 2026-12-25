@@ -2,7 +2,7 @@
 //! 관리자 권한으로 진짜 방화벽 규칙을 바꾸므로 CI 에서만 한다. 규칙은 임시 폴더의 복사본에만 건다.
 #![cfg(windows)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// PowerShell 한 줄의 출력. 실패하면 까닭과 함께 멈춘다
@@ -33,10 +33,10 @@ fn opens_the_firewall_for_both_programs() {
         println!("건너뜀: CI 에서만 돈다");
         return;
     }
-    // 사용자 폴더 이름에 흔한 빈칸과 한글이 든 자리. 규칙은 끝 폴더 이름으로 찾는다 (임시 폴더는 RUNNER~1 처럼 짧은 이름으로 올 수 있다)
+    // 사용자 폴더 이름에 흔한 빈칸과 한글이 든 자리. 방화벽은 짧은 이름(CI 의 임시 폴더 RUNNER~1)이 든 경로를 받지 않아 긴 이름으로 바꾼다
     let t = tempfile::tempdir().unwrap();
     let name = format!("thm 방화벽 {}", std::process::id());
-    let dir = t.path().join(&name);
+    let dir = PathBuf::from(t.path().canonicalize().unwrap().to_string_lossy().trim_start_matches("\\\\?\\")).join(&name);
     std::fs::create_dir(&dir).unwrap();
     let (screen, daemon) = (dir.join("thuminal-screen.exe"), dir.join("thuminald.exe"));
     std::fs::copy(env!("CARGO_BIN_EXE_thuminal-screen"), &screen).unwrap();
