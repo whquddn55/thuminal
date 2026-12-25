@@ -230,18 +230,19 @@ mod tests {
 
     #[tokio::test]
     async fn tells_what_went_wrong() {
-        let (_t, u, _rx) = new();
+        let (t, u, _rx) = new();
         assert!(u.start().unwrap_err().contains("한 번도 켜지 않아"));
-        u.join(1, "0.4.0".into(), "/no/such/app".into());
+        let gone = t.path().join("no such app");
+        u.join(1, "0.4.0".into(), gone.clone());
         u.progress(1, Phase::Downloading, Some("0.4.1".into()), Some(3), None);
         u.leave(1);
         assert_eq!(u.status().phase, Phase::Failed);
         assert!(u.start().unwrap_err().contains("켜지 못했어요"));
         // 설치했다는데 옛 버전으로 다시 왔다
-        u.join(2, "0.4.0".into(), "/no/such/app".into());
+        u.join(2, "0.4.0".into(), gone.clone());
         u.progress(2, Phase::Installing, Some("0.4.1".into()), None, None);
         u.leave(2);
-        assert_eq!(u.join(3, "0.4.0".into(), "/no/such/app".into()).phase, Phase::Failed);
+        assert_eq!(u.join(3, "0.4.0".into(), gone).phase, Phase::Failed);
     }
 
     #[cfg(unix)]

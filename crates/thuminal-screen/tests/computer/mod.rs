@@ -36,7 +36,15 @@ fn node(id: &str, port: u16, user: i64) -> Node {
 }
 
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
+    // OS 가 고르게 하면 데몬이 열기 전에 다른 시험이 같은 번호를 받을 수 있다. OS 가 나눠 주는 범위 밖에서 차례로 쓴다
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    loop {
+        let port = 20000 + (std::process::id() as u16 % 100) * 100 + NEXT.fetch_add(1, Relaxed) % 100;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 pub struct Computer<D> {

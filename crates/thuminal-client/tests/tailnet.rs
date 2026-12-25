@@ -48,7 +48,15 @@ fn net(me: Node, peers: Vec<Node>) -> FakeNet {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
+    // OS 가 고르게 하면 데몬이 열기 전에 다른 시험이 같은 번호를 받을 수 있다. OS 가 나눠 주는 범위 밖에서 차례로 쓴다
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    loop {
+        let port = 20000 + (std::process::id() as u16 % 100) * 100 + NEXT.fetch_add(1, Relaxed) % 100;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 struct Computer {
@@ -77,6 +85,8 @@ impl Computer {
         let local = Client::connect(&Paths::new(dir.path()), "test").await.unwrap();
         assert!(!status(&local).await.decided, "켤지 아직 정하지 않았다");
         local.request(Request::SetRemote { enabled: Some(true), port: Some(port), lan: None }).await.unwrap();
+        let st = status(&local).await;
+        assert!(st.listening.contains(&format!("127.0.0.1:{port}")), "포트를 열지 못했다: {:?} {:?}", st.listening, st.error);
         Self { dir, local, port }
     }
 
