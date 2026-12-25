@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use other::{How, Other, alone, clear, eventually, format, opened, ps, raw, set, wide};
-use thuminal_clipboard::{ClipboardBackend, Content, Reading};
+use thuminal_clipboard::{ClipboardBackend, ClipboardError, Content, Reading};
 use thuminal_clipboard_windows::Clipboard;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::DataExchange::{CountClipboardFormats, EmptyClipboard, IsClipboardFormatAvailable};
@@ -333,9 +333,13 @@ fn waits_while_another_program_holds_it() {
     // 놓지 않으면 그만둔다
     let held = hold(Duration::from_secs(6), || {});
     let start = Instant::now();
-    assert!(ours.board.read().is_err() && ours.board.write(text("x")).is_err());
+    assert!(ours.board.read().is_err() && matches!(ours.board.write(text("x")), Err(ClipboardError::Busy(_))));
+    assert!(!ours.board.ready());
     assert!(start.elapsed() < Duration::from_millis(5_500), "{:?}", start.elapsed());
     held.join().unwrap();
+    assert!(ours.board.ready());
+    // 창 없이 연 프로그램의 것을 빼앗지 않는다. 빼앗기면 닫을 때 오류가 난다
+    opened(None, || assert!(!ours.board.ready()));
     assert_eq!(ours.content(), text("사용자의 새것"));
 }
 

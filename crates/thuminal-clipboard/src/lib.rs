@@ -105,8 +105,8 @@ pub trait ClipboardBackend: Send + Sync + 'static {
     /// (지운 기록을 다른 컴퓨터 클립보드에서도 치울 때 쓴다. 사용자가 그사이 복사한 것은 건드리지 않는다)
     fn write(&self, content: Content) -> Result<()>;
 
-    /// 지금 클립보드를 열 수 있는지. `write` 가 [`ClipboardError::Busy`] 로 되지 않은 뒤 도우미가 다시 넣을 때를 고르며
-    /// 되풀이해 부르므로 바로 돌아와야 한다
+    /// 지금 클립보드를 열 수 있는지. `write` 가 [`ClipboardError::Busy`] 로 되지 않으면 도우미가 되풀이해 물으므로 기다리지 않고
+    /// 바로 답한다. 다른 프로그램이 쥔 것을 건드리지 않는다
     fn ready(&self) -> bool {
         true
     }

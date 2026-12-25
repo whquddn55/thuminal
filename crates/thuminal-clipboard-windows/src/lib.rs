@@ -93,7 +93,8 @@ mod os {
         }
 
         fn ready(&self) -> bool {
-            Open::now(None).is_some()
+            // 창 없이 열면 창 없이 연 다른 프로그램의 것을 빼앗는다 (Windows 는 창이 같은지로 가른다)
+            self.window.get().is_some_and(|w| w.run(|w| Open::now(Some(w)).is_some()).unwrap_or(false))
         }
     }
 
