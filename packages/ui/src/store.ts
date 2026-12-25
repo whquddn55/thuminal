@@ -965,8 +965,9 @@ export class AppModel {
   private askedRemoteAccess = false;
 
   /**
-   * 원격 접속을 켤지 정한 적이 없는데 같은 계정에 thuminal 컴퓨터가 있으면 한 번 묻는다. 이 컴퓨터가 꺼 두면 다른 컴퓨터에서
-   * 이 컴퓨터를 찾지 못한다. 답은 데몬이 남긴다 (`decided`). 옛 데몬은 그 값이 없어 묻지 않는다
+   * 원격 접속을 켤지 정한 적이 없는데 같은 계정에 다른 컴퓨터가 있으면 한 번 묻는다. 이 컴퓨터가 꺼 두면 다른 컴퓨터에서
+   * 이 컴퓨터를 찾지 못한다. 켜 둔 컴퓨터만 세면 모두 꺼져 있을 때 아무 데서도 묻지 않아 처음 켤 길이 없으므로, 답이 없는
+   * 컴퓨터도 센다. 답은 데몬이 남긴다 (`decided`). 옛 데몬은 그 값이 없어 묻지 않는다
    */
   private async askRemoteAccess() {
     const { remote, hosts } = this.services.host;
@@ -974,14 +975,18 @@ export class AppModel {
     try {
       const st = await remote.status();
       if (st.enabled || st.decided !== false) return;
-      const names = (await hosts.found()).hosts.filter((h) => h.state === "ready" || h.state === "outdated").map((h) => h.name);
+      const others = (await hosts.found()).hosts.filter((h) => h.state !== "denied");
+      const running = others.filter((h) => h.state === "ready" || h.state === "outdated");
+      const names = (running.length ? running : others).map((h) => h.name);
       if (!names.length || this.askedRemoteAccess || this.get().dialog) return;
       this.askedRemoteAccess = true;
       const set = (enabled: boolean) => void remote.set({ enabled }).then(() => this.askClipboard(), this.fail);
       this.setDialog({
         kind: "confirm",
         title: "이 컴퓨터를 내 다른 컴퓨터에서도 쓸까요?",
-        body: `같은 Tailscale 계정에서 컴퓨터 ${names.length}대(${names.slice(0, 3).join(", ")}${names.length > 3 ? " 등" : ""})를 찾았어요. 원격 접속을 켜면 그 컴퓨터들에 이 컴퓨터가 저절로 등록돼요. 설정 → 원격 접속에서 언제든 끌 수 있어요.`,
+        body: `같은 Tailscale 계정에서 컴퓨터 ${names.length}대(${names.slice(0, 3).join(", ")}${names.length > 3 ? " 등" : ""})를 찾았어요. ${
+          running.length ? "원격 접속을 켜면 그 컴퓨터들에 이 컴퓨터가 저절로 등록돼요." : "그 컴퓨터의 thuminal에서도 원격 접속을 켜면 서로 저절로 등록돼요."
+        } 설정 → 원격 접속에서 언제든 끌 수 있어요.`,
         action: "켜기",
         run: () => set(true),
         cancel: { label: "켜지 않기", run: () => set(false) },

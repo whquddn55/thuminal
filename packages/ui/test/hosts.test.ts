@@ -619,6 +619,22 @@ describe("첫 실행 권한 확인", () => {
     expect((await fresh([{ id: "screen", state: "unasked" }])).root.get().dialog).toBeNull();
   });
 
+  it("모두 꺼 두어 답이 없는 컴퓨터뿐이어도 묻는다. 다른 컴퓨터가 없거나 확인하지 못한 것뿐이면 묻지 않는다", async () => {
+    const withHosts = async (hosts: { name: string; state: string }[]) => {
+      const { root, local } = await fresh([], { hosts: { onChange: () => () => undefined, found: async () => ({ hosts, error: null }) } });
+      local.emit({ type: "tailnet_hosts_changed" });
+      await flush();
+      return root.get().dialog as { body: string } | null;
+    };
+    const silent = await withHosts([{ name: "집 맥", state: "silent" }, { name: "노트북", state: "offline" }]);
+    expect(silent?.body).toContain("컴퓨터 2대(집 맥, 노트북)");
+    expect(silent?.body).toContain("그 컴퓨터의 thuminal에서도");
+    const mixed = await withHosts([{ name: "집 맥", state: "ready" }, { name: "노트북", state: "silent" }]);
+    expect(mixed?.body).toContain("컴퓨터 1대(집 맥)");
+    expect(await withHosts([])).toBeNull();
+    expect(await withHosts([{ name: "남의 PC", state: "denied" }])).toBeNull();
+  });
+
   it("권한 → 원격 접속 → 클립보드 차례로 하나씩 묻는다", async () => {
     let enabled = false;
     const { root } = await fresh([{ id: "notify", state: "unasked" }], {
