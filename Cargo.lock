@@ -6804,7 +6804,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-audio-cpal"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "cpal",
  "thuminal-screen-core",
@@ -6813,7 +6813,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-audio-opus"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "opus",
  "thuminal-screen-core",
@@ -6821,7 +6821,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-audio-pulse"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "futures",
  "pulseaudio",
@@ -6832,7 +6832,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-cli"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "clap",
  "dunce",
@@ -6849,7 +6849,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-client"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -6870,14 +6870,14 @@ dependencies = [
 
 [[package]]
 name = "thuminal-clipboard"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "thuminal-clipboard-macos"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6890,7 +6890,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-clipboard-windows"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "png",
  "tempfile",
@@ -6901,7 +6901,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-clipboard-x11"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "libc",
  "thuminal-clipboard",
@@ -6912,7 +6912,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-codec-openh264"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "openh264",
  "openh264-sys2",
@@ -6921,7 +6921,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-codec-vaapi"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "libc",
  "libloading 0.8.9",
@@ -6932,7 +6932,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-daemon"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -6975,7 +6975,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-desktop"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -7009,7 +7009,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-engine"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "thiserror 2.0.21",
  "thuminal-protocol",
@@ -7017,7 +7017,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-engine-ghostty"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "libghostty-vt",
  "thuminal-engine",
@@ -7025,7 +7025,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-ipc"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "tempfile",
  "tokio",
@@ -7034,7 +7034,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-layout"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -7044,7 +7044,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-protocol"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -7054,14 +7054,14 @@ dependencies = [
 
 [[package]]
 name = "thuminal-pty"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "thuminal-pty-portable"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "libc",
  "portable-pty",
@@ -7070,7 +7070,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "clap",
  "dirs",
@@ -7118,7 +7118,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen-android"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "jni 0.22.4",
  "ndk",
@@ -7133,7 +7133,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "bytes",
  "libc",
@@ -7152,7 +7152,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen-link"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "thuminal-client",
  "thuminal-protocol",
@@ -7162,7 +7162,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen-macos"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -7190,7 +7190,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen-service"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "png",
  "serde",
@@ -7207,7 +7207,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen-wayland"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "async-channel",
  "async-io",
@@ -7221,7 +7221,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen-windows"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "png",
  "thuminal-codec-openh264",
@@ -7234,7 +7234,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-screen-x11"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "libc",
  "thuminal-audio-opus",
@@ -7247,7 +7247,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-tailnet"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -7256,7 +7256,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-vcs-git"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "dunce",
  "tempfile",
@@ -7265,7 +7265,7 @@ dependencies = [
 
 [[package]]
 name = "thuminal-workspace"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "dunce",
  "serde",
@@ -7278,7 +7278,7 @@ dependencies = [
 
 [[package]]
 name = "thuminald"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "clap",
  "dunce",
