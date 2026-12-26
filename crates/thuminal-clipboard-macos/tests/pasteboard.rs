@@ -63,7 +63,7 @@ impl Desk {
             match self.clip.read() {
                 Ok(Reading::Content(c)) => return c,
                 Err(e) => println!("다시 읽는다: {e}"),
-                r => panic!("{r:?}"),
+                r => panic!("{r:?}, 지금 형식: {:?}, 바뀐 횟수: {}", types(), board().changeCount()),
             }
         }
     }
@@ -280,7 +280,7 @@ fn files_go_both_ways() {
     let files = |paths: &[&PathBuf]| Content { files: paths.iter().map(|p| p.to_path_buf()).collect(), ..Content::default() };
 
     // Finder 가 하듯 파일마다 하나씩, 이름을 글로도 넣는다. 없는 파일은 뺀다
-    let native = format!("ObjC.import('AppKit'); const p = $.NSPasteboard.generalPasteboard; p.clearContents; p.writeObjects($.NSArray.arrayWithObject($.NSURL.fileURLWithPath('{}')))", a.display());
+    let native = format!("ObjC.import('AppKit'); const p = $.NSPasteboard.generalPasteboard; p.clearContents; if (!p.writeObjects($.NSArray.arrayWithObject($.NSURL.fileURLWithPath('{}')))) throw new Error('클립보드에 넣지 못했다')", a.display());
     run("osascript", &["-l", "JavaScript", "-e", &native], b"");
     assert_eq!(d.reads(), files(&[&a]));
     let gone = url(&root.join("없는 파일"));
