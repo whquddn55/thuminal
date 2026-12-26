@@ -53,6 +53,8 @@ const CHAT_AGENTS = new Set(["claude", "agy"]);
 
 /** 대화로 그릴 수 있는 세션인지: claude · agy 가 떠 있다. 팀원도 그릴 수 있다 (기본 보기는 원본이다) */
 export function chatCapable(s: SessionInfo | undefined): boolean {
+  // 터미널 claude 가 시작하기 전에 묻는 창(이 폴더를 믿는지)을 띄웠다. 대화가 아직 없고 답은 터미널에서 한다
+  if (s?.agent?.kind === "claude" && !s.structured && !s.agent.session_id) return false;
   return !!s?.agent && CHAT_AGENTS.has(s.agent.kind) && s.state.state === "running";
 }
 

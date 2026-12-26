@@ -138,6 +138,9 @@ async fn answers_go_only_to_the_question_on_screen() {
         source: None,
         model: None,
         cwd: None,
+        agent_id: None,
+        pid: None,
+        background: None,
     };
     c.request(report("PreToolUse")).await.unwrap();
     let asked = c.list().await.unwrap()[0].agent.as_ref().unwrap().updated_at;

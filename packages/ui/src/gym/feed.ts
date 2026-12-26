@@ -1,13 +1,14 @@
 // thuminal 세션 → 헬스장 사람. 상태는 데몬이 claude 훅으로 정한 것(`SessionInfo.agent`)을 그대로 쓴다.
 //
 // - claude 가 도는 세션 하나 = 팀장(어른) 하나. 팀원 세션(꼬리표 `team.leader`)은 그 리더 포드의 어린이다.
-// - working → 운동, needs_attention → 운동 자리에 둔 채 "응답 대기", idle · failed → 쉬기.
+// - working(백그라운드 서브에이전트를 기다리는 동안도) → 운동, needs_attention → 운동 자리에 둔 채 "응답 대기", idle · failed → 쉬기.
 // - 도구 수(`tool_count`)가 머리 위 횟수이고, 최근 1분 동안 늘어난 만큼 빨리 든다.
 // - `tool_failed_at` 이 새로 바뀌거나 턴이 실패로 끝나면 바벨을 발등에 떨어뜨린다 (`oops`).
 // 포드 · 팀원 자리 번호는 sleep-monitor 수집기(collector.ts assignDesks)와 같은 줄 서기 규칙으로 여기서 정한다.
 
 import type { SessionInfo } from "@thuminal/term-core";
 
+import { waitsForAgents } from "../agent-status";
 import { agentLabel } from "../agent-title";
 import type { AgentInfo } from "./types";
 
@@ -53,7 +54,7 @@ export class GymFeed {
       const key = `s:${s.id}`;
       seen.add(key);
       const leader = s.labels[TEAM_LEADER];
-      const working = a.state === "working" || a.state === "needs_attention";
+      const working = a.state === "working" || a.state === "needs_attention" || waitsForAgents(a);
       const count = a.tool_count ?? 0;
       const failedAt = a.tool_failed_at ?? 0;
       let t = this.track.get(key);

@@ -97,9 +97,11 @@ mod coalesce {
     use std::os::unix::io::AsRawFd;
 
     pub fn wrap(inner: Box<dyn Read + Send>, master: Option<RawFd>) -> Box<dyn Read + Send> {
-        // 폴링용 fd 는 따로 복제해 둔다. master 가 먼저 닫혀도 엉뚱한 fd 를 보지 않는다
+        // 폴링용 fd 는 따로 복제해 둔다. master 가 먼저 닫혀도 엉뚱한 fd 를 보지 않는다.
+        // 자식이 물려받지 않게 한다 (CLOEXEC). 물려받은 프로세스가 살아 있으면 데몬이 갑자기 죽어도 이 터미널이 닫히지 않아,
+        // 그 안의 claude 가 되살린 claude 와 함께 계속 돈다
         let poll_fd = master.and_then(|fd| {
-            let d = unsafe { libc::dup(fd) };
+            let d = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
             (d >= 0).then(|| unsafe { OwnedFd::from_raw_fd(d) })
         });
         match poll_fd {
@@ -176,6 +178,17 @@ mod tests {
         }
         assert!(out.contains("hi-pty"), "{out:?}");
         assert_eq!(s.child.wait().unwrap(), Some(3));
+    }
+
+    /// 데몬이 띄우는 다른 프로세스가 터미널 손잡이를 물려받으면 데몬이 죽어도 그 터미널이 닫히지 않는다
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn other_children_do_not_hold_the_terminal() {
+        let s = PortablePty.spawn(&SpawnSpec { command: vec!["/bin/sleep".into(), "2".into()], cols: 80, rows: 24, ..Default::default() }).unwrap();
+        let out = std::process::Command::new("/bin/ls").args(["-l", "/proc/self/fd"]).output().unwrap();
+        let fds = String::from_utf8_lossy(&out.stdout).into_owned();
+        drop(s);
+        assert!(fds.contains("->") && !fds.contains("ptmx"), "{fds}");
     }
 
     #[test]

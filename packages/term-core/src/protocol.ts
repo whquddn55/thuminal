@@ -39,6 +39,20 @@ export interface SessionInfo {
 
 export type AgentState = "idle" | "working" | "needs_attention" | "failed";
 
+/**
+ * 에이전트가 백그라운드로 돌려 둔 작업의 종류.
+ * - agent: 서브에이전트 · 워크플로. 끝나면 에이전트가 저절로 이어서 일하므로 턴이 끝났어도 아직 일하는 중이다
+ * - shell: 셸 명령 · Monitor. 개발 서버처럼 끝나지 않기도 하므로 턴이 끝났으면 답은 끝난 것이다
+ */
+export type BackgroundKind = "agent" | "shell";
+
+export interface BackgroundTask {
+  id: string;
+  kind: BackgroundKind;
+  /** 무엇을 하는지 (설명, 없으면 명령) */
+  label?: string | null;
+}
+
 export interface AgentInfo {
   kind: string;
   /** claude 프로파일 이름. 기본 claude 이면 null */
@@ -65,8 +79,12 @@ export interface AgentInfo {
   image_count?: number;
   /** image_count 가운데 입력창에 붙였지만 아직 보내지 않은 그림 수 */
   draft_images?: number;
-  /** 에이전트가 백그라운드로 돌려 두고 아직 끝나지 않은 작업 수 (데몬이 센다). idle 이어도 있으면 작업을 기다리는 중 */
+  /** 에이전트가 백그라운드로 돌려 두고 아직 끝나지 않은 작업 수 */
   background_tasks?: number;
+  /** 그 작업들. 비었으면 오지 않고, 옛 데몬(부 버전 34 전)은 수(`background_tasks`)만 준다 */
+  background?: BackgroundTask[];
+  /** 사용자를 부르는 것이 본체가 아니라 서브에이전트이면 그 id (부 버전 34) */
+  asking_agent?: string | null;
   /** 이 에이전트가 부른 도구 수 (PreToolUse 수). 새 세션이면 0 부터 */
   tool_count?: number;
   /** 도구가 마지막으로 실패한 때 (ms) */

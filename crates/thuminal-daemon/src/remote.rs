@@ -856,7 +856,14 @@ async fn summary(State(server): State<Arc<Server>>, _: Caller) -> Response {
                     "prompt": a.and_then(|a| a.prompt.clone().or_else(|| x.last_prompt.clone())).map(|m| m.chars().take(160).collect::<String>()),
                     "tool_name": a.and_then(|a| a.tool_name.clone()),
                     "background_tasks": a.map(|a| a.background_tasks).unwrap_or(0),
-                    "status": status_of(&x),
+                    "background": a.map(|a| a.background.clone()).unwrap_or_default(),
+                    // 옛 앱은 `background` 를 "작업 중" 묶음에 두므로 서브에이전트를 기다리는 것만 그렇게 알린다.
+                    // 백그라운드 명령만 도는 것은 끝난 답이고, 새 앱은 위 `background` 로 가른다
+                    "status": match status_of(&x) {
+                        "agents" => "background",
+                        "background" => "done",
+                        s => s,
+                    },
                     "unread": unread(&x),
                     "agent": a.map(|a| a.kind.clone()),
                     "message": a.and_then(|a| a.last_assistant_message.clone().or(a.prompt.clone())).map(|m| m.chars().take(160).collect::<String>()),

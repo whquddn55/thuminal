@@ -143,6 +143,9 @@ pub fn start(session: SessionId, args: &[String]) -> Option<Request> {
         source: Some("startup".into()),
         model: None,
         cwd: Some(cwd.to_string_lossy().into_owned()),
+        agent_id: None,
+        pid: None,
+        background: None,
     })
 }
 
@@ -208,6 +211,9 @@ pub fn request(session: SessionId, event: Option<String>, payload: &Value) -> Op
         source,
         model: field("modelName"),
         cwd: field("cwd"),
+        agent_id: None,
+        pid: None,
+        background: None,
     })
 }
 

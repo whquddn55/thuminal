@@ -7,8 +7,9 @@ const session = (title: string, agent: Record<string, unknown>) => ({ title, age
 
 describe("폰 에이전트 목록", () => {
   it("오류로 끝난 것도 응답 대기에 두고, 읽은 답은 따로 묶지 않는다", () => {
-    expect(["attention", "error", "working", "background", "done", "interrupted", "ready"].map((s) => agentGroup(s as never, true))).toEqual(["wait", "wait", "work", "work", "new", null, null]);
+    expect((["attention", "error", "working", "agents", "background", "done", "interrupted", "ready"] as const).map((s) => agentGroup(s, true))).toEqual(["wait", "wait", "work", "work", "new", "new", null, null]);
     expect(agentGroup("done", false)).toBeNull();
+    expect(agentGroup("background", false)).toBeNull();
   });
 
   it("무엇을 기다리는지 글로 보인다", () => {
@@ -27,6 +28,10 @@ describe("폰 에이전트 목록", () => {
   it("제목과 같은 글은 밑줄에 다시 쓰지 않는다", () => {
     expect(agentNote(session("zsh", { prompt: "이유 찾아봐" }), "working")).toBe("");
     expect(agentNote(session("zsh", { prompt: "이유 찾아봐", last_assistant_message: "**찾았어요.** `cron` 이 둘이에요" }), "done")).toBe("찾았어요. cron 이 둘이에요");
+    // 개발 서버를 켜 둔 채 끝난 답은 답을 보이고, 서브에이전트를 기다리는 동안은 무엇을 기다리는지 보인다
+    const bg = (kind: string) => session("zsh", { prompt: "켜 줘", last_assistant_message: "켰어요", background: [{ id: "1", kind, label: "조사" }] });
+    expect(agentNote(bg("shell"), "background")).toBe("켰어요");
+    expect(agentNote(bg("agent"), "agents")).toBe("서브에이전트 1개 작업 중 · 조사");
   });
 
   it("지난 때는 달력 날짜로 센다", () => {

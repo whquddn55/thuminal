@@ -73,9 +73,14 @@
   .dot.error { background: var(--failed); }
   .dot.working { background: var(--working); animation: pulse 1.6s ease-in-out infinite; }
   .dot.done { background: var(--done); }
+  /* 답은 왔고 서브에이전트가 이어서 일한다: 초록 점 둘레로 고리가 돈다 */
+  .dot.background { width: 10px; height: 10px; margin: 5px -1px 0; border: 1.5px solid var(--working); border-top-color: transparent; background: radial-gradient(circle, var(--done) 2px, transparent 2.5px); animation: spin 1s linear infinite; }
+  /* 답은 끝났고 개발 서버 같은 명령이 뒤에서 돈다: 고리가 멈춰 있다 (움직이면 아직 답하는 중처럼 보인다) */
+  .dot.serving { width: 10px; height: 10px; margin: 5px -1px 0; border: 1px solid var(--done); background: radial-gradient(circle, var(--done) 2.5px, transparent 3px); }
   .dot.ready, .dot.interrupted { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
   .dot.active { background: var(--muted); }
   @keyframes pulse { 50% { opacity: 0.35; } }
+  @keyframes spin { to { transform: rotate(1turn); } }
   .row .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .time { font-size: 12px; color: var(--dim); padding-left: 8px; }
   .row .where { grid-column: 2 / 4; display: flex; min-width: 0; font-size: 12px; color: var(--muted); white-space: pre; }
@@ -86,6 +91,9 @@
   .row .msg.ask { color: var(--attention); font-weight: 500; }
   .row .msg.err { color: var(--failed); }
   .row .msg { grid-column: 2 / 4; margin-top: 3px; font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+  .row .running { grid-column: 2 / 4; margin-top: 3px; display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 12px; color: var(--muted); }
+  .row .running svg { flex: none; width: 14px; height: 14px; }
+  .row .running span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .more-row { display: block; width: 100%; padding: 11px 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); text-align: left; }
   .empty { margin: 0 16px; padding: 18px 14px; border: 1px dashed var(--line); border-radius: 10px; font-size: 13px; color: var(--muted); text-align: center; }
 
@@ -164,7 +172,8 @@ const STATUS = {
   attention: "응답 대기",
   error: "오류",
   working: "작업 중",
-  background: "백그라운드 대기",
+  // 서브에이전트를 기다린다. 끝나면 저절로 이어서 답한다 (뒤에서 명령만 도는 것은 "done" 으로 온다)
+  background: "서브에이전트 작업 중",
   done: "끝남",
   interrupted: "멈춤",
   ready: "입력 대기",
@@ -398,6 +407,25 @@ function askOf(tool) {
   return tool ? `${tool} 실행 허락을 기다려요` : "입력을 기다려요";
 }
 
+/** 백그라운드에 남은 것 (`agent` 서브에이전트 · `shell` 개발 서버 같은 명령). 옛 데몬은 종류를 주지 않는다 */
+const tasksOf = (x, kind) => (Array.isArray(x?.background) ? x.background.filter((t) => t.kind === kind) : []);
+/** 점 모양. 명령이 도는 채로 끝난 답은 초록 점에 멈춘 고리를 두른다 */
+const dotOf = (x) => (x?.status === "done" && tasksOf(x, "shell").length ? "serving" : (x?.status ?? ""));
+/** 서브에이전트를 기다리는 줄 (웹 화면 agentsText 와 같다) */
+function agentsOf(x) {
+  const agents = tasksOf(x, "agent");
+  if (!agents.length) return `백그라운드 작업 ${Number(x.background_tasks) || 1}개`;
+  return `서브에이전트 ${agents.length}개 작업 중${agents.length === 1 && agents[0].label ? ` · ${agents[0].label}` : ""}`;
+}
+const TERMINAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M12.5 15H17"/></svg>';
+/** 뒤에서 도는 명령 줄 */
+function runningRow(x) {
+  const list = tasksOf(x, "shell");
+  if (!list.length) return "";
+  const what = list.map((t) => t.label).filter(Boolean).join(" · ");
+  return `<span></span><div class="running">${TERMINAL}<span>${esc(`백그라운드 실행 ${list.length}개${what ? ` · ${what}` : ""}`)}</span></div>`;
+}
+
 function sessionRow(x) {
   // 제목은 하던 일, 그 밑에 있는 곳(프로젝트 · 워크트리)과 컴퓨터. 옛 데몬은 프로젝트를 주지 않아 있는 곳만 제목으로 쓴다
   const place = [x.project, x.worktree].filter(Boolean).join(" · ") || x.workspace_title || "";
@@ -409,14 +437,14 @@ function sessionRow(x) {
   const said = plain(x.message);
   const text =
     x.status === "attention" ? askOf(x.tool_name)
-    : x.status === "background" ? `백그라운드 작업 ${Number(x.background_tasks) || 1}개`
+    : x.status === "background" ? agentsOf(x)
     : ["error", "done", "working"].includes(x.status) && said !== task ? said
     : "";
   const msg = text ? `<div class="msg ${x.status === "attention" ? "ask" : x.status === "error" ? "err" : ""}">${esc(text)}</div>` : "";
   return `<button class="row press" data-act="open" data-url="${esc(x.host.url)}" data-session="${Number(x.id) || 0}">
-    <i class="dot ${esc(x.status)}"></i><span class="title">${esc(title)}</span><span class="time">${ago(x.updated_at)}</span>
+    <i class="dot ${esc(dotOf(x))}"></i><span class="title">${esc(title)}</span><span class="time">${ago(x.updated_at)}</span>
     ${where || pc ? `<span></span><span class="where">${where}${pc}</span>` : ""}
-    ${msg ? `<span></span>${msg}` : ""}</button>`;
+    ${msg ? `<span></span>${msg}` : ""}${runningRow(x)}</button>`;
 }
 
 /**
@@ -427,7 +455,7 @@ function projectRow(p, x) {
   const pc = hosts.length > 1 ? `<span> · </span><span class="pc">${esc(p.host.name)}</span>` : "";
   const task = x ? taskOf(x) : "";
   return `<button class="row press project" data-act="open" data-url="${esc(p.host.url)}" ${x ? `data-session="${Number(x.id) || 0}"` : `data-ws="${esc(p.workspace)}"`}>
-    <i class="dot ${esc(x?.status ?? "")}"></i><span class="title">${esc(p.project ?? p.worktree)}</span><span class="time">${ago(p.at)}</span>
+    <i class="dot ${esc(dotOf(x))}"></i><span class="title">${esc(p.project ?? p.worktree)}</span><span class="time">${ago(p.at)}</span>
     <span></span><span class="where"><span class="at">${esc(p.worktree)}</span>${pc}</span>
     ${task ? `<span></span><div class="msg">${esc(task)}</div>` : ""}</button>`;
 }

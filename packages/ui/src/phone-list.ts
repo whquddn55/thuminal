@@ -2,8 +2,8 @@
 
 import type { RepoInfo, SessionInfo, WorktreeInfo } from "@thuminal/term-core";
 
+import { agentsText, isDone, type Status } from "./agent-status";
 import { agentLabel, plainLine } from "./agent-title";
-import type { Status } from "./Sidebar";
 
 export type AgentGroup = "wait" | "new" | "work";
 
@@ -18,8 +18,9 @@ export const AGENT_GROUPS: { key: AgentGroup; title: string; limit: number }[] =
 /** 오류로 끝난 것도 사람이 이어 줘야 해서 응답 대기에 둔다. 이미 읽은 답과 쉬는 것은 null */
 export function agentGroup(status: Status, unread: boolean): AgentGroup | null {
   if (status === "attention" || status === "error") return "wait";
-  if (status === "working" || status === "background") return "work";
-  return status === "done" && unread ? "new" : null;
+  // 서브에이전트를 기다리는 것은 끝나면 저절로 이어서 답한다. 개발 서버 같은 명령만 돌면 답은 끝난 것이다
+  if (status === "working" || status === "agents") return "work";
+  return isDone(status) && unread ? "new" : null;
 }
 
 const DAY = 86_400_000;
@@ -137,12 +138,12 @@ export function askText(tool: string | null | undefined): string {
 /** 줄 제목: 하던 일. 아직 시킨 일이 없으면 빈 글 (줄은 있는 곳 이름을 제목으로 쓴다) */
 export const agentTask = (s: SessionInfo): string => plainLine(agentLabel(s) ?? "");
 
-/** 제목 밑 한 줄: 기다리는 것, 오류, 마지막 답. 제목과 같은 글이면 비운다 */
+/** 제목 밑 한 줄: 기다리는 것, 일하는 서브에이전트, 오류, 마지막 답. 제목과 같은 글이면 비운다 */
 export function agentNote(s: SessionInfo, status: Status): string {
   const a = s.agent;
   if (!a) return "";
   if (status === "attention") return askText(a.tool_name);
-  if (status === "background") return `백그라운드 작업 ${a.background_tasks}개`;
+  if (status === "agents") return agentsText(a);
   const said = plainLine((status === "working" ? a.prompt : a.last_assistant_message || a.prompt) || "");
   return said === agentTask(s) || said.startsWith("<") ? "" : said;
 }

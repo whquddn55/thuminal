@@ -454,9 +454,7 @@ impl Actor {
                         Some(i.clone())
                     }
                     Some(a) if a.updated_at == baseline && verdict == Verdict::Dismissed && a.state == AgentState::NeedsAttention => {
-                        a.state = AgentState::Working;
-                        a.tool_name = None;
-                        a.updated_at = now;
+                        crate::manager::answered(a, now);
                         Some(i.clone())
                     }
                     _ => None,

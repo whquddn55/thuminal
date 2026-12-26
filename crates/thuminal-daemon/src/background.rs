@@ -2,19 +2,21 @@
 //!
 //! claude 가 셸 명령을 백그라운드로 돌려 두고(`run_in_background`) 턴을 끝내면 Stop 훅이 와서 "끝남" 이 되지만, 셸은
 //! 뒤에서 아직 돈다. 작업이 끝났다는 훅은 없으므로 기록에서 시작 · 끝을 읽는다 (images.rs 의 `Scan` 이 늘어난 줄마다 부른다).
+//! 턴이 끝날 때는 Stop 훅이 남은 작업 목록을 종류까지 주므로 그것으로 맞춘다 (`Scan::set_background`). 기록은 그 사이와 옛 claude 를 맡는다.
 //! - 시작: 도구 결과 줄(`type:"user"`)의 `toolUseResult` 에 작업 번호가 있다. Bash 는 `backgroundTaskId`, Monitor 는
 //!   `taskId`(+`timeoutMs`), 백그라운드 서브에이전트는 `isAsync:true` · `status:"async_launched"` 의 `agentId`.
-//!   세션 내내 지켜보는 Monitor(`persistent:true`)는 끝나지 않으므로 세지 않는다.
+//!   서브에이전트가 끝나면 claude 가 저절로 이어서 일하지만 셸 · Monitor 는 끝나지 않기도 하므로 종류를 가른다.
 //! - 끝: `<task-notification>` 에 `<status>`(completed · failed · killed · stopped)가 있다. claude 가 TaskStop 으로
 //!   멈추면 알림 없이 도구 결과(`toolUseResult.task_id`)만 남는다. 작업이 끝나는 순간
 //!   `queue-operation` enqueue 줄로 먼저 남고, claude 가 읽으면 `type:"user"` 줄로 또 남는다. Monitor 가 알리는
 //!   중간 이벤트(`<event>`)에는 `<status>` 가 없다.
 
 use serde_json::Value;
+use thuminal_protocol::BackgroundKind;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Task {
-    Start(String),
+    Start(String, BackgroundKind),
     End(String),
 }
 
@@ -38,8 +40,8 @@ pub fn tasks_in_line(line: &[u8]) -> Vec<Task> {
         }
         Some("user") => {
             if let Some(r) = v.get("toolUseResult") {
-                if let Some(id) = started(r) {
-                    out.push(Task::Start(id));
+                if let Some((id, kind)) = started(r) {
+                    out.push(Task::Start(id, kind));
                 }
                 // TaskStop 결과. 다른 도구의 task_id 가 걸려도 시작한 적 없는 번호라 상관없다
                 if let Some(id) = r.get("task_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -61,17 +63,17 @@ pub fn tasks_in_line(line: &[u8]) -> Vec<Task> {
     out
 }
 
-/// 도구 결과가 백그라운드 작업을 시작했으면 그 번호
-fn started(r: &Value) -> Option<String> {
+/// 도구 결과가 백그라운드 작업을 시작했으면 그 번호와 종류
+fn started(r: &Value) -> Option<(String, BackgroundKind)> {
     let s = |k: &str| r.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
     if let Some(id) = s("backgroundTaskId") {
-        return Some(id);
+        return Some((id, BackgroundKind::Shell));
     }
-    if r.get("timeoutMs").is_some() && r.get("persistent").and_then(Value::as_bool) != Some(true) {
-        return s("taskId");
+    if r.get("timeoutMs").is_some() {
+        return s("taskId").map(|id| (id, BackgroundKind::Shell));
     }
     if r.get("isAsync").and_then(Value::as_bool) == Some(true) && r.get("status").and_then(Value::as_str) == Some("async_launched") {
-        return s("agentId");
+        return s("agentId").map(|id| (id, BackgroundKind::Agent));
     }
     None
 }
@@ -96,6 +98,7 @@ fn tag<'a>(s: &'a str, name: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use BackgroundKind::{Agent, Shell};
 
     fn tasks(line: &str) -> Vec<Task> {
         tasks_in_line(line.as_bytes())
@@ -104,13 +107,13 @@ mod tests {
     #[test]
     fn bash_monitor_agent_start() {
         let bash = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Command running in background with ID: b1"}]},"toolUseResult":{"stdout":"","backgroundTaskId":"b1"}}"#;
-        assert_eq!(tasks(bash), vec![Task::Start("b1".into())]);
+        assert_eq!(tasks(bash), vec![Task::Start("b1".into(), Shell)]);
         let monitor = r#"{"type":"user","message":{"content":[]},"toolUseResult":{"taskId":"m1","timeoutMs":1800000,"persistent":false}}"#;
-        assert_eq!(tasks(monitor), vec![Task::Start("m1".into())]);
+        assert_eq!(tasks(monitor), vec![Task::Start("m1".into(), Shell)]);
         let persistent = r#"{"type":"user","message":{"content":[]},"toolUseResult":{"taskId":"m2","timeoutMs":0,"persistent":true}}"#;
-        assert_eq!(tasks(persistent), vec![]);
+        assert_eq!(tasks(persistent), vec![Task::Start("m2".into(), Shell)]);
         let agent = r#"{"type":"user","message":{"content":[]},"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1"}}"#;
-        assert_eq!(tasks(agent), vec![Task::Start("a1".into())]);
+        assert_eq!(tasks(agent), vec![Task::Start("a1".into(), Agent)]);
         let side = r#"{"type":"user","isSidechain":true,"message":{"content":[]},"toolUseResult":{"backgroundTaskId":"b2"}}"#;
         assert_eq!(tasks(side), vec![]);
     }

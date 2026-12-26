@@ -64,6 +64,64 @@ pub struct AgentReport {
     pub source: Option<String>,
     pub model: Option<String>,
     pub cwd: Option<String>,
+    pub agent_id: Option<String>,
+    pub pid: Option<u32>,
+    pub background: Option<Vec<thuminal_protocol::BackgroundTask>>,
+}
+
+/// 세션 셸에서 돌고 있는 claude 프로세스 (`Manager::claims_report`)
+#[derive(Debug, Clone, Copy)]
+struct ClaudeProc {
+    pid: u32,
+    /// SessionStart 를 보냈다. 그 전에는 폴더를 믿는지 묻는 창 등이 떠 있을 수 있다
+    started: bool,
+    since: u64,
+}
+
+/// 에이전트가 막 떠서 아무것도 하지 않은 상태
+fn new_agent(kind: &str, profile: Option<String>, now: u64) -> AgentInfo {
+    AgentInfo {
+        kind: kind.into(),
+        profile,
+        session_id: None,
+        transcript: None,
+        state: AgentState::Idle,
+        updated_at: now,
+        prompt: None,
+        last_assistant_message: None,
+        tool_name: None,
+        model: None,
+        turn_ended_at: None,
+        cwd: None,
+        interrupted: false,
+        image_count: 0,
+        draft_images: 0,
+        background_tasks: 0,
+        background: Vec::new(),
+        asking_agent: None,
+        tool_count: 0,
+        tool_failed_at: None,
+        usage: None,
+        compacting_since: None,
+        permission_mode: None,
+    }
+}
+
+/// 아직 시작하지 않은 claude 가 묻는 창을 띄웠다고 데몬이 만들어 둔 상태인지 (`check_claudes`)
+fn is_launch_prompt(a: &AgentInfo) -> bool {
+    a.kind == "claude" && a.session_id.is_none() && a.state == AgentState::NeedsAttention
+}
+
+/// 껐다 켠 대화에 지난 턴이 어떻게 끝났는지 되살린다. 바뀐 때도 그 턴이 끝난 때로 둔다 (방금 일한 것처럼 보이지 않게)
+pub(crate) fn resume_turn(a: &mut AgentInfo, turn: &crate::last_turn::LastTurn) {
+    use crate::last_turn::End;
+    use thuminal_protocol::{AGENT_TEXT_MAX, clip_text};
+    a.state = if turn.end == End::Failed { AgentState::Failed } else { AgentState::Idle };
+    a.interrupted = turn.end == End::Interrupted;
+    a.turn_ended_at = Some(turn.at);
+    a.updated_at = turn.at;
+    a.last_assistant_message = turn.said.as_deref().and_then(|s| clip_text(s, AGENT_TEXT_MAX));
+    a.prompt = turn.prompt.as_deref().and_then(|s| clip_text(s, AGENT_TEXT_MAX));
 }
 
 /// Antigravity CLI 에이전트 종류 (`AgentInfo.kind`). 기록 모양 · 이어 붙이기가 claude 와 다르다 (`agy.rs`)
@@ -90,34 +148,16 @@ const LATE_TOOL_HOOK_AFTER_INTERRUPT_MS: u64 = 15_000;
 /// - agy 는 claude 훅 이름으로 바꿔 알린다 (`thuminal agent report --kind agy`). PreToolUse 훅을 걸지 않아(권한 묻기에 끼어든다)
 ///   도구 수는 PostToolUse 마다 센다
 /// - 데몬이 멈춤(Esc · ⌃C)을 알아챈 뒤 15초 안에 온 도구 훅은 지난 턴의 늦은 알림으로 보고 버린다 (`interrupt.rs`)
+/// - 서브에이전트가 보낸 훅(`agent_id`)은 턴의 상태를 바꾸지 않는다: 백그라운드 서브에이전트는 본체가 답을 끝낸 뒤에도 도구를 쓴다.
+///   서브에이전트가 허락을 물으면 부름이고, 그 서브에이전트가 다시 일하면 푼다. 그사이 본체가 답을 끝내도 부름은 남는다
+/// - Stop 의 백그라운드 작업 목록을 남긴다. 그 작업이 끝나 저절로 온 UserPromptSubmit 은 사용자가 시킨 말이 아니다
 pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<AgentInfo> {
     use thuminal_protocol::{AGENT_TEXT_MAX, clip_text};
     if r.event == "SessionEnd" {
         return None;
     }
-    let mut a = prev.unwrap_or(AgentInfo {
-        kind: r.kind.clone(),
-        profile: r.profile.clone(),
-        session_id: None,
-        transcript: None,
-        state: AgentState::Idle,
-        updated_at: now,
-        prompt: None,
-        last_assistant_message: None,
-        tool_name: None,
-        model: None,
-        turn_ended_at: None,
-        cwd: None,
-        interrupted: false,
-        image_count: 0,
-        draft_images: 0,
-        background_tasks: 0,
-        tool_count: 0,
-        tool_failed_at: None,
-        usage: None,
-        compacting_since: None,
-        permission_mode: None,
-    });
+    let mut a = prev.unwrap_or_else(|| new_agent(&r.kind, r.profile.clone(), now));
+    let sub = r.agent_id.filter(|s| !s.is_empty());
     a.kind = r.kind;
     a.profile = r.profile;
     if r.agent_session_id.is_some() {
@@ -131,7 +171,8 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
         }
         a.transcript = r.transcript;
     }
-    if r.cwd.is_some() {
+    // 서브에이전트는 다른 폴더에서 돌기도 한다. 되살릴 폴더는 본체 것이다
+    if r.cwd.is_some() && sub.is_none() {
         a.cwd = r.cwd;
     }
     let tool = r.tool_name.filter(|t| !t.is_empty());
@@ -142,8 +183,16 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
     if late_after_interrupt && matches!(r.event.as_str(), "PreToolUse" | "PostToolUse" | "PostToolUseFailure") {
         return Some(a);
     }
+    if let Some(sub) = sub {
+        subagent_hook(&mut a, sub, &r.event, tool, now);
+        return Some(a);
+    }
     if matches!(r.event.as_str(), "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure") && r.source.as_deref() != Some("compact") {
         a.interrupted = false;
+    }
+    if let Some(tasks) = r.background {
+        a.background_tasks = tasks.len() as u32;
+        a.background = tasks;
     }
     // 요약은 PreCompact 에서 PostCompact 까지다. 멈춰서 PostCompact 가 오지 않아도 다음 훅이 오면 끝난 것으로 본다
     if r.event == "PreCompact" {
@@ -156,6 +205,8 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
         "SessionStart" => {
             a.prompt = None;
             a.background_tasks = 0;
+            a.background.clear();
+            a.asking_agent = None;
             a.last_assistant_message = None;
             a.tool_name = None;
             a.turn_ended_at = None;
@@ -167,57 +218,116 @@ pub fn next_agent(prev: Option<AgentInfo>, r: AgentReport, now: u64) -> Option<A
             Some(AgentState::Idle)
         }
         "UserPromptSubmit" => {
-            if let Some(p) = r.prompt.as_deref().and_then(|p| clip_text(p, AGENT_TEXT_MAX)) {
+            let typed = r.prompt.as_deref().filter(|p| !crate::last_turn::is_not_typed(p));
+            if let Some(p) = typed.and_then(|p| clip_text(p, AGENT_TEXT_MAX)) {
                 a.prompt = Some(p);
             }
             a.last_assistant_message = None;
-            a.tool_name = None;
             a.turn_ended_at = None;
-            Some(AgentState::Working)
+            // 저절로 이어진 턴이면 다른 서브에이전트가 묻던 창은 그대로 떠 있다
+            if a.asking_agent.is_some() && typed.is_none() && r.prompt.is_some() {
+                None
+            } else {
+                a.asking_agent = None;
+                a.tool_name = None;
+                Some(AgentState::Working)
+            }
         }
         "PreToolUse" => {
             let asks = tool.as_deref().is_some_and(is_question_tool);
-            a.tool_name = tool.or(a.tool_name.take());
             a.tool_count = a.tool_count.saturating_add(1);
-            Some(if asks { AgentState::NeedsAttention } else { AgentState::Working })
+            if asks {
+                a.asking_agent = None;
+            }
+            // 서브에이전트가 묻는 창은 본체가 다른 도구를 써도 떠 있다
+            if a.asking_agent.is_some() {
+                None
+            } else {
+                a.tool_name = tool.or(a.tool_name.take());
+                Some(if asks { AgentState::NeedsAttention } else { AgentState::Working })
+            }
         }
         "PostToolUse" | "PostToolUseFailure" => {
-            a.tool_name = tool.or(a.tool_name.take());
             if a.kind == AGY {
                 a.tool_count = a.tool_count.saturating_add(1);
             }
             if r.event == "PostToolUseFailure" {
                 a.tool_failed_at = Some(now);
             }
-            Some(AgentState::Working)
+            if a.asking_agent.is_some() {
+                None
+            } else {
+                a.tool_name = tool.or(a.tool_name.take());
+                Some(AgentState::Working)
+            }
         }
         "PermissionRequest" => {
+            a.asking_agent = None;
             a.tool_name = tool.or(a.tool_name.take());
             Some(AgentState::NeedsAttention)
         }
         "Notification" => match r.notification_type.as_deref() {
             Some("permission_prompt" | "elicitation_dialog") => Some(AgentState::NeedsAttention),
-            // 쉬고 있다는 알림이 실패 표시를 지우지 않게 한다
-            Some("idle_prompt") => (a.state != AgentState::Failed).then_some(AgentState::Idle),
+            // 쉬고 있다는 알림이 실패 표시나 서브에이전트가 묻는 것을 지우지 않게 한다
+            Some("idle_prompt") => (a.state != AgentState::Failed && a.asking_agent.is_none()).then_some(AgentState::Idle),
             _ => None,
         },
         "Stop" | "StopFailure" => {
             if let Some(m) = r.last_assistant_message.as_deref().and_then(|m| clip_text(m, AGENT_TEXT_MAX)) {
                 a.last_assistant_message = Some(m);
             }
-            a.tool_name = None;
             a.turn_ended_at = Some(now);
-            Some(if r.event == "StopFailure" { AgentState::Failed } else { AgentState::Idle })
+            if a.asking_agent.is_some() {
+                None
+            } else {
+                a.tool_name = None;
+                Some(if r.event == "StopFailure" { AgentState::Failed } else { AgentState::Idle })
+            }
         }
         _ => None,
     };
-    if let Some(s) = state
-        && s != a.state
-    {
-        a.state = s;
-        a.updated_at = now;
+    if let Some(s) = state {
+        set_state(&mut a, s, now);
     }
     Some(a)
+}
+
+fn set_state(a: &mut AgentInfo, state: AgentState, now: u64) {
+    if a.state != state {
+        a.state = state;
+        a.updated_at = now;
+    }
+}
+
+/// 서브에이전트 `sub` 가 보낸 훅 (규칙은 [`next_agent`])
+fn subagent_hook(a: &mut AgentInfo, sub: String, event: &str, tool: Option<String>, now: u64) {
+    match event {
+        "PreToolUse" => a.tool_count = a.tool_count.saturating_add(1),
+        "PostToolUseFailure" => a.tool_failed_at = Some(now),
+        "PermissionRequest" | "PostToolUse" | "SubagentStop" => {}
+        _ => return,
+    }
+    if event == "PermissionRequest" || (event == "PreToolUse" && tool.as_deref().is_some_and(is_question_tool)) {
+        a.tool_name = tool;
+        a.asking_agent = Some(sub);
+        return set_state(a, AgentState::NeedsAttention, now);
+    }
+    match a.state {
+        // 허락을 받았거나(다시 도구를 쓴다) 거절당하고 끝났다. 누가 물었는지 모르는 부름은 턴이 끝났으면 서브에이전트의 것이다
+        AgentState::NeedsAttention if a.asking_agent.as_deref() == Some(sub.as_str()) || (a.asking_agent.is_none() && a.turn_ended_at.is_some()) => {
+            answered(a, now);
+        }
+        // 본체가 기다리는(백그라운드가 아닌) 서브에이전트가 지금 쓰는 도구
+        AgentState::Working if event != "SubagentStop" => a.tool_name = tool.or(a.tool_name.take()),
+        _ => {}
+    }
+}
+
+/// 묻던 것에 답했다. 본체의 턴이 끝나 있었으면(백그라운드 서브에이전트가 물었다) 쉬는 중으로, 아니면 다시 일하는 중으로 돌린다
+pub(crate) fn answered(a: &mut AgentInfo, now: u64) {
+    a.asking_agent = None;
+    a.tool_name = None;
+    set_state(a, if a.turn_ended_at.is_some() { AgentState::Idle } else { AgentState::Working }, now);
 }
 
 /// 되살린 셸에 칠 에이전트 이어 붙이기 명령. claude 는 `claude --resume <id>` (프로파일이면 별칭 명령 `<alias> --resume <id>`),
@@ -428,6 +538,10 @@ pub struct Manager {
     typing: Mutex<BTreeMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
     /// 티켓 상태에 맞춰 워크트리 그룹을 옮긴다
     workspace: Arc<thuminal_workspace::Workspace>,
+    /// 세션마다 돌고 있는 claude 프로세스 (훅과 실행기가 번호를 알려 준다)
+    claudes: Mutex<BTreeMap<SessionId, ClaudeProc>>,
+    /// 데몬을 다시 시작하며 이어 붙인 세션 가운데 아직 SessionStart 가 오지 않은 것. 안 읽은 답을 안 읽은 채로 잇는다
+    resuming: Mutex<std::collections::BTreeSet<SessionId>>,
 }
 
 fn not_found(id: SessionId) -> ErrorBody {
@@ -465,6 +579,8 @@ impl Manager {
             line_inputs: Mutex::new(BTreeMap::new()),
             typing: Mutex::new(BTreeMap::new()),
             workspace,
+            claudes: Default::default(),
+            resuming: Default::default(),
         }
     }
 
@@ -630,10 +746,9 @@ impl Manager {
         let (mut env, mut env_remove) = without_appimage(&vars);
         env_remove.extend(vars.into_keys().filter(|k| SCRUBBED_ENV_PREFIXES.iter().any(|p| k.starts_with(p))));
         env.insert("THUMINAL_SOCKET".into(), self.socket.to_string_lossy().into_owned());
-        // 위에서 바깥의 THUMINAL_* 를 지우므로 넘기지 않으면 기본 폴더의 다른 데몬을 찾는다
-        if let Some(home) = self.socket.parent() {
-            env.insert("THUMINAL_HOME".into(), home.to_string_lossy().into_owned());
-        }
+        // 위에서 바깥의 THUMINAL_* 를 지우므로 넘기지 않으면 기본 폴더의 다른 데몬을 찾는다.
+        // 소켓은 경로가 길면 다른 폴더에 있으므로 (`Paths::socket`) 소켓 자리에서 데이터 폴더를 짐작하지 않는다
+        env.insert("THUMINAL_HOME".into(), self.home.to_string_lossy().into_owned());
         // 에이전트 훅이 부를 CLI (데몬 실행 파일 옆에 있다)
         if let Some(cli) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(format!("thuminal{}", std::env::consts::EXE_SUFFIX)))).filter(|p| p.exists()) {
             env.insert("THUMINAL_CLI".into(), cli.to_string_lossy().into_owned());
@@ -843,6 +958,18 @@ impl Manager {
             .clone()
             .or_else(|| resume.as_deref().and_then(|sid| crate::structured::find_structured_transcript(&env, sid)).map(|p| p.to_string_lossy().into_owned()));
         let title = transcript.as_deref().and_then(|p| crate::chat::transcript_title(Path::new(p))).unwrap_or_else(|| base_title.clone());
+        let mut agent = AgentInfo {
+            session_id: resume.clone(),
+            transcript: restore_info.seed_transcript.clone(),
+            cwd: Some(cwd.clone()),
+            ..new_agent("claude", profile_name.clone(), now)
+        };
+        // 지난 턴이 어떻게 끝났는지도 기록에서 잇는다. 갈라져 나온 대화(fork)는 기록 중간에서 시작하므로 뺀다
+        let turn = transcript.as_deref().filter(|_| !restore_info.fork).and_then(|p| crate::last_turn::read(Path::new(p)));
+        if let Some(turn) = &turn {
+            resume_turn(&mut agent, turn);
+        }
+        let ended_at = turn.map_or(0, |t| t.at);
         let info = SessionInfo {
             id,
             title,
@@ -856,33 +983,12 @@ impl Manager {
             last_output_at: now,
             attached: 0,
             labels: req.labels.clone(),
-            agent: Some(AgentInfo {
-                kind: "claude".into(),
-                profile: profile_name.clone(),
-                session_id: resume.clone(),
-                transcript: restore_info.seed_transcript.clone(),
-                state: AgentState::Idle,
-                updated_at: now,
-                prompt: None,
-                last_assistant_message: None,
-                tool_name: None,
-                model: None,
-                turn_ended_at: None,
-                cwd: Some(cwd),
-                interrupted: false,
-                image_count: 0,
-                draft_images: 0,
-                background_tasks: 0,
-                tool_count: 0,
-                tool_failed_at: None,
-                usage: None,
-                compacting_since: None,
-                permission_mode: None,
-            }),
+            agent: Some(agent),
             restored_from,
             bell_at: 0,
             structured: true,
-            seen_at: 0,
+            // 사용자가 옛 대화를 연 것이면 그 답은 새로 온 것이 아니다. 되살린 세션은 본 때를 이어받는다 (`carry_work`)
+            seen_at: if restored_from.is_none() { ended_at } else { 0 },
             worked_at: 0,
             last_prompt: None,
         };
@@ -914,6 +1020,9 @@ impl Manager {
             config,
         );
         self.sessions.lock().unwrap().insert(id, handle);
+        if let Some(pid) = pid {
+            self.claudes.lock().unwrap().insert(id, ClaudeProc { pid, started: false, since: now });
+        }
         info!(event = "session_created", session = id.0, pid, cols = info.cols, rows = info.rows, command = ?info.command, structured = true, profile = ?info.agent.as_ref().and_then(|a| a.profile.clone()));
         let _ = self.events.send(Event::SessionCreated { session: info.clone() });
         Ok(info)
@@ -1114,30 +1223,101 @@ impl Manager {
         Ok(info)
     }
 
+    /// 이 알림이 이 세션에서 지금 돌고 있는 claude 의 것인지 본다. 아니면 버린다:
+    /// - 앞 데몬이 갑자기 죽어 뒤늦게 끝나는 claude (되살린 claude 와 세션 번호가 같다)
+    /// - claude 가 도구로 띄운 claude (바깥 claude 의 세션 번호를 물려받는다)
+    ///
+    /// 돌고 있던 claude 를 ⌃Z 로 멈춰 두고 새로 띄웠으면 새 claude 가 넘겨받는다. 번호를 알려 주지 않으면(옛 CLI, agy) 모두 받는다
+    fn claims_report(&self, id: SessionId, r: &AgentReport) -> bool {
+        let launch = matches!(r.event.as_str(), "Launch" | "LaunchEnd");
+        let Some(pid) = r.pid else { return !launch };
+        let mut claudes = self.claudes.lock().unwrap();
+        if r.event == "LaunchEnd" {
+            // claude 가 SessionStart 를 보내기 전에 끝났다. 묻는 창이 있었으면 `check_claudes` 가 화면을 보고 지운다
+            if claudes.get(&id).is_some_and(|c| c.pid == pid && !c.started) {
+                claudes.remove(&id);
+            }
+            return true;
+        }
+        let known = claudes.get(&id).copied().filter(|c| crate::sys::alive(c.pid));
+        let mine = match known {
+            None => true,
+            Some(c) if c.pid == pid => true,
+            Some(c) => {
+                let within = crate::sys::is_within(pid, c.pid);
+                // 실행기 · 데몬이 알린 것은 claude 를 감싼 프로세스이기도 하다 (Windows 의 셸, npm 래퍼)
+                let wrapped = !c.started && within;
+                let takes_over = match r.event.as_str() {
+                    "Launch" => true,
+                    "SessionStart" => r.source.as_deref() != Some("compact"),
+                    "UserPromptSubmit" => r.prompt.as_deref().is_some_and(|p| !crate::last_turn::is_not_typed(p)),
+                    _ => false,
+                };
+                wrapped || (takes_over && !within)
+            }
+        };
+        // 이 컴퓨터에서 보이지 않는 번호(컨테이너 안)는 지켜볼 수 없다
+        if mine && r.event != "SessionEnd" && crate::sys::alive(pid) {
+            let started = !launch || known.is_some_and(|c| c.pid == pid && c.started);
+            let since = known.filter(|c| c.pid == pid).map_or_else(now_ms, |c| c.since);
+            claudes.insert(id, ClaudeProc { pid, started, since });
+        }
+        mine
+    }
+
     /// 에이전트 훅 알림으로 세션의 에이전트 상태를 바꾼다. 바뀐 것이 있을 때만 알린다
-    pub fn report_agent(&self, id: SessionId, report: AgentReport) -> Result<SessionInfo, ErrorBody> {
+    pub fn report_agent(&self, id: SessionId, mut report: AgentReport) -> Result<SessionInfo, ErrorBody> {
         let hook = report.event.clone();
+        let h = self.handle(id)?;
+        let launch_ended = hook == "LaunchEnd";
+        if !self.claims_report(id, &report) || launch_ended || hook == "Launch" {
+            if launch_ended {
+                self.clear_launch_prompt(id);
+            } else if hook != "Launch" {
+                info!(event = "agent_report_ignored", session = id.0, hook, pid = ?report.pid);
+            }
+            return self.info(id);
+        }
         // claude 가 새로 떴으면 기록에 남은 앞 프로세스의 백그라운드 작업은 이미 없다
         let fresh = hook == "SessionStart" && report.source.as_deref() != Some("compact");
+        let transcript = report.transcript.clone().or_else(|| h.info.lock().unwrap().agent.as_ref().and_then(|a| a.transcript.clone()));
+        if let Some(t) = &transcript {
+            if fresh {
+                self.images.forget_background(id, t);
+            } else if let Some(tasks) = &report.background {
+                self.images.set_background(id, t, tasks.clone());
+                // 답을 끝내는 사이에 끝난 작업까지 뺀 것
+                report.background = Some(self.images.background(id));
+            }
+        }
+        // 껐다 켠 대화는 지난 턴이 어떻게 끝났는지 훅이 알려 주지 않는다. 기록에서 읽는다
+        let turn = transcript.as_deref().filter(|_| fresh).and_then(|t| match report.kind.as_str() {
+            AGY => report.agent_session_id.as_ref().and_then(|_| crate::agy::last_turn(Path::new(t))),
+            _ => (report.source.as_deref() == Some("resume")).then(|| crate::last_turn::read(Path::new(t))).flatten(),
+        });
+        let restored = fresh && self.resuming.lock().unwrap().remove(&id);
         let (info, changed) = {
-            let h = self.handle(id)?;
             let mut i = h.info.lock().unwrap();
             // 새 대화를 시작하거나 에이전트를 끝내면 상태가 비므로 일한 때를 따로 남긴다
             i.worked_at = i.last_worked();
-            let resumed = !matches!(report.source.as_deref(), Some("startup" | "clear"));
-            let next = next_agent(i.agent.clone(), report, now_ms());
+            let new_talk = matches!(report.source.as_deref(), Some("startup" | "clear"));
+            let mut next = next_agent(i.agent.clone(), report, now_ms());
+            if let (Some(a), Some(turn)) = (next.as_mut(), &turn) {
+                resume_turn(a, turn);
+                // 사용자가 옛 대화를 연 것이면 그 답은 새로 온 것이 아니다. 데몬이 되살린 세션이면 안 읽은 답은 안 읽은 채로 둔다
+                if !restored && i.agent.as_ref().and_then(|a| a.turn_ended_at) != Some(turn.at) {
+                    i.seen_at = i.seen_at.max(turn.at);
+                }
+            }
             if let Some(p) = next.as_ref().and_then(|a| a.prompt.clone()) {
                 i.last_prompt = Some(p);
-            } else if hook == "SessionStart" && !resumed {
+            } else if hook == "SessionStart" && new_talk {
                 i.last_prompt = None;
             }
             let changed = next != i.agent;
             i.agent = next;
             (i.clone(), changed)
         };
-        if fresh && let Some(t) = info.agent.as_ref().and_then(|a| a.transcript.as_deref()) {
-            self.images.forget_background(id, t);
-        }
         let mut marks = self.compact_marks.lock().unwrap();
         match info.agent.as_ref().filter(|a| a.compacting_since.is_some()).and_then(|a| a.transcript.as_deref()) {
             Some(t) if hook == "PreCompact" => {
@@ -1154,6 +1334,75 @@ impl Manager {
             let _ = self.events.send(Event::SessionUpdated { session: info.clone() });
         }
         Ok(info)
+    }
+
+    /// 돌고 있던 claude 가 끝났는지 본다 (1초마다 부른다). 강제로 끝나면 SessionEnd 훅이 오지 않아 상태가 그대로 남는다.
+    /// 아직 SessionStart 를 보내지 않은 claude 는 화면을 읽어, 폴더를 믿는지 등을 묻는 창이 떠 있으면 부름으로 보인다
+    /// (훅은 그 창을 넘긴 뒤에야 온다). 블로킹 스레드에서 부른다
+    pub fn check_claudes(&self) {
+        /// 이만큼 지나도 훅이 오지 않으면 훅을 쓰지 않는 claude 로 보고 화면을 그만 읽는다
+        const LAUNCH_WATCH_MS: u64 = 10 * 60_000;
+        let claudes: Vec<(SessionId, ClaudeProc)> = self.claudes.lock().unwrap().iter().map(|(id, c)| (*id, *c)).collect();
+        for (id, c) in claudes {
+            let Ok(h) = self.handle(id) else {
+                self.claudes.lock().unwrap().remove(&id);
+                continue;
+            };
+            let (structured, agent) = {
+                let i = h.info.lock().unwrap();
+                (i.structured, i.agent.clone())
+            };
+            if !crate::sys::alive(c.pid) {
+                {
+                    let mut all = self.claudes.lock().unwrap();
+                    if all.get(&id).is_none_or(|now| now.pid != c.pid) {
+                        continue;
+                    }
+                    all.remove(&id);
+                }
+                // 구조화 세션은 프로세스가 끝나면 세션이 끝난다
+                if !structured && agent.is_some_and(|a| a.kind == "claude") {
+                    info!(event = "agent_gone", session = id.0, pid = c.pid);
+                    self.set_agent(id, |_| None);
+                }
+                continue;
+            }
+            if c.started || structured {
+                continue;
+            }
+            let shown = agent.as_ref().is_some_and(is_launch_prompt);
+            if (agent.is_some() && !shown) || (!shown && now_ms().saturating_sub(c.since) > LAUNCH_WATCH_MS) {
+                continue;
+            }
+            let Ok(screen) = self.read_screen_blocking(id) else { continue };
+            let asks = crate::interrupt::asks_to_confirm(&screen);
+            if asks && !shown {
+                self.set_agent(id, |a| a.or_else(|| Some(AgentInfo { state: AgentState::NeedsAttention, ..new_agent("claude", None, now_ms()) })));
+            } else if !asks && shown {
+                self.clear_launch_prompt(id);
+            }
+        }
+    }
+
+    /// 시작하기 전에 묻던 창이 사라졌다 (답했거나 claude 가 끝났다)
+    fn clear_launch_prompt(&self, id: SessionId) {
+        self.set_agent(id, |a| a.filter(|a| !is_launch_prompt(a)));
+    }
+
+    /// 훅 없이 데몬이 알아낸 것으로 에이전트를 바꾸고, 바뀌었으면 알린다
+    fn set_agent(&self, id: SessionId, f: impl FnOnce(Option<AgentInfo>) -> Option<AgentInfo>) {
+        let Ok(h) = self.handle(id) else { return };
+        let info = {
+            let mut i = h.info.lock().unwrap();
+            let next = f(i.agent.clone());
+            if next == i.agent {
+                return;
+            }
+            i.worked_at = i.last_worked();
+            i.agent = next;
+            i.clone()
+        };
+        let _ = self.events.send(Event::SessionUpdated { session: info });
     }
 
     /// 화면이 이 세션들을 봤다. 다른 화면(폰 · 데스크톱)도 읽은 것으로 보게 알린다
@@ -1260,6 +1509,7 @@ impl Manager {
                 }
                 a.state = AgentState::Idle;
                 a.tool_name = None;
+                a.asking_agent = None;
                 a.turn_ended_at = Some(at);
                 a.updated_at = now_ms();
                 a.interrupted = true;
@@ -1273,19 +1523,18 @@ impl Manager {
     /// 에이전트 대화 기록이 자랐으면 늘어난 부분에서 붙인 그림과 끝나지 않은 백그라운드 작업을 세고, 수가 바뀐 세션을 알린다 (1초마다 부른다).
     /// 붙여 넣은 그림을 지켜보는 세션은 화면도 읽어 입력창의 보내기 전 그림을 센다. 블로킹 스레드에서 부른다
     pub fn check_images(&self) {
-        let watched: BTreeMap<SessionId, (String, u32, u32, u32)> = self
+        let watched: BTreeMap<SessionId, (String, u32, u32, Vec<thuminal_protocol::BackgroundTask>)> = self
             .list()
             .into_iter()
             .filter_map(|i| {
                 // 그림 · 백그라운드 작업은 claude 기록 모양으로만 센다
                 let a = i.agent.filter(|a| a.kind != AGY)?;
-                Some((i.id, (a.transcript?, a.image_count, a.draft_images, a.background_tasks)))
+                Some((i.id, (a.transcript?, a.image_count, a.draft_images, a.background)))
             })
             .collect();
         self.images.retain(|id| watched.contains_key(&id));
         for (id, (transcript, count, drafts, background)) in watched {
-            let (sent, bg) = self.images.refresh(id, &transcript);
-            let (sent, bg) = (sent as u32, bg as u32);
+            let sent = self.images.refresh(id, &transcript) as u32;
             let draft = if !self.images.has_drafts(id) {
                 0
             } else {
@@ -1294,7 +1543,7 @@ impl Manager {
                     Err(_) => drafts,
                 }
             };
-            if sent + draft == count && draft == drafts && bg == background {
+            if sent + draft == count && draft == drafts && self.images.background(id) == background {
                 continue;
             }
             let Ok(h) = self.handle(id) else { continue };
@@ -1304,7 +1553,9 @@ impl Manager {
                 let Some(a) = i.agent.as_mut().filter(|a| a.transcript.as_deref() == Some(transcript.as_str())) else { continue };
                 a.image_count = sent + draft;
                 a.draft_images = draft;
-                a.background_tasks = bg;
+                // 세는 사이에 턴이 끝나 목록을 새로 받았을 수 있어 지금 것을 다시 읽는다
+                a.background = self.images.background(id);
+                a.background_tasks = a.background.len() as u32;
                 i.clone()
             };
             let _ = self.events.send(Event::SessionUpdated { session: info });
@@ -1553,6 +1804,7 @@ impl Manager {
                 match self.create_with(req, restore, Some(old.id)) {
                     Ok(new) => {
                         info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes, structured = true);
+                        self.resuming.lock().unwrap().insert(new.id);
                         self.carry_work(new.id, &old);
                         if let Some(d) = old_drafts.get(&old.id) {
                             moved.insert(new.id, d.clone());
@@ -1584,6 +1836,9 @@ impl Manager {
             match self.create_with(req, Restore { replay, input, structured: None }, Some(old.id)) {
                 Ok(new) => {
                     info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes);
+                    if resumes {
+                        self.resuming.lock().unwrap().insert(new.id);
+                    }
                     self.carry_work(new.id, &old);
                     if let Some(d) = old_drafts.get(&old.id) {
                         moved.insert(new.id, d.clone());
@@ -1814,6 +2069,79 @@ mod tests {
         let f = step(Some(f), AgentReport { notification_type: Some("idle_prompt".into()), ..report("Notification") }, 12);
         assert_eq!(f.state, AgentState::Failed);
         assert_eq!(step(Some(f), report("UserPromptSubmit"), 13).state, AgentState::Working);
+    }
+
+    fn sub(event: &str, id: &str) -> AgentReport {
+        AgentReport { agent_id: Some(id.into()), tool_name: Some("Bash".into()), ..report(event) }
+    }
+
+    fn task(id: &str, kind: thuminal_protocol::BackgroundKind) -> thuminal_protocol::BackgroundTask {
+        thuminal_protocol::BackgroundTask { id: id.into(), kind, label: None }
+    }
+
+    /// 백그라운드 서브에이전트는 본체가 답을 끝낸 뒤에도 도구를 쓴다. 그 훅이 "일하는 중" 으로 되돌리지 않는다
+    #[test]
+    fn background_agents_do_not_restart_the_turn() {
+        use thuminal_protocol::BackgroundKind::{Agent, Shell};
+        let a = step(None, AgentReport { cwd: Some("/w".into()), prompt: Some("조사해 줘".into()), ..report("UserPromptSubmit") }, 1);
+        // 본체가 기다리는 동안에는 서브에이전트가 쓰는 도구를 보인다
+        let a = step(Some(a), AgentReport { cwd: Some("/w/격리".into()), ..sub("PreToolUse", "a1") }, 2);
+        assert_eq!((a.state, a.tool_name.as_deref(), a.tool_count, a.cwd.as_deref()), (AgentState::Working, Some("Bash"), 1, Some("/w")));
+        let a = step(Some(a), AgentReport { background: Some(vec![task("b1", Shell), task("a1", Agent)]), ..report("Stop") }, 3);
+        assert_eq!((a.state, a.turn_ended_at, a.background_tasks, a.waits_for_agents()), (AgentState::Idle, Some(3), 2, true));
+        let a = step(Some(a), sub("PreToolUse", "a1"), 4);
+        let a = step(Some(a), sub("PostToolUse", "a1"), 5);
+        let a = step(Some(a), sub("SubagentStop", "a1"), 6);
+        assert_eq!((a.state, a.turn_ended_at, a.updated_at), (AgentState::Idle, Some(3), 3));
+        // 끝나면 claude 가 저절로 이어서 일한다. 시킨 말은 그대로 둔다
+        let a = step(Some(a), AgentReport { prompt: Some("<task-notification>\n<task-id>a1</task-id>".into()), ..report("UserPromptSubmit") }, 7);
+        assert_eq!((a.state, a.turn_ended_at, a.prompt.as_deref()), (AgentState::Working, None, Some("조사해 줘")));
+        let a = step(Some(a), AgentReport { background: Some(vec![task("b1", Shell)]), ..report("Stop") }, 8);
+        assert_eq!((a.state, a.waits_for_agents(), a.background_tasks), (AgentState::Idle, false, 1));
+        // 새 대화면 비운다
+        let a = step(Some(a), report("SessionStart"), 9);
+        assert!(a.background.is_empty() && a.background_tasks == 0);
+    }
+
+    /// 서브에이전트가 허락을 물으면 부름이고, 그 서브에이전트가 다시 일할 때만 풀린다
+    #[test]
+    fn asking_agent_keeps_the_call_until_answered() {
+        let working = step(None, report("UserPromptSubmit"), 1);
+        let asked = step(Some(working.clone()), sub("PermissionRequest", "a1"), 2);
+        assert_eq!((asked.state, asked.asking_agent.as_deref()), (AgentState::NeedsAttention, Some("a1")));
+        // 본체나 다른 서브에이전트가 도구를 써도 창은 떠 있다
+        let a = step(Some(asked.clone()), AgentReport { tool_name: Some("Read".into()), ..report("PostToolUse") }, 3);
+        let a = step(Some(a), sub("PreToolUse", "a2"), 4);
+        assert_eq!((a.state, a.tool_name.as_deref()), (AgentState::NeedsAttention, Some("Bash")));
+        // 본체의 턴이 끝나지 않았으면 다시 일하는 중
+        assert_eq!(step(Some(a.clone()), sub("PostToolUse", "a1"), 5).state, AgentState::Working);
+        // 그사이 본체가 답을 끝내도, 다른 작업이 끝나 저절로 이어서 일해도 부름은 남는다
+        let a = step(Some(a), AgentReport { last_assistant_message: Some("맡겼어요".into()), ..report("Stop") }, 6);
+        assert_eq!((a.state, a.turn_ended_at, a.last_assistant_message.as_deref()), (AgentState::NeedsAttention, Some(6), Some("맡겼어요")));
+        let again = step(Some(a.clone()), AgentReport { prompt: Some("<task-notification>x".into()), ..report("UserPromptSubmit") }, 7);
+        assert_eq!((again.state, again.turn_ended_at), (AgentState::NeedsAttention, None));
+        // 허락하면 도구를 쓰고, 거절하면 끝난다. 본체는 쉬는 중이다
+        for event in ["PostToolUse", "SubagentStop"] {
+            let a = step(Some(a.clone()), sub(event, "a1"), 8);
+            assert_eq!((a.state, a.asking_agent.as_deref(), a.tool_name.as_deref()), (AgentState::Idle, None, None), "{event}");
+        }
+        // 사용자가 새로 시켰으면 창은 없다
+        assert_eq!(step(Some(a), AgentReport { prompt: Some("그만".into()), ..report("UserPromptSubmit") }, 9).state, AgentState::Working);
+        // 본체가 묻는 것은 서브에이전트가 도구를 써도 풀리지 않는다
+        let main = step(Some(working), AgentReport { tool_name: Some("Bash".into()), ..report("PermissionRequest") }, 2);
+        assert_eq!(step(Some(main), sub("PostToolUse", "a1"), 3).state, AgentState::NeedsAttention);
+    }
+
+    #[test]
+    fn resumed_turn_keeps_its_own_time() {
+        use crate::last_turn::{End, LastTurn};
+        let start = step(None, AgentReport { source: Some("resume".into()), ..report("SessionStart") }, 900);
+        for (end, state, interrupted) in [(End::Done, AgentState::Idle, false), (End::Failed, AgentState::Failed, false), (End::Interrupted, AgentState::Idle, true)] {
+            let mut a = start.clone();
+            resume_turn(&mut a, &LastTurn { end, at: 100, said: Some("다 했어요".into()), prompt: Some("고쳐 줘".into()) });
+            assert_eq!((a.state, a.interrupted, a.turn_ended_at, a.updated_at), (state, interrupted, Some(100), 100));
+            assert_eq!((a.prompt.as_deref(), a.last_assistant_message.as_deref()), (Some("고쳐 줘"), Some("다 했어요")));
+        }
     }
 
     #[test]

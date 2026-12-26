@@ -6,6 +6,8 @@
 
 import type { SessionInfo } from "@thuminal/term-core";
 
+import { backgroundOf, waitsForAgents } from "./agent-status";
+
 export interface NotifySettings {
   /** 모두 끄기 */
   enabled: boolean;
@@ -51,7 +53,7 @@ export const TEAM_DONE_COALESCE_MS = 10_000;
 
 /**
  * 팀원이 아직 일을 끝내지 않았는지. 리더의 완료 알림을 미룰지 정한다.
- * 작업 중 · 권한 대기, 백그라운드 작업이 남은 idle, 막 떠서 아직 턴을 끝내지 않은 팀원은 대기다.
+ * 작업 중 · 권한 대기, 백그라운드 서브에이전트가 남은 idle, 막 떠서 아직 턴을 끝내지 않은 팀원은 대기다.
  * 세션이 끝났거나, 사용자가 멈춘 팀원, 오류로 끝난 팀원은 아니다.
  */
 export function teammatePending(s: SessionInfo, now = Date.now()): boolean {
@@ -61,7 +63,7 @@ export function teammatePending(s: SessionInfo, now = Date.now()): boolean {
   if (!a) return fresh;
   if (a.state === "working" || a.state === "needs_attention") return true;
   if (a.state !== "idle") return false;
-  if ((a.background_tasks ?? 0) > 0) return true;
+  if (waitsForAgents(a)) return true;
   if (a.interrupted) return false;
   return !a.turn_ended_at && fresh;
 }
@@ -81,16 +83,18 @@ export function noticeFor(prev: SessionInfo | undefined, next: SessionInfo, ctx:
   const p = prev?.agent;
   if (a) {
     const name = agentName(a);
+    // 일하던 것이 끝났을 때만 알린다. 껐다 켠 대화는 쉬던 채로 지난 턴이 되살아나므로 새로 끝난 것이 아니다
+    const ended = (p?.state === "working" || p?.state === "needs_attention") && !!a.turn_ended_at && a.turn_ended_at !== p.turn_ended_at;
     if (a.state === "needs_attention" && p?.state !== "needs_attention") {
       const what = a.tool_name ? `${a.tool_name} 도구를 써도 되는지 물어요` : "입력을 기다려요";
       return { kind: "attention", subtitle: `${name}가 묻고 있어요`, body: clip(`${what}${a.prompt ? ` · ${a.prompt}` : ""}`) };
     }
-    if (a.state === "failed" && a.turn_ended_at && a.turn_ended_at !== p?.turn_ended_at) {
+    if (a.state === "failed" && ended) {
       return { kind: "attention", subtitle: `${name} 턴이 오류로 끝났어요`, body: clip(a.last_assistant_message || a.prompt || "") };
     }
     // 사용자가 멈춘 턴은 알리지 않는다
-    // 백그라운드 작업을 기다리며 끝낸 턴은 아직 일을 마친 것이 아니다
-    if (a.state === "idle" && !a.interrupted && !a.background_tasks && a.turn_ended_at && a.turn_ended_at !== p?.turn_ended_at) {
+    // 백그라운드 서브에이전트를 기다리며 끝낸 턴은 아직 일을 마친 것이 아니다. 개발 서버처럼 명령만 돌고 있으면 답은 끝난 것이다
+    if (a.state === "idle" && !a.interrupted && !waitsForAgents(a) && ended) {
       const mates = ctx.teammates ?? [];
       if (mates.length) {
         const now = ctx.now ?? Date.now();
@@ -99,7 +103,8 @@ export function noticeFor(prev: SessionInfo | undefined, next: SessionInfo, ctx:
         // 같은 완료를 잇달아 알리지 않는다 (팀원 idle 알림이 만든 중복 턴)
         if (ctx.lastDoneAt && now - ctx.lastDoneAt < TEAM_DONE_COALESCE_MS) return null;
       }
-      return { kind: "done", subtitle: `${name}가 일을 마쳤어요`, body: clip(a.last_assistant_message || a.prompt || "") };
+      const serving = backgroundOf(a).commands.length ? " · 백그라운드 명령 실행 중" : "";
+      return { kind: "done", subtitle: `${name}가 일을 마쳤어요${serving}`, body: clip(a.last_assistant_message || a.prompt || "") };
     }
   }
   if ((next.bell_at ?? 0) > (prev?.bell_at ?? 0) && prev) {

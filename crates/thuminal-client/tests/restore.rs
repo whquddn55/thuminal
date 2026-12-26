@@ -77,6 +77,9 @@ async fn restores_sessions_after_signal_stop_but_not_after_user_stop() {
             source: (event == "SessionStart").then(|| "startup".into()),
             model: None,
             cwd: Some(project.clone()),
+            agent_id: None,
+            pid: None,
+            background: None,
         };
         c.request(report("SessionStart", None)).await.unwrap();
         c.request(report("UserPromptSubmit", Some("로그인 고쳐 줘"))).await.unwrap();
@@ -109,6 +112,17 @@ async fn restores_sessions_after_signal_stop_but_not_after_user_stop() {
     let screen = wait_screen(&c, s.id, "claude --resume abc-123").await;
     assert!(screen.contains("before-reboot"), "이전 화면이 없다:\n{screen}");
     assert!(screen.contains("이전 화면을 되살렸어요"));
+
+    // 되살아난 claude 가 알려 오면 지난 턴이 기록대로 돌아온다. 보지 않은 답은 안 읽은 채로 남는다
+    let transcript = dir.path().join("t.jsonl");
+    std::fs::write(&transcript, r#"{"type":"assistant","timestamp":"2100-01-01T00:00:00.000Z","message":{"model":"m","content":[{"type":"text","text":"고쳤어요"}]}}"#.to_string() + "\n").unwrap();
+    let start = serde_json::json!({ "type": "report_agent", "session": s.id, "kind": "claude", "event": "SessionStart", "agent_session_id": "abc-123", "source": "resume", "transcript": transcript });
+    c.request(serde_json::from_value(start).unwrap()).await.unwrap();
+    let now = c.list().await.unwrap().remove(0);
+    let a = now.agent.as_ref().unwrap();
+    assert_eq!(a.last_assistant_message.as_deref(), Some("고쳤어요"));
+    assert!(a.turn_ended_at.unwrap() > now.seen_at, "안 읽은 답이 읽은 것이 됐다: {now:?}");
+    assert_eq!(now.last_prompt.as_deref(), Some("로그인 고쳐 줘"));
 
     // 4. 사용자가 daemon stop 으로 내리면 다음에 되살리지 않는다
     c.shutdown().await.unwrap();

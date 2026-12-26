@@ -80,6 +80,45 @@ pub fn alive(pid: u32) -> bool {
     }
 }
 
+/// 부모 프로세스 번호
+pub fn parent(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: proc_pidinfo 는 0 으로 채운 구조체에 그 크기만큼만 써 준다
+        let (n, info) = unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+            (libc::proc_pidinfo(i32::try_from(pid).ok()?, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) == size, info)
+        };
+        n.then_some(info.pbi_ppid)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // `번호 (이름) 상태 부모 …`. 이름에 괄호 · 공백이 들 수 있어 마지막 괄호 뒤부터 읽는다
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+    }
+    #[cfg(windows)]
+    {
+        win::process(pid, |p| p.parent().map(|p| p.as_u32())).flatten()
+    }
+}
+
+/// `pid` 가 `ancestor` 자신이거나 그 자손인지
+pub fn is_within(pid: u32, ancestor: u32) -> bool {
+    let mut at = pid;
+    for _ in 0..64 {
+        if at == ancestor {
+            return true;
+        }
+        match parent(at) {
+            Some(p) if p > 1 && p != at => at = p,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// 프로세스에 끝내라고 한다. 유닉스는 SIGTERM 이라 그 프로세스가 정리하고 끝난다. Windows 는 곧바로 끝낸다
 pub fn terminate(pid: u32) -> io::Result<()> {
     #[cfg(unix)]
@@ -140,5 +179,18 @@ mod win {
         let pid = Pid::from_u32(pid);
         sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
         sys.process(pid).map(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn walks_up_to_an_ancestor() {
+        let me = std::process::id();
+        let up = super::parent(me).expect("부모가 있다");
+        assert!(super::alive(me));
+        assert!(super::is_within(me, me));
+        assert!(super::is_within(me, up));
+        assert!(!super::is_within(up, me));
     }
 }

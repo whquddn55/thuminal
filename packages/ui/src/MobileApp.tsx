@@ -56,7 +56,8 @@ import { ClipsScreen } from "./clipboard/ClipboardHistory";
 import { copyText } from "./lib/copy-text";
 import { cn } from "./lib/utils";
 import type { Services } from "./services";
-import { agentStatus, type Status, StatusIndicator, statusOf } from "./Sidebar";
+import { agentsText, agentStatus, isDone, type Status, statusOf, statusRank } from "./agent-status";
+import { BackgroundChip, StatusIndicator } from "./Sidebar";
 import { AppModel, type AppState, FLOATING_WORKSPACE, ModelContext, OTHER_WORKSPACE, TEAM_LEADER_LABEL, TEAM_NAME_LABEL, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { SizeTakenOverlay, useSizeTaken } from "./size-overlay";
 import { createRenderer, NoRenderer } from "./Workspace";
@@ -151,9 +152,6 @@ function useWhere(place: string): string {
   const computer = useComputerName();
   return [many && computer, place].filter(Boolean).join(" · ");
 }
-
-/** 에이전트 줄 차례: 응답을 기다리는 것부터, 같은 상태면 최근에 바뀐 것부터 */
-const RANK: Status[] = ["attention", "error", "working", "background", "done", "interrupted", "ready"];
 
 export function MobileApp({
   services,
@@ -452,7 +450,7 @@ function useAgents(): AgentEntry[] {
           const ws = model.workspaceOf(s.id);
           return ws === null ? [] : [{ s, mates, status: mates.length ? statusOf([s, ...mates]) : agentStatus(s.agent!), ws }];
         })
-        .sort((a, b) => RANK.indexOf(a.status) - RANK.indexOf(b.status) || (b.s.agent?.updated_at ?? 0) - (a.s.agent?.updated_at ?? 0)),
+        .sort((a, b) => statusRank(a.status) - statusRank(b.status) || (b.s.agent?.updated_at ?? 0) - (a.s.agent?.updated_at ?? 0)),
     [model, sessions, layouts],
   );
 }
@@ -496,6 +494,7 @@ function AgentRow({ entry, now, onClick }: { entry: AgentEntry; now: number; onC
             {note}
           </div>
         )}
+        <BackgroundChip agent={s.agent} text className="mt-0.5 flex max-w-full gap-1 text-[12px] text-muted-foreground" />
       </div>
     </Row>
   );
@@ -710,7 +709,7 @@ function PlaceRow({ place, project, now, go }: { place: PlaceWork; project?: str
     return id ? repoGroups(s.repos, w.repo).find((g) => g.id === id) : undefined;
   });
   const parent = useApp((s) => (w.parent ? s.worktrees.find((x) => x.path === w.parent) : undefined));
-  const fresh = lead !== null && status === "done" && model.sessionUnread(lead.id);
+  const fresh = lead !== null && isDone(status) && model.sessionUnread(lead.id);
   const asks = status === "attention" && lead !== null;
   const line = lead ? (asks ? agentNote(lead, "attention") : agentTask(lead)) : terminals > 0 ? `터미널 ${terminals}개` : "";
   const name = worktreeTitle(w);
@@ -963,7 +962,9 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
               ? "끝남"
               : busy
                 ? `팀원 ${busy.labels[TEAM_NAME_LABEL] || sessionLabel(busy)} 작업 중`
-                : plainLine(s?.agent?.last_assistant_message || s?.agent?.prompt || "") || place;
+                : s?.agent && agentStatus(s.agent) === "agents"
+                  ? agentsText(s.agent)
+                  : plainLine(s?.agent?.last_assistant_message || s?.agent?.prompt || "") || place;
           return (
             <div key={id}>
               <Row onClick={() => go({ kind: "term", ws, session: id })}>
@@ -972,6 +973,7 @@ function WorkspaceScreen({ ws, go, back, menu }: { ws: WorkspaceId; go: (s: Scre
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[14px]">{name}</div>
                   {note && <div className="truncate text-[11px] text-muted-foreground">{note}</div>}
+                  <BackgroundChip agent={s?.agent} text className="flex max-w-full gap-1 text-[11px] text-muted-foreground" />
                 </div>
                 <CaretRightIcon className="size-4 text-muted-foreground" />
               </Row>

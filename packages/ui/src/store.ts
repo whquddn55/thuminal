@@ -52,6 +52,7 @@ import {
 } from "@thuminal/term-core";
 
 import type { AppUpdate, UpdateProgress } from "@thuminal/term-core";
+import { waitsForAgents } from "./agent-status";
 import { AGENTS } from "./agents";
 import { bootFinish, bootTrack } from "./boot";
 import { pageKey, pageStore, setPage } from "./browser-state";
@@ -1530,7 +1531,8 @@ export class AppModel {
     const a = x.agent;
     const mates = teammatesOf(s.sessions, x.id);
     const teamBusy = mates.length > 0 && mates.some((m) => teammatePending(m));
-    const ended = a?.interrupted || teamBusy ? 0 : (a?.turn_ended_at ?? 0);
+    // 서브에이전트를 기다리며 끝낸 턴도 중간 답이다
+    const ended = !a || a.interrupted || teamBusy || waitsForAgents(a) ? 0 : (a.turn_ended_at ?? 0);
     let at = 0;
     for (const t of [x.bell_at ?? 0, ended, a?.state === "needs_attention" ? a.updated_at : 0]) if (t > at) at = t;
     return at;

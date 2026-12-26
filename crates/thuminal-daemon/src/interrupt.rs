@@ -53,6 +53,12 @@ pub fn shows_working(screen: &str, title: &str) -> bool {
     screen.contains(WORKING_HINT) || screen.lines().any(is_spinner_line) || title_busy(title)
 }
 
+/// claude 가 시작하기 전에 묻는 창(이 폴더를 믿는지, 권한을 건너뛰어도 되는지)이 떠 있다. 창 아래 줄 `Enter to confirm · Esc to cancel`.
+/// 좁은 터미널에서는 줄이 접히므로 빈칸을 고르고 본다
+pub fn asks_to_confirm(screen: &str) -> bool {
+    screen.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().contains("enter to confirm")
+}
+
 /// 제목의 일하는 글리프: 브라유(2.1.228 전), 사분원 ◐◑◒◓(2.1.228 부터). Orca `agent-title-glyphs.ts`
 fn title_busy(title: &str) -> bool {
     title.chars().any(|c| matches!(c as u32, 0x2800..=0x28ff | 0x25d0..=0x25d3))
@@ -149,7 +155,7 @@ fn last_interrupt(text: &str) -> Option<u64> {
 }
 
 /// 글 조각 · tool_result 내용 어디든 멈춤 표시로 시작하는 글이 있다
-fn has_mark(content: &serde_json::Value) -> bool {
+pub(crate) fn has_mark(content: &serde_json::Value) -> bool {
     match content {
         serde_json::Value::String(s) => s.starts_with(MARK),
         serde_json::Value::Array(items) => items.iter().any(|i| {
@@ -160,7 +166,7 @@ fn has_mark(content: &serde_json::Value) -> bool {
 }
 
 /// `2026-10-26T05:58:20.659Z` → 유닉스 ms (UTC 만)
-fn parse_rfc3339_ms(s: &str) -> Option<u64> {
+pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let (date, time) = s.trim_end_matches('Z').split_once('T')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
@@ -206,6 +212,8 @@ mod tests {
         assert!(shows_working("", "◐ Poem about terminals"));
         assert!(shows_working("", "⠂ old spinner"));
         assert!(!shows_working("✻ Worked for 12s · done 오후 3:05\n⏺ Bash(sleep 20…)\n  Running cd …", "✳ Poem"));
+        assert!(asks_to_confirm(" ❯ 1. Yes, I trust this folder\n   2. No, exit\n\n Enter to\n confirm · Esc to cancel"));
+        assert!(!asks_to_confirm("❯ \n  ? for shortcuts"));
         assert_eq!(interrupt_key(b"\x1b"), Some(Key::Esc));
         assert_eq!(interrupt_key(b"\x1b[27;1:3u"), None);
         assert_eq!(interrupt_key(b"\x03"), Some(Key::CtrlC));

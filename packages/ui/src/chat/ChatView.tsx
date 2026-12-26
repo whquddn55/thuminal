@@ -16,6 +16,7 @@ import { useStore } from "zustand";
 
 import { type AgentInfo, type ChatStatus, type HostApi, isWorktreeWorkspace, KEYS_PROTOCOL_MINOR, type KeyStep, PASTE_FILE_PROTOCOL_MINOR, type PendingRequest, type SessionId, type WorkspaceId } from "@thuminal/term-core";
 
+import { agentsText, agentStatus, backgroundOf, taskLabels } from "../agent-status";
 import { appBridge } from "../app-bridge";
 import { Button } from "../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
@@ -24,6 +25,7 @@ import { matchFiles } from "../file-match";
 import { findLinks, type LinkTarget } from "../links";
 import { cn } from "../lib/utils";
 import { primaryMod } from "../platform";
+import { BackgroundChip, StatusIndicator } from "../Sidebar";
 import { useApp, useModel } from "../store";
 import { toBase64 } from "../terminal-controller";
 import { type ChatDraft, chatFeed, type ChatFeed, chatViewStore, draftKey, useDraftSync, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
@@ -631,6 +633,13 @@ export function ChatView({
               tokens={compacting ? 0 : live.tokens}
               label={compacting ? "컴팩트 중" : waiting ? "응답 대기" : "작업 중"}
             />
+          )}
+          {/* 답은 끝났지만 서브에이전트가 끝나면 저절로 이어서 답한다. 개발 서버 같은 명령은 아래 상태 줄에만 보인다 */}
+          {agent && agentStatus(agent) === "agents" && !compacting && (
+            <p className="flex items-center gap-2 text-muted-foreground" title={taskLabels(backgroundOf(agent).agents) || undefined}>
+              <StatusIndicator status="agents" />
+              <span className="min-w-0 truncate">{agentsText(agent)}</span>
+            </p>
           )}
           {state === "failed" && (
             <p className="text-agent-failed">{structured ? "턴이 오류로 끝났어요." : "턴이 오류로 끝났어요. 원본에서 내용을 확인해 주세요."}</p>
@@ -2424,7 +2433,13 @@ function StatusLine({
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      {!!agent?.background_tasks && <span className="px-1">백그라운드 {agent.background_tasks}</span>}
+      {/* 일하는 동안에는 뒤로 돌린 서브에이전트도 여기 보인다 (답이 끝나면 대화 끝에 보인다) */}
+      {agent?.state === "working" && backgroundOf(agent).agents.length > 0 && (
+        <span className="px-1" title={taskLabels(backgroundOf(agent).agents) || undefined}>
+          서브에이전트 {backgroundOf(agent).agents.length}
+        </span>
+      )}
+      <BackgroundChip agent={agent} text className="max-w-60 shrink px-1" />
       <span className={cn("ml-auto flex items-center justify-end gap-x-2.5", compact ? "shrink-0 pl-1" : "flex-wrap")}>
         {limit("5시간", u?.five_hour_pct, u?.five_hour_resets)}
         {limit("7일", u?.seven_day_pct, u?.seven_day_resets)}

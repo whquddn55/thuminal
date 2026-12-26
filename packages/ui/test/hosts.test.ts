@@ -57,6 +57,12 @@ beforeAll(async () => {
   N = await import("../src/notice-log");
 });
 
+/** 일하던 에이전트가 턴을 끝낸다 (알림은 일하던 것이 끝났을 때만 뜬다) */
+function turnEnds(host: { emit(e: DaemonEvent): void }, id: number, agent: NonNullable<SessionInfo["agent"]>) {
+  host.emit({ type: "session_updated", session: session(id, { agent: { ...agent, state: "working", turn_ended_at: null } }) });
+  host.emit({ type: "session_updated", session: session(id, { agent }) });
+}
+
 /** 알림 기록 (localStorage 에 남은 것) */
 function noticeEntries(): { host: string; session: number; tab?: string; read?: boolean }[] {
   return JSON.parse(storage.get("thuminal.noticeLog") ?? "[]");
@@ -226,7 +232,7 @@ describe("호스트 모델", () => {
     const { root, child, local, remote } = await setup();
     const at = Date.now() + 10;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(1, { agent }) });
+    turnEnds(local, 1, agent);
     remote.emit({ type: "session_updated", session: session(1, { title: "원격 셸", agent }) });
     expect(root.get().activeHost).toBe("");
     child.select("/Users/me/other");
@@ -259,7 +265,7 @@ describe("호스트 모델", () => {
     const { root, child, remote } = await setup();
     // 로컬 WT 를 보고 있다. 원격 WT 에서 에이전트가 턴을 끝냈다
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: Date.now() + 10, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: Date.now() + 10 };
-    remote.emit({ type: "session_updated", session: session(1, { agent }) });
+    turnEnds(remote, 1, agent);
     expect(child.unread(WT)).toBe(true);
     expect(root.unread(WT)).toBe(false);
   });
@@ -268,7 +274,7 @@ describe("호스트 모델", () => {
     const { root, local, notify, layout3 } = await setupTabs();
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(2, { agent }) });
+    turnEnds(local, 2, agent);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(root.unreadTab(WT, layout3.tabs[0])).toBe(false);
     expect(root.unreadTab(WT, layout3.tabs[1])).toBe(true);
@@ -282,7 +288,7 @@ describe("호스트 모델", () => {
     root.select("/Users/me/other");
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(2, { agent }) });
+    turnEnds(local, 2, agent);
     expect(root.unreadTab(WT, layout3.tabs[1])).toBe(true);
     // 워크트리를 고르면 active_tab 은 A 그대로이고, A 만 읽음이 된다
     root.select(WT);
@@ -301,7 +307,7 @@ describe("호스트 모델", () => {
     const { root, local, layout3 } = await setupTabs();
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(1, { agent }) });
+    turnEnds(local, 1, agent);
     expect(root.unreadTab(WT, layout3.tabs[0])).toBe(false);
     expect(root.unread(WT)).toBe(false);
     local.emit({ type: "layout_changed", layout: { ...layout3, active_tab: 102 } });
@@ -386,7 +392,7 @@ describe("호스트 모델", () => {
   it("알림: 원격 세션은 따로 번호를 실어 띄우고, 누르면 그 호스트 세션으로 간다", async () => {
     const { root, remote, notify, click, child } = await setup();
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: 5, prompt: "해 줘", last_assistant_message: "다 했다", tool_name: null, model: null, turn_ended_at: 5 };
-    remote.emit({ type: "session_updated", session: session(1, { agent }) });
+    turnEnds(remote, 1, agent);
     expect(notify).toHaveBeenCalledTimes(1);
     const n = (notify.mock.calls[0] as unknown as [{ session: number; title: string }])[0];
     expect(n.session).not.toBe(1);
@@ -417,7 +423,7 @@ describe("호스트 모델", () => {
     const { root, local, layout3 } = await setupTabs();
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(2, { agent }) });
+    turnEnds(local, 2, agent);
     await flush();
     expect(root.unreadTab(WT, layout3.tabs[1])).toBe(true);
     expect(noticeEntries()).toHaveLength(1);
@@ -434,7 +440,7 @@ describe("호스트 모델", () => {
     setFocus(false);
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(1, { agent }) });
+    turnEnds(local, 1, agent);
     await flush();
     expect(notify).toHaveBeenCalledTimes(1);
     expect(root.unreadTab(WT, layout3.tabs[0])).toBe(true);
@@ -468,7 +474,7 @@ describe("호스트 모델", () => {
     const { root, local } = await setupTabs();
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(2, { agent }) });
+    turnEnds(local, 2, agent);
     local.emit({ type: "session_updated", session: session(3, { agent: { ...agent, updated_at: at + 1, turn_ended_at: at + 1 } }) });
     await flush();
     expect(root.unreadTabs().map((x) => ({ tab: x.tab.id, session: x.session }))).toEqual([
@@ -501,7 +507,7 @@ describe("호스트 모델", () => {
     focused = false;
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(1, { agent }) });
+    turnEnds(local, 1, agent);
     await flush();
     expect(notify).not.toHaveBeenCalled();
     expect(root.unreadTab(WT, layout3.tabs[0])).toBe(false);
@@ -512,7 +518,7 @@ describe("호스트 모델", () => {
     const { root, local } = await setupTabs();
     const at = Date.now() + 1000;
     const done = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(2, { agent: done }) });
+    turnEnds(local, 2, done);
     await flush();
     expect(root.unreadTab(WT, { id: 102, title: null, root: { type: "pane", pane: { id: 202, type: "terminal", session: 2 } }, focused: 202, zoomed: null })).toBe(true);
     expect(noticeEntries().filter((e) => !e.read)).toHaveLength(1);
@@ -530,7 +536,7 @@ describe("호스트 모델", () => {
     setFocus(false);
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(2, { agent }) });
+    turnEnds(local, 2, agent);
     await flush();
     expect(root.unreadTab(WT, layout3.tabs[1])).toBe(true);
     root.selectTab(102);
@@ -559,8 +565,8 @@ describe("호스트 모델", () => {
     await flush();
     const at = Date.now() + 1000;
     const agent = { kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at };
-    local.emit({ type: "session_updated", session: session(11, { agent }) });
-    local.emit({ type: "session_updated", session: session(12, { agent }) });
+    turnEnds(local, 11, agent);
+    turnEnds(local, 12, agent);
     await flush();
     expect(root.unread("floating")).toBe(true);
     await root.toggleFloating();
@@ -572,9 +578,9 @@ describe("호스트 모델", () => {
     const { root, local } = await setupTabs();
     const first = Date.now() + 1000;
     const done = (at: number) => ({ kind: "claude", session_id: null, transcript: null, state: "idle" as const, updated_at: at, prompt: null, last_assistant_message: "끝", tool_name: null, model: null, turn_ended_at: at });
-    local.emit({ type: "session_updated", session: session(2, { agent: done(first) }) });
+    turnEnds(local, 2, done(first));
     await flush();
-    local.emit({ type: "session_updated", session: session(2, { agent: done(first + 1000) }) });
+    turnEnds(local, 2, done(first + 1000));
     await flush();
     expect(noticeEntries().filter((e) => !e.read)).toHaveLength(1);
     expect(noticeEntries()[0]).toMatchObject({ session: 2, tab: "s2" });

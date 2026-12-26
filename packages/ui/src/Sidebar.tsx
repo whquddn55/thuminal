@@ -50,6 +50,7 @@ import {
 
 import { Button } from "./components/ui/button";
 import { AgentIcon } from "./agent-icons";
+import { agentsText, agentStatus, backgroundOf, needsYou, type Status, STATUS_LABEL, statusOf, taskLabels, waitsForAgents } from "./agent-status";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -113,53 +114,11 @@ function ago(t: number, now: number): string {
   return `${Math.floor(s / 86400)}일`;
 }
 
-export type Status = "attention" | "working" | "background" | "error" | "interrupted" | "done" | "ready" | "active" | "failed" | "inactive";
-
-/** 에이전트 하나의 상태: 부름, 일하는 중, 백그라운드 작업을 기다림, 오류로 끝남, 턴을 끝냄, 막 떠서 기다림 */
-export function agentStatus(a: AgentInfo): Status {
-  switch (a.state) {
-    case "needs_attention":
-      return "attention";
-    case "working":
-      return "working";
-    case "failed":
-      return "error";
-    default:
-      // 사용자가 멈춘 턴은 "끝남" 이 아니다 (Orca 처럼 흐린 점). 백그라운드로 돌려 둔 작업이 남았으면 아직 기다리는 중이다
-      return a.interrupted ? "interrupted" : a.background_tasks ? "background" : a.turn_ended_at ? "done" : "ready";
-  }
-}
-
-const RANK: Status[] = ["attention", "error", "working", "background", "interrupted", "done", "ready"];
-
-/** 워크스페이스 상태: 부름 > 오류 > 일하는 중 > 백그라운드 작업을 기다리는 에이전트 > 끝낸 에이전트 > 막 뜬 에이전트 > 열린 터미널 > 없음 */
-export function statusOf(sessions: SessionInfo[]): Status {
-  const agents = sessions.flatMap((s) => (s.agent ? [agentStatus(s.agent)] : []));
-  const top = RANK.find((r) => agents.includes(r));
-  if (top) return top;
-  if (sessions.some((s) => s.state.state === "running")) return "active";
-  if (sessions.length) return "failed";
-  return "inactive";
-}
-
 /** 칸에 보이는 세션에 그 세션들의 팀원을 더한다 (팀원은 칸이 없어 목록에 안 나오므로 상태 계산에만 쓴다) */
 function withTeams(sessions: SessionInfo[], all: Record<number, SessionInfo>): SessionInfo[] {
   const mates = sessions.flatMap((s) => teammatesOf(all, s.id));
   return mates.length ? [...sessions, ...mates] : sessions;
 }
-
-const STATUS_LABEL: Record<Status, string> = {
-  attention: "에이전트가 묻고 있어요",
-  working: "에이전트가 일하는 중이에요",
-  background: "응답은 끝났고 백그라운드 작업이 돌고 있어요",
-  error: "에이전트 턴이 오류로 끝났어요",
-  interrupted: "에이전트를 멈췄어요",
-  done: "에이전트가 일을 마쳤어요",
-  ready: "에이전트가 첫 입력을 기다려요",
-  active: "터미널이 열려 있어요",
-  failed: "터미널이 끝났어요",
-  inactive: "열린 터미널이 없어요",
-};
 
 export function StatusIndicator({ status, className }: { status: Status; className?: string }) {
   const s = status;
@@ -167,6 +126,17 @@ export function StatusIndicator({ status, className }: { status: Status; classNa
     <span className={cn("inline-flex size-3 shrink-0 items-center justify-center", className)} title={STATUS_LABEL[s]}>
       {s === "working" ? (
         <span className="thm-spinner block size-2 rounded-full border-2 border-agent-working border-t-transparent" />
+      ) : s === "agents" ? (
+        // 답은 왔고(가운데 초록) 서브에이전트가 이어서 일한다(도는 고리)
+        <span className="relative flex size-2.5 items-center justify-center">
+          <span className="thm-spinner absolute inset-0 rounded-full border-[1.5px] border-agent-working border-t-transparent" />
+          <span className="block size-1 rounded-full bg-agent-done" />
+        </span>
+      ) : s === "background" ? (
+        // 답은 끝났고(초록 점) 뒤에서 명령이 돈다(멈춘 고리). 움직이면 아직 답하는 중처럼 보인다
+        <span className="flex size-2.5 items-center justify-center rounded-full border border-agent-done">
+          <span className="block size-1.5 rounded-full bg-agent-done" />
+        </span>
       ) : s === "attention" ? (
         <ChatCircleDotsIcon weight="fill" className="size-3 text-agent-attention" />
       ) : s === "error" || s === "failed" ? (
@@ -175,8 +145,7 @@ export function StatusIndicator({ status, className }: { status: Status; classNa
         <span
           className={cn(
             "block size-2.5 rounded-full",
-            // 백그라운드 작업(셸 · 서브에이전트)만 남았으면 응답은 끝난 것이라 같은 초록 점이다 (남은 수는 옆 글이 말한다)
-            (s === "done" || s === "background") && "border border-agent-working bg-agent-done",
+            s === "done" && "border border-agent-working bg-agent-done",
             s === "interrupted" && "border border-agent-failed bg-muted-foreground/60",
             // 밝은 테마의 흰 바탕에서도 보이게 테두리를 둔다
             (s === "ready" || s === "active") && "border border-muted-foreground bg-white",
@@ -184,6 +153,20 @@ export function StatusIndicator({ status, className }: { status: Status; classNa
           )}
         />
       )}
+    </span>
+  );
+}
+
+/** 뒤에서 도는 명령(개발 서버 등) 수. 상태 점은 답이 끝났는지만 말하고, 무엇이 남아 도는지는 이것이 말한다 */
+export function BackgroundChip({ agent, className, text = false }: { agent: AgentInfo | null | undefined; className?: string; text?: boolean }) {
+  const { commands } = backgroundOf(agent);
+  if (!commands.length) return null;
+  const what = taskLabels(commands);
+  const title = `백그라운드 명령 ${commands.length}개 실행 중${what ? `\n${commands.flatMap((t) => (t.label ? [t.label] : [])).join("\n")}` : ""}`;
+  return (
+    <span className={cn("inline-flex min-w-0 shrink-0 items-center gap-0.5 tabular-nums", className)} title={title}>
+      <TerminalWindowIcon className="size-3 shrink-0" />
+      {text ? <span className="truncate">{`백그라운드 실행 ${commands.length}개${what ? ` · ${what}` : ""}`}</span> : commands.length}
     </span>
   );
 }
@@ -1085,7 +1068,8 @@ function WorkspaceCard({
                     model.markRead(ws);
                   }}
                 >
-                  <BellSimpleRingingIcon weight="fill" className="size-[13px]" />
+                  {/* 묻거나 오류로 끝난 것은 종에 가려지면 새 답과 구별되지 않는다 */}
+                  {needsYou(status) ? <StatusIndicator status={status} /> : <BellSimpleRingingIcon weight="fill" className="size-[13px]" />}
                 </button>
               ) : (
                 <span className="flex size-4 items-center justify-center rounded">
@@ -1093,7 +1077,7 @@ function WorkspaceCard({
                 </span>
               )}
             </TooltipTrigger>
-            <TooltipContent side="right">{unread ? `안 읽은 탭 ${unreadTabs}개 · 눌러서 모두 읽음` : STATUS_LABEL[status]}</TooltipContent>
+            <TooltipContent side="right">{unread ? `${needsYou(status) ? `${STATUS_LABEL[status]} · ` : ""}안 읽은 탭 ${unreadTabs}개 · 눌러서 모두 읽음` : STATUS_LABEL[status]}</TooltipContent>
           </Tooltip>
         </div>
         {/* overflow-hidden 을 두지 않는다: 에이전트 줄은 왼쪽으로 내밀어 그려 상태 아이콘이 반쪽으로 잘린다. 줄임은 줄마다 truncate 가 한다 */}
@@ -1171,7 +1155,6 @@ function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?:
   const status = mates.length ? statusOf([s, ...mates]) : agentStatus(agent);
   const mate = mates.find((m) => m.agent && (m.agent.state === "working" || m.agent.state === "needs_attention"));
   const mateName = mate ? mate.labels["team.name"] || agentLabel(mate) || `팀원 ${mate.id}` : null;
-  const bg = agent.state === "idle" && !agent.interrupted ? (agent.background_tasks ?? 0) : 0;
   const trail =
     agent.state === "working"
       ? agent.tool_name
@@ -1179,8 +1162,8 @@ function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?:
         ? `${mateName} 작업 중${mate.agent.tool_name ? ` · ${mate.agent.tool_name}` : ""}`
         : mate?.agent?.state === "needs_attention"
           ? `${mateName} 확인 기다리는 중`
-          : bg
-            ? `백그라운드 작업 ${bg}개`
+          : waitsForAgents(agent)
+            ? agentsText(agent)
             : agent.state === "idle"
               ? agent.last_assistant_message
               : null;
@@ -1195,7 +1178,7 @@ function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?:
       }}
     >
       <SessionPorts sessions={[s.id]}>
-        {unread ? (
+        {unread && !needsYou(status) ? (
           <span className="flex shrink-0 items-center text-amber-500" title="새 알림">
             <BellSimpleRingingIcon weight="fill" className="size-3" />
           </span>
@@ -1208,6 +1191,7 @@ function AgentRow({ s, now, mates = [] }: { s: SessionInfo; now: number; mates?:
         <span className="text-muted-foreground/90">{lead}</span>
         {trail && <span className="text-muted-foreground/60"> - {trail}</span>}
       </span>
+      <BackgroundChip agent={agent} className="text-[10px] text-muted-foreground/70" />
       {agent.model && <span className="max-w-20 shrink-0 truncate font-mono text-[10px] text-muted-foreground/70">{agent.model.replace(/^claude-/, "")}</span>}
       <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/60">{ago(when, now)}</span>
     </div>

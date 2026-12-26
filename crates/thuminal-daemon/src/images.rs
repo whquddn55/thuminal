@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use base64::Engine as _;
 use serde_json::Value;
-use thuminal_protocol::{AgentImage, SessionId};
+use thuminal_protocol::{AgentImage, BackgroundTask, SessionId};
 
 /// 썸네일 긴 변 (px)
 pub const THUMB_SIZE: u32 = 256;
@@ -48,8 +48,8 @@ pub struct Scan {
     /// 여기까지 읽었다 (마지막으로 다 읽은 줄 끝 다음 바이트)
     offset: u64,
     images: Vec<Found>,
-    /// 아직 끝나지 않은 백그라운드 작업 (번호 → 시작한 줄 위치, background.rs)
-    pending: HashMap<String, u64>,
+    /// 아직 끝나지 않은 백그라운드 작업 (시작한 차례, background.rs)
+    pending: Vec<BackgroundTask>,
     /// 이 위치 앞에서 시작한 백그라운드 작업은 세지 않는다 (claude 가 다시 떠서 앞 프로세스의 작업은 이미 없다)
     background_from: u64,
 }
@@ -65,7 +65,7 @@ struct Found {
 
 impl Scan {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into(), offset: 0, images: Vec::new(), pending: HashMap::new(), background_from: 0 }
+        Self { path: path.into(), offset: 0, images: Vec::new(), pending: Vec::new(), background_from: 0 }
     }
 
     pub fn path(&self) -> &Path {
@@ -80,9 +80,14 @@ impl Scan {
         self.images.len()
     }
 
-    /// 아직 끝나지 않은 백그라운드 작업 수
-    pub fn background(&self) -> usize {
-        self.pending.len()
+    /// 아직 끝나지 않은 백그라운드 작업
+    pub fn background(&self) -> &[BackgroundTask] {
+        &self.pending
+    }
+
+    /// claude 가 턴을 끝내며 준 목록으로 맞춘다. 그 뒤에 시작 · 끝난 것은 다시 기록에서 읽는다
+    pub fn set_background(&mut self, tasks: Vec<BackgroundTask>) {
+        self.pending = tasks;
     }
 
     /// 지금까지 쓰인 줄에서 시작한 백그라운드 작업을 잊는다 (claude 가 새로 떴다). 파일 크기만 본다
@@ -136,13 +141,13 @@ impl Scan {
                 }
                 for t in crate::background::tasks_in_line(&buf) {
                     match t {
-                        crate::background::Task::Start(id) if pos >= self.background_from => {
-                            self.pending.insert(id, pos);
+                        crate::background::Task::Start(id, kind) if pos >= self.background_from => {
+                            if !self.pending.iter().any(|t| t.id == id) {
+                                self.pending.push(BackgroundTask { id, kind, label: None });
+                            }
                         }
-                        crate::background::Task::Start(_) => {}
-                        crate::background::Task::End(id) => {
-                            self.pending.remove(&id);
-                        }
+                        crate::background::Task::Start(..) => {}
+                        crate::background::Task::End(id) => self.pending.retain(|t| t.id != id),
                     }
                 }
             }
@@ -443,6 +448,12 @@ fn draft_info(n: u32, d: &Draft) -> AgentImage {
     }
 }
 
+fn update_scan(session: SessionId, scan: &mut Scan) {
+    if let Err(e) = scan.update() {
+        tracing::warn!(event = "transcript_images_read_failed", session = session.0, error = %e);
+    }
+}
+
 /// 세션마다 읽은 기록과 썸네일 캐시
 #[derive(Default)]
 pub struct Images {
@@ -452,27 +463,40 @@ pub struct Images {
 }
 
 impl Images {
-    /// 세션 기록을 늘어난 만큼 읽고 (그림 수, 끝나지 않은 백그라운드 작업 수) 를 돌려준다. 경로가 바뀌었으면 처음부터 읽는다
-    pub fn refresh(&self, session: SessionId, path: &str) -> (usize, usize) {
+    /// 세션 기록을 늘어난 만큼 읽고 그림 수를 돌려준다 (백그라운드 작업은 [`Images::background`]). 경로가 바뀌었으면 처음부터 읽는다
+    pub fn refresh(&self, session: SessionId, path: &str) -> usize {
+        self.with_scan(session, path, |scan| {
+            update_scan(session, scan);
+            scan.count()
+        })
+    }
+
+    fn with_scan<T>(&self, session: SessionId, path: &str, f: impl FnOnce(&mut Scan) -> T) -> T {
         let mut scans = self.scans.lock().unwrap();
         let scan = scans.entry(session).or_insert_with(|| Scan::new(path));
         if scan.path() != Path::new(path) {
             *scan = Scan::new(path);
         }
-        if let Err(e) = scan.update() {
-            tracing::warn!(event = "transcript_images_read_failed", session = session.0, error = %e);
-        }
-        (scan.count(), scan.background())
+        f(scan)
+    }
+
+    /// 지금까지 읽은 데서 아직 끝나지 않은 백그라운드 작업
+    pub fn background(&self, session: SessionId) -> Vec<BackgroundTask> {
+        self.scans.lock().unwrap().get(&session).map(|s| s.background().to_vec()).unwrap_or_default()
+    }
+
+    /// claude 가 턴을 끝내며 준 백그라운드 작업 목록으로 맞춘다
+    pub fn set_background(&self, session: SessionId, path: &str, tasks: Vec<BackgroundTask>) {
+        self.with_scan(session, path, |scan| {
+            // 먼저 끝까지 읽어, 이미 목록에 든 것을 뒤늦게 다시 세지 않게 한다
+            update_scan(session, scan);
+            scan.set_background(tasks);
+        });
     }
 
     /// claude 가 새로 떴다: 기록에 지금까지 남은 백그라운드 작업은 앞 프로세스 것이라 잊는다
     pub fn forget_background(&self, session: SessionId, path: &str) {
-        let mut scans = self.scans.lock().unwrap();
-        let scan = scans.entry(session).or_insert_with(|| Scan::new(path));
-        if scan.path() != Path::new(path) {
-            *scan = Scan::new(path);
-        }
-        scan.forget_background();
+        self.with_scan(session, path, Scan::forget_background);
     }
 
     pub fn list(&self, session: SessionId, path: &str) -> Vec<AgentImage> {
@@ -653,6 +677,7 @@ mod tool_result_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use thuminal_protocol::BackgroundKind;
     use std::io::Write;
 
     /// 크기가 w×h 인 PNG (base64)
@@ -776,7 +801,7 @@ mod tests {
         let images = Images::default();
         let s = SessionId(1);
         let (p1s, p2s) = (p1.to_str().unwrap(), p2.to_str().unwrap());
-        assert_eq!(images.refresh(s, p1s).0, 1);
+        assert_eq!(images.refresh(s, p1s), 1);
         let id = images.list(s, p1s)[0].id.clone();
         let (mt, thumb) = images.image(s, p1s, &id, true).unwrap();
         let t = image::load_from_memory(&thumb).unwrap();
@@ -786,10 +811,10 @@ mod tests {
         // 투명이 있으면 PNG 로 줄인다
         assert_eq!(thumbnail(&B64.decode(png(300, 300, true)).unwrap()).unwrap().0, "image/png");
         // /clear: 새 기록으로 바뀌면 빈다
-        assert_eq!(images.refresh(s, p2s).0, 0);
+        assert_eq!(images.refresh(s, p2s), 0);
         assert!(images.image(s, p2s, &id, false).is_err());
         // 없는 파일은 빈 목록
-        assert_eq!(images.refresh(s, "/nonexistent/t.jsonl").0, 0);
+        assert_eq!(images.refresh(s, "/nonexistent/t.jsonl"), 0);
     }
 
     #[test]
@@ -806,14 +831,29 @@ mod tests {
         append(start("b1"));
         append(start("b2"));
         append(end("b1"));
-        assert_eq!(images.refresh(s, ps).1, 1);
+        let ids = || {
+            images.refresh(s, ps);
+            images.background(s).into_iter().map(|t| t.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(), ["b2"]);
         // claude 가 다시 떴다: 앞 프로세스의 작업은 잊고, 그 뒤에 시작한 것만 센다
         images.forget_background(s, ps);
-        assert_eq!(images.refresh(s, ps).1, 0);
+        assert_eq!(ids(), [""; 0]);
         append(start("b3"));
-        assert_eq!(images.refresh(s, ps).1, 1);
-        append(end("b3"));
-        assert_eq!(images.refresh(s, ps).1, 0);
+        assert_eq!(ids(), ["b3"]);
+        // 턴이 끝나면 claude 가 준 목록이 이긴다. 종류 · 설명은 뒤에 기록을 더 읽어도 남는다
+        append(start("b4"));
+        let agent = BackgroundTask { id: "a1".into(), kind: BackgroundKind::Agent, label: Some("조사".into()) };
+        let shell = BackgroundTask { id: "b4".into(), kind: BackgroundKind::Shell, label: Some("개발 서버".into()) };
+        images.set_background(s, ps, vec![agent, shell.clone()]);
+        append(start("b4"));
+        append(start("b5"));
+        append(end("a1"));
+        assert_eq!(ids(), ["b4", "b5"]);
+        assert_eq!(images.background(s)[0], shell);
+        append(end("b4"));
+        append(end("b5"));
+        assert_eq!(ids(), [""; 0]);
     }
 
     #[test]

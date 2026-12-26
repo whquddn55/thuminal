@@ -137,6 +137,26 @@ pub enum AgentState {
     Failed,
 }
 
+/// 에이전트가 백그라운드로 돌려 둔 작업의 종류
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundKind {
+    /// 서브에이전트 · 워크플로. 끝나면 에이전트가 저절로 이어서 일하므로 턴이 끝났어도 아직 일하는 중이다
+    Agent,
+    /// 셸 명령 · Monitor. 개발 서버처럼 끝나지 않기도 하므로 턴이 끝났으면 답은 끝난 것이다
+    Shell,
+}
+
+/// 에이전트가 백그라운드로 돌려 두고 아직 끝나지 않은 작업 하나
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundTask {
+    pub id: String,
+    pub kind: BackgroundKind,
+    /// 무엇을 하는지 (설명, 없으면 명령). 대화 기록에서만 읽은 작업이면 턴이 끝날 때까지 모른다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {
     /// 에이전트 종류 (예: claude)
@@ -179,10 +199,15 @@ pub struct AgentInfo {
     /// `image_count` 가운데 입력창에 붙였지만 아직 보내지 않은 그림 수
     #[serde(default)]
     pub draft_images: u32,
-    /// 에이전트가 백그라운드로 돌려 두고 아직 끝나지 않은 작업 수 (셸 명령 · Monitor · 서브에이전트. 데몬이 기록을 읽어 센다).
-    /// 턴을 끝내 idle 이어도 이것이 있으면 작업을 기다리는 중이다
+    /// 에이전트가 백그라운드로 돌려 두고 아직 끝나지 않은 작업 수 (`background` 의 개수). 옛 앱이 본다
     #[serde(default)]
     pub background_tasks: u32,
+    /// 그 작업들 (셸 명령 · Monitor · 서브에이전트). 턴이 끝날 때 claude 가 주는 목록에 맞추고, 그 사이는 데몬이 기록을 읽어 센다 (minor 34)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<BackgroundTask>,
+    /// 사용자를 부르는 것이 본체가 아니라 서브에이전트이면 그 id. 이 서브에이전트가 다시 일하면 부름을 푼다 (minor 34)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking_agent: Option<String>,
     /// 이 에이전트가 부른 도구 수 (PreToolUse 수). 새 세션(SessionStart, compact 말고)이면 0 부터
     #[serde(default)]
     pub tool_count: u32,
@@ -199,6 +224,13 @@ pub struct AgentInfo {
     /// 지금 권한 모드 (`default` · `acceptEdits` · `plan` · `auto` · `bypassPermissions`). 구조화 세션이 init · 제어 응답으로 받는다 (minor 24)
     #[serde(default)]
     pub permission_mode: Option<String>,
+}
+
+impl AgentInfo {
+    /// 턴은 끝났지만 백그라운드 서브에이전트가 일하는 중이다. 끝나면 에이전트가 저절로 이어서 일하므로 아직 마친 것이 아니다
+    pub fn waits_for_agents(&self) -> bool {
+        self.state == AgentState::Idle && self.background.iter().any(|t| t.kind == BackgroundKind::Agent)
+    }
 }
 
 /// claude 가 상태 줄 명령(statusLine)에 넘겨 주는 값에서 뽑은 것 (`ReportAgentUsage`). 대화 보기 아래 상태 줄이 쓴다.
@@ -832,7 +864,8 @@ pub enum Request {
     /// 화면이 지금 보고 있는 세션들 (앞에 있는 창의 보이는 탭). 폰 알림(`push.rs`)은 이 세션은 보내지 않는다 (minor 25)
     SetWatching { sessions: Vec<SessionId> },
     /// 에이전트 훅이 보내는 알림. `event` 는 훅 이름 (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse,
-    /// PostToolUseFailure, PermissionRequest, Notification, Stop, StopFailure, SessionEnd).
+    /// PostToolUseFailure, PermissionRequest, Notification, Stop, StopFailure, SubagentStop, SessionEnd).
+    /// `Launch` 는 훅이 아니라 claude 실행기가 claude 를 띄우기 직전에 보내는 것이다 (minor 34).
     /// 나머지 필드는 훅 JSON 에서 그대로 옮긴 것이고 없으면 비운다
     ReportAgent {
         session: SessionId,
@@ -866,6 +899,15 @@ pub enum Request {
         /// 에이전트가 도는 폴더 (훅 JSON 의 `cwd`). 셸이 알린 폴더와 다를 수 있다 (`cd x && claude`)
         #[serde(default)]
         cwd: Option<String>,
+        /// 서브에이전트가 보낸 훅이면 그 id (훅 JSON 의 `agent_id`). 본체가 보낸 것이면 비운다 (minor 34)
+        #[serde(default)]
+        agent_id: Option<String>,
+        /// 훅을 보낸 claude 프로세스 (`CLAUDE_PID`). 끝난 claude 와 지난 claude 의 늦은 훅을 가려낸다 (minor 34)
+        #[serde(default)]
+        pid: Option<u32>,
+        /// Stop 의 `background_tasks`: 아직 끝나지 않은 백그라운드 작업. claude 가 주지 않으면 비운다 (minor 34)
+        #[serde(default)]
+        background: Option<Vec<BackgroundTask>>,
     },
     /// claude 상태 줄 명령(`thuminal agent statusline`)이 알리는 모델 · 컨텍스트 · 사용량. 에이전트가 없는 세션이면 버린다
     ReportAgentUsage { session: SessionId, usage: AgentUsage },

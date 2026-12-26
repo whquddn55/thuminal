@@ -28,20 +28,50 @@ pub fn read(path: &str, known: Option<(&str, u64, &str)>, tail: u32) -> std::io:
 /// 기록의 마지막 단계가 멈춘 것(`status:"CANCELED"`)이면 그 시각(유닉스 ms). 도구를 도는 중에 Esc 로 멈추면 agy 는 Stop 훅을
 /// 부르지 않고 그 도구 결과 단계를 `CANCELED` 로 남긴다 (agy 1.5.21 에서 확인). 다음 글을 보내면 그 뒤에 단계가 붙는다
 pub fn interrupted_at(transcript: &std::path::Path) -> Option<u64> {
-    use std::io::{Read, Seek, SeekFrom};
-    const TAIL: u64 = 64 * 1024;
-    let mut f = std::fs::File::open(transcript).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
+    let text = read_tail(transcript, 64 * 1024)?;
     let last = text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok())?;
     if last.get("status").and_then(Value::as_str) != Some("CANCELED") {
         return None;
     }
     // 시각이 초 단위라 그 초의 끝으로 본다 (같은 초에 보낸 프롬프트보다 앞으로 보이지 않게)
     last.get("created_at").and_then(Value::as_str).and_then(crate::images::parse_time_ms).map(|t| t + 999)
+}
+
+/// 마지막 턴이 어떻게 끝났는지 (claude 의 `last_turn::read` 와 같은 뜻). 이어 켠 대화가 막 연 것처럼 보이지 않게 한다
+pub fn last_turn(transcript: &std::path::Path) -> Option<crate::last_turn::LastTurn> {
+    use crate::last_turn::{End, LastTurn};
+    let text = read_tail(transcript, 1024 * 1024)?;
+    let mut turn: Option<LastTurn> = None;
+    for line in text.lines().rev() {
+        let canceled = line.contains(r#""status":"CANCELED""#);
+        for item in line_items(line.as_bytes(), &mut ChatStatus::default()).into_iter().rev() {
+            let (end, at, said) = match item {
+                ChatItem::User { at, text, .. } => {
+                    let t = turn.get_or_insert(LastTurn { end: End::Interrupted, at, said: None, prompt: None });
+                    t.prompt = Some(text);
+                    return turn;
+                }
+                ChatItem::Assistant { at, text, .. } => (End::Done, at, Some(text)),
+                ChatItem::ToolUse { at, .. } | ChatItem::ToolResult { at, .. } => (End::Interrupted, at, None),
+                ChatItem::Notice { at, kind, text, .. } if kind == "error" => (End::Failed, at, Some(text)),
+                _ => continue,
+            };
+            let end = if canceled { End::Interrupted } else { end };
+            turn.get_or_insert(LastTurn { end, at, said: said.filter(|_| end != End::Interrupted), prompt: None });
+        }
+    }
+    turn
+}
+
+/// 파일 끝 `tail` 바이트의 글
+fn read_tail(path: &std::path::Path, tail: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(tail))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// `<tag>…</tag>` 안의 글
@@ -277,6 +307,24 @@ mod tests {
         // 멈춘 단계도 도구 결과로 보인다
         let mut st = ChatStatus::default();
         assert!(matches!(line_items(canceled.as_bytes(), &mut st).as_slice(), [ChatItem::ToolResult { id, text, .. }] if id == "s2" && text == "Step was canceled"));
+    }
+
+    #[test]
+    fn last_turn_survives_a_restart() {
+        use crate::last_turn::End;
+        let dir = tempfile::tempdir().unwrap();
+        let end = |text: &str| last_turn(std::path::Path::new(&write(dir.path(), text))).map(|t| t.end);
+        let user = r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-03T04:04:10Z","content":"<USER_REQUEST>고쳐 줘</USER_REQUEST>"}"#;
+        let said = r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-03T04:04:12Z","content":"다 했어요"}"#;
+        let canceled = r#"{"step_index":2,"type":"GENERIC","status":"CANCELED","created_at":"2026-12-03T04:04:17Z","content":"Step was canceled"}"#;
+        let error = r#"{"step_index":2,"type":"ERROR_MESSAGE","status":"DONE","error":"API error","created_at":"2026-12-03T04:04:17Z"}"#;
+        assert_eq!(end(&format!("{user}\n{said}\n")), Some(End::Done));
+        assert_eq!(end(&format!("{user}\n{said}\n{canceled}\n")), Some(End::Interrupted));
+        assert_eq!(end(&format!("{user}\n{error}\n")), Some(End::Failed));
+        assert_eq!(end(&format!("{user}\n")), Some(End::Interrupted));
+        assert_eq!(end(""), None);
+        let t = last_turn(std::path::Path::new(&write(dir.path(), &format!("{user}\n{said}\n")))).unwrap();
+        assert_eq!((t.said.as_deref(), t.prompt.as_deref()), (Some("다 했어요"), Some("고쳐 줘")));
     }
 
     #[test]

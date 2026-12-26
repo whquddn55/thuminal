@@ -1,4 +1,4 @@
-import type { AgentInfo, SessionInfo } from "@thuminal/term-core";
+import type { AgentInfo, BackgroundTask, SessionInfo } from "@thuminal/term-core";
 import { describe, expect, it } from "vitest";
 
 import { noticeFor, TEAM_DONE_COALESCE_MS, teammatePending } from "../src/notifications";
@@ -17,6 +17,9 @@ const agent = (state: AgentInfo["state"], turn_ended_at: number | null, backgrou
   background_tasks,
   interrupted,
 });
+
+const task = (kind: BackgroundTask["kind"], label?: string): BackgroundTask => ({ id: `${kind}-${label}`, kind, label });
+const withTasks = (a: AgentInfo, ...background: BackgroundTask[]): AgentInfo => ({ ...a, background, background_tasks: background.length });
 
 const session = (fields: Partial<SessionInfo> = {}): SessionInfo => ({
   id: 1,
@@ -61,8 +64,11 @@ describe("noticeFor - 에이전트 팀 리더", () => {
     expect(notice([mate(agent("failed", 6), now - 10_000)])?.kind).toBe("done");
   });
 
-  it("백그라운드 작업을 기다리는 팀원은 대기다", () => {
-    expect(notice([mate(agent("idle", 4, 2), now - 10_000)])).toBeNull();
+  it("백그라운드 서브에이전트를 기다리는 팀원은 대기다. 개발 서버만 켜 둔 팀원은 끝난 것이다", () => {
+    expect(notice([mate(withTasks(agent("idle", 4), task("agent")), now - 10_000)])).toBeNull();
+    expect(notice([mate(withTasks(agent("idle", 4), task("shell")), now - 10_000)])?.kind).toBe("done");
+    // 종류를 모르는 옛 데몬
+    expect(notice([mate(agent("idle", 4, 2), now - 10_000)])?.kind).toBe("done");
   });
 
   it("막 떠서 아직 턴을 끝내지 않은 팀원은 대기, 오래된 팀원이면 아니다", () => {
@@ -90,12 +96,35 @@ describe("noticeFor - 에이전트 팀 리더", () => {
   });
 });
 
+describe("noticeFor - 백그라운드", () => {
+  const done = (...background: BackgroundTask[]) => session({ agent: withTasks(agent("idle", 5), ...background) });
+
+  it("서브에이전트가 남았으면 알리지 않고, 다 끝난 답에서 알린다", () => {
+    expect(noticeFor(leaderWorking, done(task("agent", "조사")), { now })).toBeNull();
+    expect(noticeFor(leaderWorking, done(task("agent"), task("shell")), { now })).toBeNull();
+    expect(noticeFor(leaderWorking, done(), { now })?.subtitle).toBe("claude가 일을 마쳤어요");
+  });
+
+  it("명령만 돌고 있으면 답이 끝난 것으로 알리고, 도는 것이 있다고 덧붙인다", () => {
+    expect(noticeFor(leaderWorking, done(task("shell", "pnpm dev")), { now })).toMatchObject({ kind: "done", subtitle: "claude가 일을 마쳤어요 · 백그라운드 명령 실행 중" });
+  });
+
+  it("쉬던 대화에 지난 턴이 되살아난 것은 알리지 않는다", () => {
+    const fresh = session({ agent: agent("idle", null) });
+    expect(noticeFor(fresh, done(), { now })).toBeNull();
+    expect(noticeFor(fresh, session({ agent: agent("failed", 5) }), { now })).toBeNull();
+    expect(noticeFor(session(), done(), { now })).toBeNull();
+    expect(noticeFor(leaderWorking, session({ agent: agent("failed", 5) }), { now })?.subtitle).toBe("claude 턴이 오류로 끝났어요");
+  });
+});
+
 describe("teammatePending", () => {
-  it("사용자가 멈춘 팀원은 대기가 아니다 (백그라운드 작업이 없을 때)", () => {
+  it("사용자가 멈춘 팀원은 대기가 아니다 (백그라운드 서브에이전트가 없을 때)", () => {
     expect(teammatePending(mate(agent("idle", 4, 0, true), now - 10_000), now)).toBe(false);
   });
 
-  it("사용자가 멈춰도 백그라운드 작업이 남아 있으면 대기다", () => {
-    expect(teammatePending(mate(agent("idle", 4, 1, true), now - 10_000), now)).toBe(true);
+  it("사용자가 멈춰도 백그라운드 서브에이전트가 남아 있으면 대기다", () => {
+    expect(teammatePending(mate(withTasks(agent("idle", 4, 0, true), task("agent")), now - 10_000), now)).toBe(true);
+    expect(teammatePending(mate(withTasks(agent("idle", 4, 0, true), task("shell")), now - 10_000), now)).toBe(false);
   });
 });

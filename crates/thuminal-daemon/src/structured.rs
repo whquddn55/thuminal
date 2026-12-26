@@ -1255,9 +1255,12 @@ impl ChatState {
         } else if !self.last_assistant_text.trim().is_empty() {
             out.agent.last_assistant_message = Some(Some(self.last_assistant_text.clone()));
         }
-        out.agent.state = Some(if failed { AgentState::Failed } else { AgentState::Idle });
+        // 백그라운드 서브에이전트가 허락을 기다리는 중이면 턴이 끝나도 부름은 남는다
+        if self.pending.is_empty() {
+            out.agent.state = Some(if failed { AgentState::Failed } else { AgentState::Idle });
+            out.agent.tool_name = Some(None);
+        }
         out.agent.turn_ended_at = Some(Some(now));
-        out.agent.tool_name = Some(None);
         out.agent.compacting = Some(false);
         out.agent.interrupted = Some(interrupted || self.interrupt_requested);
         self.interrupt_requested = false;
@@ -1938,11 +1941,18 @@ impl Actor {
             let now = now_ms();
             let Some(a) = i.agent.as_mut() else { return };
             let before = a.clone();
-            if let Some(state) = c.state
-                && a.state != state
-            {
-                a.state = state;
-                a.updated_at = now;
+            if let Some(mut state) = c.state {
+                // 묻던 것에 답했다. 턴이 이미 끝났으면 백그라운드 서브에이전트가 물은 것이라 본체는 쉬는 중이다
+                if state == AgentState::Working && c.turn_ended_at.is_none() && a.turn_ended_at.is_some() {
+                    state = AgentState::Idle;
+                }
+                if state != AgentState::NeedsAttention {
+                    a.asking_agent = None;
+                }
+                if a.state != state {
+                    a.state = state;
+                    a.updated_at = now;
+                }
             }
             if let Some(sid) = &c.session_id
                 && a.session_id.as_deref() != Some(sid.as_str())

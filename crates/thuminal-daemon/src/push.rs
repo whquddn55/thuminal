@@ -310,7 +310,7 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// 팀원이 아직 일을 끝내지 않았는지 (데스크톱 `teammatePending` 과 같다).
-/// 작업 중 · 권한 대기, 백그라운드 작업이 남은 idle, 막 떠서 아직 턴을 끝내지 않은 팀원은 대기다.
+/// 작업 중 · 권한 대기, 백그라운드 서브에이전트가 남은 idle, 막 떠서 아직 턴을 끝내지 않은 팀원은 대기다.
 /// 세션이 끝났거나, 사용자가 멈춘 팀원, 오류로 끝난 팀원은 아니다
 fn teammate_pending(s: &SessionInfo, now: u64) -> bool {
     if matches!(s.state, SessionState::Exited { .. }) {
@@ -323,7 +323,7 @@ fn teammate_pending(s: &SessionInfo, now: u64) -> bool {
     match a.state {
         AgentState::Working | AgentState::NeedsAttention => true,
         AgentState::Idle => {
-            if a.background_tasks > 0 {
+            if a.waits_for_agents() {
                 true
             } else if a.interrupted {
                 false
@@ -354,7 +354,9 @@ pub fn notice_for(
     if let Some(a) = &next.agent {
         let p = prev.and_then(|p| p.agent.as_ref());
         let name = &a.kind;
-        let ended = a.turn_ended_at.is_some() && a.turn_ended_at != p.and_then(|p| p.turn_ended_at);
+        // 일하던 것이 끝났을 때만 알린다. 껐다 켠 대화는 쉬던 채로 지난 턴이 되살아나므로 새로 끝난 것이 아니다
+        let was_busy = p.is_some_and(|p| matches!(p.state, AgentState::Working | AgentState::NeedsAttention));
+        let ended = was_busy && a.turn_ended_at.is_some() && a.turn_ended_at != p.and_then(|p| p.turn_ended_at);
         if a.state == AgentState::NeedsAttention
             && p.map(|p| p.state) != Some(AgentState::NeedsAttention)
         {
@@ -389,8 +391,9 @@ pub fn notice_for(
                 body: said(),
             });
         }
-        // 사용자가 멈춘 턴, 백그라운드 작업을 기다리며 끝낸 턴은 알리지 않는다
-        if a.state == AgentState::Idle && !a.interrupted && a.background_tasks == 0 && ended {
+        // 사용자가 멈춘 턴, 백그라운드 서브에이전트를 기다리며 끝낸 턴은 알리지 않는다.
+        // 개발 서버처럼 명령만 돌고 있으면 답은 끝난 것이라 알린다
+        if a.state == AgentState::Idle && !a.interrupted && !a.waits_for_agents() && ended {
             if !teammates.is_empty() {
                 // 팀원이 아직 일하는 중이면 리더의 중간 턴이다
                 if teammates_pending(teammates, now) {
@@ -403,7 +406,7 @@ pub fn notice_for(
             }
             return Some(Notice {
                 kind: "done",
-                subtitle: format!("{name}가 일을 마쳤어요"),
+                subtitle: format!("{name}가 일을 마쳤어요{}", if a.background.is_empty() { "" } else { " · 백그라운드 명령 실행 중" }),
                 body: said(),
             });
         }
@@ -475,12 +478,14 @@ pub fn place_name(worktrees: &[WorktreeInfo], repos: &[RepoInfo], ws: &str) -> P
     }
 }
 
-/// 아직 아무 화면에서도 보지 않은 답이 있는지
+/// 아직 아무 화면에서도 보지 않은 답이 있는지. 서브에이전트를 기다리며 끝낸 중간 답은 세지 않는다
 pub fn unread(s: &SessionInfo) -> bool {
-    s.agent.as_ref().is_some_and(|a| !a.interrupted && a.turn_ended_at.is_some_and(|t| t > s.seen_at))
+    s.agent.as_ref().is_some_and(|a| !a.interrupted && !a.waits_for_agents() && a.turn_ended_at.is_some_and(|t| t > s.seen_at))
 }
 
 /// 세션 상태 한 낱말 (사이드바 `agentStatus` · `statusOf` 와 같은 이름)
+/// - `agents`: 답은 끝났지만 백그라운드 서브에이전트가 일하는 중이다. 끝나면 저절로 이어서 일한다
+/// - `background`: 답을 마쳤고 백그라운드 명령(개발 서버 등)만 돌고 있다
 pub fn status_of(s: &SessionInfo) -> &'static str {
     if let Some(a) = &s.agent {
         return match a.state {
@@ -488,7 +493,8 @@ pub fn status_of(s: &SessionInfo) -> &'static str {
             AgentState::Working => "working",
             AgentState::Failed => "error",
             _ if a.interrupted => "interrupted",
-            _ if a.background_tasks > 0 => "background",
+            _ if a.waits_for_agents() => "agents",
+            _ if !a.background.is_empty() => "background",
             _ if a.turn_ended_at.is_some() => "done",
             _ => "ready",
         };
@@ -617,12 +623,19 @@ mod tests {
     }
 
     fn agent_full(state: AgentState, ended: Option<u64>, background_tasks: u32, interrupted: bool) -> AgentInfo {
+        let background: Vec<_> = (0..background_tasks).map(|n| serde_json::json!({ "id": format!("a{n}"), "kind": "agent" })).collect();
         serde_json::from_value(serde_json::json!({
             "kind": "claude", "session_id": null, "transcript": null, "state": state, "updated_at": 0,
             "turn_ended_at": ended, "last_assistant_message": "다 했어요",
-            "background_tasks": background_tasks, "interrupted": interrupted,
+            "background_tasks": background_tasks, "background": background, "interrupted": interrupted,
         }))
         .unwrap()
+    }
+
+    /// 답을 마쳤고 백그라운드 명령(개발 서버)만 돈다
+    fn with_server(mut a: AgentInfo) -> AgentInfo {
+        a.background.push(thuminal_protocol::BackgroundTask { id: "b1".into(), kind: thuminal_protocol::BackgroundKind::Shell, label: Some("개발 서버".into()) });
+        a
     }
 
     /// 팀이 아닌 세션의 알림 (팀원 없음)
@@ -659,6 +672,26 @@ mod tests {
         assert_eq!(notice(Some(&ask), &ask), None);
         // 막 뜬 에이전트(턴 끝 없음)는 알리지 않는다
         assert_eq!(notice(None, &session(Some(agent(AgentState::Idle, None)))), None);
+        // 껐다 켜서 지난 턴이 되살아난 것은 새로 끝난 것이 아니다
+        assert_eq!(notice(Some(&session(None)), &done), None);
+        assert_eq!(notice(Some(&session(Some(agent(AgentState::Idle, None)))), &done), None);
+        assert_eq!(notice(Some(&session(None)), &session(Some(agent(AgentState::Failed, Some(5))))), None);
+    }
+
+    /// 서브에이전트가 남으면 아직 일하는 중이고, 개발 서버 같은 명령만 남으면 답은 끝난 것이다
+    #[test]
+    fn background_agents_wait_but_commands_do_not() {
+        let working = session(Some(agent(AgentState::Working, None)));
+        let agents = session(Some(agent_full(AgentState::Idle, Some(5), 1, false)));
+        assert_eq!((status_of(&agents), unread(&agents)), ("agents", false));
+        assert_eq!(notice(Some(&working), &agents), None);
+        let server = session(Some(with_server(agent(AgentState::Idle, Some(5)))));
+        assert_eq!((status_of(&server), unread(&server)), ("background", true));
+        let n = notice(Some(&working), &server).unwrap();
+        assert_eq!((n.kind, n.subtitle.as_str()), ("done", "claude가 일을 마쳤어요 · 백그라운드 명령 실행 중"));
+        let both = session(Some(with_server(agent_full(AgentState::Idle, Some(5), 1, false))));
+        assert_eq!(status_of(&both), "agents");
+        assert_eq!(status_of(&session(Some(with_server(agent(AgentState::Working, None))))), "working");
     }
 
     #[test]
@@ -684,9 +717,12 @@ mod tests {
         assert_eq!(notice_for(Some(&leader_working), &leader_done, &[fresh], None, now), None);
         let stale = mate(AgentState::Idle, None, now - 300_000, 0);
         assert!(notice_for(Some(&leader_working), &leader_done, &[stale], None, now).is_some());
-        // 백그라운드 작업이 남은 idle 은 대기
+        // 백그라운드 서브에이전트가 남은 idle 은 대기, 개발 서버만 돌면 아니다
         let background = mate(AgentState::Idle, Some(4), now - 10_000, 2);
         assert_eq!(notice_for(Some(&leader_working), &leader_done, &[background], None, now), None);
+        let mut server = mate(AgentState::Idle, Some(4), now - 10_000, 0);
+        server.agent = server.agent.map(with_server);
+        assert!(notice_for(Some(&leader_working), &leader_done, &[server], None, now).is_some());
         // 끝난 팀원은 대기가 아니다
         let gone = session_at(Some(agent(AgentState::Idle, Some(4))), now - 10_000, &[("team.leader", "1")], true);
         assert!(notice_for(Some(&leader_working), &leader_done, &[gone], None, now).is_some());

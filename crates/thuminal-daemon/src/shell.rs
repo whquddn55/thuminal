@@ -528,6 +528,11 @@ fi
             let args = profile_args.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
             out.push_str(&format!("set -- {args} \"$@\"\n"));
         }
+        // 이 프로세스가 곧 claude 가 된다(exec). 훅은 폴더를 믿는지 묻는 창을 넘긴 뒤에야 오므로 번호를 먼저 알린다.
+        // claude 가 기다리지 않게 뒤에서 보내고, claude 의 자식으로 남지 않게 셸을 한 겹 더 거친다
+        out.push_str(
+            "if [ -n \"${THUMINAL_SESSION_ID-}\" ] && [ -x \"${THUMINAL_CLI-}\" ]; then\n  (\"$THUMINAL_CLI\" agent report --event Launch --pid $$ </dev/null >/dev/null 2>&1 &)\nfi\n",
+        );
         out.push_str("exec claude \"$@\"\n");
         out
     }
@@ -615,7 +620,11 @@ if (-not $env:TMUX -and $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI) {{
         // 셸의 claude 함수(이 실행기를 부른다)를 다시 부르지 않게 실행 파일만 찾는다
         out.push_str("$prog = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1\n");
         out.push_str("if (-not $prog) { Write-Error 'claude 를 찾지 못했어요'; exit 127 }\n");
-        out.push_str("& $prog.Source @a\nexit $LASTEXITCODE\n");
+        // 훅은 폴더를 믿는지 묻는 창을 넘긴 뒤에야 온다. 그 앞뒤를 알린다 (여기서는 claude 가 이 PowerShell 의 자식이라 번호로 끝을 알 수 없다)
+        out.push_str(
+            "$tell = $env:THUMINAL_SESSION_ID -and $env:THUMINAL_CLI -and (Test-Path -LiteralPath $env:THUMINAL_CLI)\nif ($tell) { $null | & $env:THUMINAL_CLI agent report --event Launch --pid $PID | Out-Null }\n",
+        );
+        out.push_str("& $prog.Source @a\n$code = $LASTEXITCODE\nif ($tell) { $null | & $env:THUMINAL_CLI agent report --event LaunchEnd --pid $PID | Out-Null }\nexit $code\n");
         out
     }
 

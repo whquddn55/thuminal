@@ -302,6 +302,9 @@ impl Server {
                 source,
                 model,
                 cwd,
+                agent_id,
+                pid,
+                background,
             } => {
                 let report = crate::manager::AgentReport {
                     kind,
@@ -316,6 +319,9 @@ impl Server {
                     source,
                     model,
                     cwd,
+                    agent_id,
+                    pid,
+                    background,
                 };
                 m.report_agent(session, report).map(|session| Response::Session { session })
             }

@@ -123,6 +123,9 @@ enum AgentCmd {
         /// 훅 이름 (표준 입력 JSON 의 hook_event_name 이 있으면 그것을 쓴다)
         #[arg(long)]
         event: Option<String>,
+        /// 에이전트 프로세스 번호 (없으면 훅 환경의 `CLAUDE_PID`). claude 실행기가 `Launch` 를 보낼 때 준다
+        #[arg(long)]
+        pid: Option<u32>,
     },
     /// claude 상태 줄 명령. claude 가 표준 입력으로 주는 JSON(모델 · 컨텍스트 · 사용량)을 데몬에 알리고,
     /// 사용자가 설정한 원래 상태 줄 명령을 같은 입력으로 돌려 그 출력을 그대로 낸다 (터미널 화면의 상태 줄은 그대로다)
@@ -408,6 +411,33 @@ fn notification_type(payload: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// Stop 의 `background_tasks` (2.1.358 에서 확인: `id` · `type` · `status` · `description` · `command`). 없는 옛 claude 면 None 이다.
+/// 팀원은 자기 터미널이 따로 있어 세지 않는다. 모르는 종류는 셸로 본다 (턴이 끝난 것을 일하는 중으로 붙들지 않게)
+fn background_tasks(payload: &serde_json::Value) -> Option<Vec<thuminal_protocol::BackgroundTask>> {
+    use thuminal_protocol::{BackgroundKind, BackgroundTask, clip_text};
+    const LABEL_MAX: usize = 120;
+    const MAX: usize = 50;
+    let list = payload.get("background_tasks")?.as_array()?;
+    let tasks = list.iter().filter_map(|t| {
+        let field = |k: &str| t.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+        let kind = field("type").unwrap_or("");
+        if kind.contains("teammate") || field("status").is_some_and(|s| !matches!(s, "running" | "pending")) {
+            return None;
+        }
+        Some(BackgroundTask {
+            id: field("id")?.to_string(),
+            kind: if kind.contains("agent") || kind.contains("workflow") { BackgroundKind::Agent } else { BackgroundKind::Shell },
+            label: field("description").or_else(|| field("command")).and_then(|s| clip_text(s, LABEL_MAX)),
+        })
+    });
+    Some(tasks.take(MAX).collect())
+}
+
+/// 이 훅을 부른 claude 의 프로세스 번호 (claude 가 훅 환경에 넣는다)
+fn claude_pid() -> Option<u32> {
+    std::env::var("CLAUDE_PID").ok()?.parse().ok()
+}
+
 /// 훅 JSON 을 데몬 요청으로. 긴 글은 여기서 먼저 자른다
 fn agent_request(session: SessionId, kind: String, profile: Option<String>, event: Option<String>, payload: &serde_json::Value) -> Option<thuminal_protocol::Request> {
     use thuminal_protocol::{AGENT_TEXT_MAX, clip_text};
@@ -433,6 +463,9 @@ fn agent_request(session: SessionId, kind: String, profile: Option<String>, even
         source: field("source"),
         model: field("model"),
         cwd: field("cwd"),
+        agent_id: field("agent_id"),
+        pid: claude_pid(),
+        background: (event == "Stop").then(|| background_tasks(payload)).flatten(),
         event,
     })
 }
@@ -470,7 +503,7 @@ async fn agent_chat(c: &Client, session: &str, tail: u32, json: bool) -> Result<
     Ok(())
 }
 
-async fn agent_report(kind: String, event: Option<String>) -> ExitCode {
+async fn agent_report(kind: String, event: Option<String>, pid: Option<u32>) -> ExitCode {
     // agy 훅은 thuminal 실행기가 띄운 agy 에서만 알린다 (그 세션 번호를 실행기가 `THUMINAL_AGY_SESSION` 으로 넣는다, `agy.rs`)
     let var = if kind == agy::KIND { "THUMINAL_AGY_SESSION" } else { "THUMINAL_SESSION_ID" };
     let Ok(sid) = std::env::var(var) else { return ExitCode::SUCCESS };
@@ -482,7 +515,10 @@ async fn agent_report(kind: String, event: Option<String>) -> ExitCode {
     let payload: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
     let profile = std::env::var("THUMINAL_AGENT_PROFILE").ok().filter(|p| !p.is_empty());
     let request = if kind == agy::KIND { agy::request(SessionId(session), event, &payload) } else { agent_request(SessionId(session), kind, profile, event, &payload) };
-    if let Some(request) = request {
+    if let Some(mut request) = request {
+        if let thuminal_protocol::Request::ReportAgent { pid: p, .. } = &mut request {
+            *p = pid.or(*p);
+        }
         send_hook_request(request).await;
     }
     ExitCode::SUCCESS
@@ -1007,7 +1043,7 @@ async fn run(cli: Cli) -> Res<ExitCode> {
     }
     match cli.command {
         Command::Tmux { argv } => return Ok(tmux(argv).await),
-        Command::Agent(AgentCmd::Report { kind, event }) => return Ok(agent_report(kind, event).await),
+        Command::Agent(AgentCmd::Report { kind, event, pid }) => return Ok(agent_report(kind, event, pid).await),
         Command::Agent(AgentCmd::Statusline) => return Ok(agent_statusline().await),
         Command::Agent(AgentCmd::AgyStart { args }) => return Ok(agy_start(args).await),
         Command::Agent(AgentCmd::UsageFetch) => {
@@ -1540,6 +1576,23 @@ mod tests {
         assert!(matches!(r, thuminal_protocol::Request::ReportAgent { notification_type: Some(t), .. } if t == "permission_prompt"));
         let r = req(serde_json::json!({"hook_event_name":"Notification","notification_type":"idle_prompt","message":"Claude needs your permission"}));
         assert!(matches!(r, thuminal_protocol::Request::ReportAgent { notification_type: Some(t), .. } if t == "idle_prompt"));
+        // Stop 만 백그라운드 작업 목록을 준다. 서브에이전트가 보낸 훅에는 그 id 가 있다
+        let tasks = serde_json::json!([
+            {"id":"b1","type":"shell","status":"running","description":"개발 서버","command":"pnpm dev"},
+            {"id":"b2","type":"shell","status":"running","command":"sleep 14"},
+            {"id":"a1","type":"subagent","status":"running","description":"조사","agent_type":"Explore"},
+            {"id":"t1","type":"in_process_teammate","status":"running"},
+            {"id":"b3","type":"shell","status":"completed","command":"ls"},
+        ]);
+        let r = req(serde_json::json!({"hook_event_name":"Stop","background_tasks":tasks}));
+        let thuminal_protocol::Request::ReportAgent { background: Some(b), agent_id: None, .. } = r else { panic!() };
+        let got: Vec<_> = b.iter().map(|t| (t.id.as_str(), t.kind, t.label.as_deref())).collect();
+        use thuminal_protocol::BackgroundKind::{Agent, Shell};
+        assert_eq!(got, [("b1", Shell, Some("개발 서버")), ("b2", Shell, Some("sleep 14")), ("a1", Agent, Some("조사"))]);
+        let r = req(serde_json::json!({"hook_event_name":"SubagentStop","agent_id":"a1","background_tasks":tasks}));
+        assert!(matches!(r, thuminal_protocol::Request::ReportAgent { background: None, agent_id: Some(a), .. } if a == "a1"));
+        let r = req(serde_json::json!({"hook_event_name":"Stop"}));
+        assert!(matches!(r, thuminal_protocol::Request::ReportAgent { background: None, .. }), "옛 claude 는 목록을 주지 않는다");
         // 프롬프트는 UserPromptSubmit 에서만 받는다
         let r = req(serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","prompt":"x"}));
         assert!(matches!(r, thuminal_protocol::Request::ReportAgent { prompt: None, tool_name: Some(t), .. } if t == "Bash"));

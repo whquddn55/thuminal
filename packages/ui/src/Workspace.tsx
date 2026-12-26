@@ -33,7 +33,8 @@ import { keyLabel } from "./platform";
 import { NewTabMenu } from "./NewTabMenu";
 import { type AppModel, FLOATING_WORKSPACE, teamView, teammatesOf, useApp, useModel } from "./store";
 import { rendererOptions } from "./terminal-font";
-import { agentStatus, StatusIndicator, statusOf } from "./Sidebar";
+import { agentStatus, needsYou, statusOf } from "./agent-status";
+import { StatusIndicator } from "./Sidebar";
 import { GalleryButton } from "./ImagePanel";
 import { AgentViewButton, mateColor, mateName, TeamTerminal, useLeaderForcedTerminal, useTeammates } from "./TeamPanel";
 import { SizeTakenOverlay } from "./size-overlay";
@@ -106,11 +107,11 @@ function tabAgent(tab: Tab, sessions: Record<number, SessionInfo>) {
   return list.length ? statusOf([...list, ...mates]) : null;
 }
 
-/** 탭 앞 아이콘. 안 읽은 알림이 있으면 상태 아이콘 대신 종을 보여 준다 */
+/** 탭 앞 아이콘. 안 읽은 알림이 있으면 상태 아이콘 대신 종을 보여 준다. 묻거나 오류로 끝난 것은 종에 가리지 않는다 */
 function TabIcon({ ws, tab, agent, panes, terms }: { ws: WorkspaceId; tab: Tab; agent: ReturnType<typeof tabAgent>; panes: Pane[]; terms: SessionId[] }) {
   const model = useModel();
   const unread = useApp((s) => model.unreadTab(ws, tab, s));
-  if (unread) {
+  if (unread && !needsYou(agent)) {
     return (
       <span className="flex shrink-0 items-center text-amber-500" title="새 알림">
         <BellSimpleRingingIcon weight="fill" className="size-3" />

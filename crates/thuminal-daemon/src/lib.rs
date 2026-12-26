@@ -14,6 +14,7 @@ pub mod clipboard;
 pub mod exec;
 pub mod images;
 pub mod interrupt;
+pub mod last_turn;
 pub mod layout;
 pub mod lock;
 pub mod manager;
@@ -172,7 +173,11 @@ async fn save_loop(manager: Arc<manager::Manager>, layouts: Arc<layout::Layouts>
                 manager.check_interrupted();
                 // 기록을 처음 읽으면 오래 걸릴 수 있어 블로킹 스레드에서 센다
                 let m = manager.clone();
-                let _ = tokio::task::spawn_blocking(move || m.check_images()).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    m.check_claudes();
+                    m.check_images();
+                })
+                .await;
                 layouts.save_if_dirty();
                 if dirty {
                     persist.save_records(&manager.list());
