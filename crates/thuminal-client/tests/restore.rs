@@ -36,6 +36,19 @@ async fn wait_screen(c: &Client, s: SessionId, needle: &str) -> String {
     panic!("화면에 {needle:?} 이 나오지 않았다:\n{last}");
 }
 
+/// 저장본에서 턴이 끝난 때와 본 때를 지운다
+fn forget_turns(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(o) => {
+            o.remove("turn_ended_at");
+            o.remove("seen_at");
+            o.values_mut().for_each(forget_turns);
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(forget_turns),
+        _ => {}
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn restores_sessions_after_signal_stop_but_not_after_user_stop() {
     // 되살리기는 로그인 셸을 띄우고 `claude --resume` 을 입력한다. 시험에서 진짜 claude 가 뜨지 않게 셸과 PATH 를 좁힌다
@@ -124,12 +137,28 @@ async fn restores_sessions_after_signal_stop_but_not_after_user_stop() {
     assert!(a.turn_ended_at.unwrap() > now.seen_at, "안 읽은 답이 읽은 것이 됐다: {now:?}");
     assert_eq!(now.last_prompt.as_deref(), Some("로그인 고쳐 줘"));
 
-    // 4. 사용자가 daemon stop 으로 내리면 다음에 되살리지 않는다
-    c.shutdown().await.unwrap();
+    // 4. 0.4.2 까지는 다시 시작하면 턴이 끝난 때를 잊었다. 그런 기록에서 되살린 옛 답은 새로 안 읽음이 되지 않는다
+    server2.shutdown.notify_waiters();
     run2.await.unwrap();
-    drop(server2);
+    let file = dir.path().join("sessions-v1.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    forget_turns(&mut saved);
+    std::fs::write(&file, saved.to_string()).unwrap();
     let d3 = Daemon::bind(config(dir.path())).unwrap();
-    tokio::spawn(d3.run());
+    let run3 = tokio::spawn(d3.run());
+    let c = Client::connect(&paths, "test").await.unwrap();
+    let s = c.list().await.unwrap().remove(0);
+    assert!(s.agent.as_ref().is_none_or(|a| a.turn_ended_at.is_none()), "턴이 끝난 때를 지우지 못했다: {s:?}");
+    let start = serde_json::json!({ "type": "report_agent", "session": s.id, "kind": "claude", "event": "SessionStart", "agent_session_id": "abc-123", "source": "resume", "transcript": transcript });
+    c.request(serde_json::from_value(start).unwrap()).await.unwrap();
+    let now = c.list().await.unwrap().remove(0);
+    assert!(now.agent.as_ref().unwrap().turn_ended_at.unwrap() <= now.seen_at, "옛 답이 새로 안 읽음이 됐다: {now:?}");
+
+    // 5. 사용자가 daemon stop 으로 내리면 다음에 되살리지 않는다
+    c.shutdown().await.unwrap();
+    run3.await.unwrap();
+    let d4 = Daemon::bind(config(dir.path())).unwrap();
+    tokio::spawn(d4.run());
     let c = Client::connect(&paths, "test").await.unwrap();
     assert!(c.list().await.unwrap().is_empty(), "daemon stop 뒤에는 되살리지 않는다");
 }

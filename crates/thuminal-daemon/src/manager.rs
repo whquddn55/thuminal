@@ -112,6 +112,12 @@ fn is_launch_prompt(a: &AgentInfo) -> bool {
     a.kind == "claude" && a.session_id.is_none() && a.state == AgentState::NeedsAttention
 }
 
+/// 앞 데몬이 지난 턴을 알고 있었는지. 0.4.2 까지는 다시 시작하면 턴이 끝난 때를 잊었다. 그때 안 읽음이 아니던 옛 답이
+/// 기록에서 되살아나며 새로 안 읽음이 되지 않게 가른다
+fn knew_turn(old: &SessionInfo) -> bool {
+    old.agent.as_ref().is_some_and(|a| a.turn_ended_at.is_some() || !matches!(a.state, AgentState::Idle))
+}
+
 /// 껐다 켠 대화에 지난 턴이 어떻게 끝났는지 되살린다. 바뀐 때도 그 턴이 끝난 때로 둔다 (방금 일한 것처럼 보이지 않게)
 pub(crate) fn resume_turn(a: &mut AgentInfo, turn: &crate::last_turn::LastTurn) {
     use crate::last_turn::End;
@@ -1440,6 +1446,9 @@ impl Manager {
             let mut i = h.info.lock().unwrap();
             i.worked_at = i.worked_at.max(old.last_worked());
             i.seen_at = i.seen_at.max(old.seen_at);
+            if !knew_turn(old) {
+                i.seen_at = i.seen_at.max(i.agent.as_ref().and_then(|a| a.turn_ended_at).unwrap_or(0));
+            }
             i.last_prompt = i.last_prompt.take().or_else(|| old.agent.as_ref().and_then(|a| a.prompt.clone())).or_else(|| old.last_prompt.clone());
         }
     }
@@ -1804,7 +1813,9 @@ impl Manager {
                 match self.create_with(req, restore, Some(old.id)) {
                     Ok(new) => {
                         info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes, structured = true);
-                        self.resuming.lock().unwrap().insert(new.id);
+                        if knew_turn(&old) {
+                            self.resuming.lock().unwrap().insert(new.id);
+                        }
                         self.carry_work(new.id, &old);
                         if let Some(d) = old_drafts.get(&old.id) {
                             moved.insert(new.id, d.clone());
@@ -1836,7 +1847,7 @@ impl Manager {
             match self.create_with(req, Restore { replay, input, structured: None }, Some(old.id)) {
                 Ok(new) => {
                     info!(event = "session_restored", from = old.id.0, session = new.id.0, resumes_agent = resumes);
-                    if resumes {
+                    if resumes && knew_turn(&old) {
                         self.resuming.lock().unwrap().insert(new.id);
                     }
                     self.carry_work(new.id, &old);
