@@ -259,6 +259,10 @@ impl ScreenSource for Screens {
         Ok(Box::new(Fitted { device: d.device }))
     }
 
+    fn takes_text(&self) -> bool {
+        true
+    }
+
     fn can_fit(&self) -> bool {
         displays().is_ok_and(|list| {
             list.iter().any(|d| {

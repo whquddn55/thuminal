@@ -112,6 +112,11 @@ impl ScreenSource for Linux {
     fn can_fit(&self) -> bool {
         self.0.can_fit()
     }
+
+    /// Wayland 화면이 있으면 키로 받는다 (포털로 글자를 넣는 것은 데스크톱마다 되고 안 된다)
+    fn takes_text(&self) -> bool {
+        wayland().is_none() && self.0.takes_text()
+    }
 }
 
 /// 포인터가 마지막으로 간 화면에 키를 넣는다
@@ -157,6 +162,10 @@ impl InputSink for LinuxInput {
 
     fn key(&mut self, hid: u16, down: bool) -> Result<()> {
         self.sink()?.key(hid, down)
+    }
+
+    fn text(&mut self, text: &str) -> Result<()> {
+        self.sink()?.text(text)
     }
 
     fn secure_attention(&mut self) -> Result<()> {

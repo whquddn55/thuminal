@@ -199,6 +199,10 @@ impl InputSink for Hands {
         self.input.key(hid, down)
     }
 
+    fn text(&mut self, text: &str) -> Result<()> {
+        self.input.text(text)
+    }
+
     fn secure_attention(&mut self) -> Result<()> {
         self.on.block_on(self.seat.send_attention()).map_err(|e| {
             warn!(event = "screen_attention_failed", error = e);

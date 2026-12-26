@@ -201,6 +201,11 @@ impl Viewer {
         self.send(ToHost::Key { hid, down });
     }
 
+    /// 글자를 그대로 넣는다. 상대가 할 수 있을 때만 ([`Can::text`]) 부른다
+    pub fn text(&self, text: String) {
+        self.send(ToHost::Text { text });
+    }
+
     pub fn release_all(&self) {
         self.send(ToHost::ReleaseAll);
     }

@@ -250,6 +250,31 @@ impl InputSink for WindowsInput {
         if inputs.is_empty() { Ok(()) } else { self.send(&inputs) }
     }
 
+    /// 글자 하나를 `VK_PACKET` 으로 넣는다. 입력기를 거치지 않고 `WM_CHAR` 로 온다
+    fn text(&mut self, text: &str) -> Result<()> {
+        let mut inputs = Vec::new();
+        for c in text.chars() {
+            match c {
+                '\n' | '\t' => {
+                    let vk = if c == '\n' { VK_RETURN } else { VK_TAB };
+                    inputs.extend([virtual_key(vk, true), virtual_key(vk, false)]);
+                }
+                c if c.is_control() => {}
+                c => {
+                    let units = c.encode_utf16(&mut [0; 2]).to_vec();
+                    inputs.extend(units.iter().map(|u| keyboard(VIRTUAL_KEY(0), *u, KEYEVENTF_UNICODE, true)));
+                    inputs.extend(units.iter().map(|u| keyboard(VIRTUAL_KEY(0), *u, KEYEVENTF_UNICODE, false)));
+                }
+            }
+        }
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        self.send(&inputs)?;
+        // SAFETY: 지금 앞에 있는 창을 묻는다. 없으면 빈 손잡이다
+        self.allowed(unsafe { GetForegroundWindow() })
+    }
+
     fn key(&mut self, hid: u16, down: bool) -> Result<()> {
         match hid {
             HANGUL | HANJA if !down => return Ok(()),

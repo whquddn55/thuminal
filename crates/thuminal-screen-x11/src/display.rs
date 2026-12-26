@@ -190,6 +190,10 @@ impl ScreenSource for X11 {
         Err(ScreenError::Unavailable("그 모니터를 찾지 못했어요".into()))
     }
 
+    fn takes_text(&self) -> bool {
+        true
+    }
+
     fn can_fit(&self) -> bool {
         self.displays().is_ok_and(|all| all.iter().any(|(d, monitors)| monitors.iter().any(|m| crate::fit::possible(d, randr_name(m)))))
     }

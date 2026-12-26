@@ -332,6 +332,13 @@ fn clicks_scrolls_and_types() {
     input.key(keys::HANJA, true).unwrap();
     assert_eq!(next(&heard, "한자", down).1, 0x19);
     next(&heard, "한자", up);
+
+    // 글자를 그대로: 입력기 상태와 상관없이 VK_PACKET 으로 온다
+    input.text("한a").unwrap();
+    for _ in 0..2 {
+        assert_eq!(next(&heard, "글자", down).1, 0xe7);
+        next(&heard, "글자", up);
+    }
     *HEARD.lock().unwrap() = None;
 }
 

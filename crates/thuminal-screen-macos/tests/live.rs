@@ -456,6 +456,16 @@ mod live {
         if written() != "helloW" {
             return Err("글이 다르다".into());
         }
+        clear();
+        i.text("한글 aZ!😀").map_err(text)?;
+        settle();
+        println!("  글자 그대로: {:?}", written());
+        if written() != "한글 aZ!😀" {
+            return Err("글자를 그대로 넣지 못했다".into());
+        }
+        clear();
+        letters(&mut i, "hello")?;
+        settle();
         take_seen();
         // 누르고 있으면 되풀이된다. 화살표에는 숫자판 · Fn 플래그가 붙는다
         i.key(0x50, true).map_err(text)?;

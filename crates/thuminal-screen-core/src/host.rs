@@ -22,7 +22,7 @@ use crate::nap::nap;
 use crate::rate::Rate;
 use crate::sound::{self, AudioCodec, Cutter};
 use crate::wire::{Can, Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
-use crate::{AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenError, ScreenSource};
+use crate::{typing, AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenError, ScreenSource};
 
 /// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다. 먼 길이면 왕복하는 동안 보낼 장수만큼 늘린다
 const IN_FLIGHT: usize = 3;
@@ -226,12 +226,12 @@ impl Host {
         info!(event = "screen_connected", id, from = %conn.remote_address(), viewer = %name, version);
         // 꺼진 화면은 검게 잡힌다. 모니터를 읽기 전에 켜고, 이 상대가 나갈 때까지 붙든다
         let screen = self.parts.screen.clone();
-        let (_awake, can_fit) = tokio::task::spawn_blocking(move || (screen.keep_awake(), screen.can_fit())).await.map_err(std::io::Error::other)?;
+        let (_awake, can_fit, text) = tokio::task::spawn_blocking(move || (screen.keep_awake(), screen.can_fit(), screen.takes_text())).await.map_err(std::io::Error::other)?;
         let monitors = self.monitors().await;
         let notice = monitors.as_ref().err().cloned();
         let mut told = notice.clone();
         let monitors = monitors.unwrap_or_default();
-        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention, files: true };
+        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention, files: true, text };
         write_message(
             &mut tx,
             &ToViewer::Welcome { version: VERSION, os: std::env::consts::OS.into(), monitors: monitors.clone(), can },
@@ -354,6 +354,9 @@ impl Host {
                 }
                 ToHost::Key { hid, down } => {
                     let _ = input.send(Input::Key(hid, down));
+                }
+                ToHost::Text { text } => {
+                    let _ = input.send(Input::Text(text.chars().take(typing::MOST).collect()));
                 }
                 ToHost::Button { seq, monitor, x, y, button, down } => {
                     let _ = input.send(Input::Button(Move { seq, monitor, x, y }, button, down));
@@ -694,6 +697,7 @@ enum Input {
     Button(Move, MouseButton, bool),
     Wheel(f32, f32),
     Key(u16, bool),
+    Text(String),
     SecureAttention,
     ReleaseAll,
 }
@@ -825,6 +829,7 @@ impl Held {
                 if down { self.keys.insert(hid) } else { self.keys.remove(&hid) };
                 sink.key(hid, down)
             }
+            Input::Text(text) => sink.text(&text),
             Input::SecureAttention => sink.secure_attention(),
             Input::ReleaseAll => {
                 for hid in std::mem::take(&mut self.keys) {

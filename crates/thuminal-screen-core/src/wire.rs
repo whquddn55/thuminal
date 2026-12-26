@@ -43,6 +43,8 @@ pub enum ToHost {
     /// 보낼 수 있는 최대 비트레이트 (0 이면 알아서)
     Quality { max_bitrate: u32 },
     Key { hid: u16, down: bool },
+    /// 글자를 그대로 넣는다 (폰 자판). 상대 입력기를 거치지 않는다. [`Can::text`] 일 때만 보낸다
+    Text { text: String },
     /// 단추. 자리를 함께 보내 앞선 이동을 잃어버려도 그 자리에서 눌린다
     Button { seq: u64, monitor: u32, x: f32, y: f32, button: MouseButton, down: bool },
     Wheel { dx: f32, dy: f32 },
@@ -104,6 +106,8 @@ pub struct Can {
     pub secure_attention: bool,
     /// 끌어 놓은 파일을 받는다
     pub files: bool,
+    /// 글자를 그대로 넣는다 ([`ToHost::Text`])
+    pub text: bool,
 }
 
 pub async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, message: &T) -> std::io::Result<()> {

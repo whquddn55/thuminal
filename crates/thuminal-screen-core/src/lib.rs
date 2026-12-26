@@ -17,6 +17,7 @@ pub mod nap;
 pub mod net;
 pub mod rate;
 pub mod sound;
+pub mod typing;
 pub mod viewer;
 pub mod wire;
 
@@ -140,6 +141,10 @@ pub trait ScreenSource: Send + Sync {
     fn can_fit(&self) -> bool {
         false
     }
+    /// 이 화면에 짝인 [`InputSink`] 가 글자를 그대로 넣을 수 있다 ([`InputSink::text`]). 안 되면 보는 쪽이 키로 풀어 보낸다
+    fn takes_text(&self) -> bool {
+        false
+    }
 }
 
 /// 고를 수 있는 해상도 가운데 `want` 크기의 화면에 가장 잘 맞는 것 ([`ScreenSource::fit`]).
@@ -178,6 +183,10 @@ pub trait InputSink: Send {
     fn wheel(&mut self, dx: f32, dy: f32) -> Result<()>;
     /// 물리 키 (USB HID 키보드 사용 번호, [`keys`])
     fn key(&mut self, hid: u16, down: bool) -> Result<()>;
+    /// 글자를 그대로 넣는다. 자판 배열과 입력기의 한/영 상태에 매이지 않는다
+    fn text(&mut self, _text: &str) -> Result<()> {
+        Err(ScreenError::Unavailable("이 컴퓨터에는 글자를 바로 넣을 수 없어요".into()))
+    }
     /// Ctrl+Alt+Del (Windows 는 키를 넣는 것으로는 안 되고 서비스가 따로 부른다)
     fn secure_attention(&mut self) -> Result<()> {
         Err(ScreenError::Unavailable("이 컴퓨터에는 Ctrl+Alt+Del을 보낼 수 없어요".into()))

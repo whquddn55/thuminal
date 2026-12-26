@@ -193,6 +193,11 @@ impl InputSink for MacInput {
         Ok(())
     }
 
+    fn text(&mut self, text: &str) -> Result<()> {
+        self.allowed()?;
+        self.keyboard.text(text)
+    }
+
     fn key(&mut self, key: u16, down: bool) -> Result<()> {
         self.allowed()?;
         match key {

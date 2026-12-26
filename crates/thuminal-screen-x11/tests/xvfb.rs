@@ -201,7 +201,7 @@ async fn watches_and_controls_two_monitors() {
 
     let (monitors, can) = seen.wait("환영", |e| if let Event::Welcome { monitors, can, .. } = e { Some((monitors, can)) } else { None });
     // 출력 하나를 나눠 만든 모니터라 해상도는 맞출 수 없다
-    assert!(!can.fit && can.audio && can.secure_attention);
+    assert!(!can.fit && can.audio && can.secure_attention && can.text);
     assert_eq!(monitors.iter().map(|m| (m.x, m.width, m.primary)).collect::<Vec<_>>(), [(0, 600, false), (600, 400, true)]);
     let (left, right) = (monitors[0].id, monitors[1].id);
     watchers.wait_for(|w| w.len() == 1 && w[0].name == "내 맥").await.unwrap();
@@ -229,6 +229,19 @@ async fn watches_and_controls_two_monitors() {
     viewer.key(keys::HANGUL, true);
     assert_eq!(desk.events(7), [("btn+", 1), ("btn-", 1), ("btn+", 5), ("btn-", 5), ("key+", 50), ("key+", 38), ("key+", 130)]);
     assert_eq!(desk.pointer(), (800, 300));
+
+    // 글자: 빌린 키에 그 글자의 기호가 붙어 온다. 빌린 수보다 많이 넣어도 앞 글자가 바뀌지 않는다
+    let said = "한글 aZ!안녕하세요😀";
+    viewer.text(said.into());
+    let read: String = said
+        .chars()
+        .map(|_| {
+            let code = desk.events(2)[0].1;
+            let sym = desk.conn.get_keyboard_mapping(code, 1).unwrap().reply().unwrap().keysyms[0];
+            char::from_u32(if sym >= 0x0100_0000 { sym - 0x0100_0000 } else { sym }).unwrap()
+        })
+        .collect();
+    assert_eq!(read, said);
 
     // 길이 살아 있으면 오래 눌러도 떼지 않는다
     tokio::time::sleep(Duration::from_millis(2200)).await;

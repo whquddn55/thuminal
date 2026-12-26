@@ -155,6 +155,10 @@ impl ScreenSource for Screens {
         Ok(Box::new(Fitted { id: d.id, before: Carry(before) }))
     }
 
+    fn takes_text(&self) -> bool {
+        true
+    }
+
     fn can_fit(&self) -> bool {
         displays().is_ok_and(|all| all.iter().any(|d| modes(d.id).len() > 1))
     }

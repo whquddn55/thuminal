@@ -179,6 +179,31 @@ impl Keyboard {
         post(&held.source.0, vk, down, held_flags(held.modifiers) | caps_flag() | key_flags(vk), Kind::Key)
     }
 
+    /// 글자를 그대로 싣는 키 이벤트. 가상 키는 0(A)이지만 앱은 실린 글자를 받는다
+    pub fn text(&self, text: &str) -> Result<()> {
+        let mut held = self.lock();
+        for c in text.chars() {
+            let vk = match c {
+                '\n' => VK_RETURN,
+                '\t' => 0x30,
+                c if c.is_control() => continue,
+                _ => 0,
+            };
+            let units = c.encode_utf16(&mut [0; 2]).to_vec();
+            for down in [true, false] {
+                let event = CGEvent::new_keyboard_event(Some(&held.source.0), vk, down).ok_or_else(|| ScreenError::Other("키 이벤트를 만들지 못했다".into()))?;
+                CGEvent::set_flags(Some(&event), CGEventFlags::MaskNonCoalesced);
+                if vk == 0 {
+                    // SAFETY: 글자 배열과 그 길이를 넘긴다. 부르는 동안만 읽는다
+                    unsafe { CGEvent::keyboard_set_unicode_string(Some(&event), units.len() as _, units.as_ptr()) };
+                }
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+            }
+        }
+        held.last = Instant::now();
+        Ok(())
+    }
+
     /// 눌러 둔 것과 상관없이 이 조합만 한 번 누른다. 보조 키도 진짜로 눌렀다 뗀 것처럼 넣어야 시스템 단축키가 듣는다
     pub fn chord(&self, flags: CGEventFlags, vk: u16) -> Result<()> {
         let mut held = self.lock();
