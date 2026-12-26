@@ -279,8 +279,9 @@ fn files_go_both_ways() {
     std::fs::create_dir(&b).unwrap();
     let files = |paths: &[&PathBuf]| Content { files: paths.iter().map(|p| p.to_path_buf()).collect(), ..Content::default() };
 
-    // Finder 가 하듯 파일마다 하나씩, 이름을 글로도 넣는다. 없는 파일은 뺀다
-    let native = format!("ObjC.import('AppKit'); const p = $.NSPasteboard.generalPasteboard; p.clearContents; if (!p.writeObjects($.NSArray.arrayWithObject($.NSURL.fileURLWithPath('{}')))) throw new Error('클립보드에 넣지 못했다')", a.display());
+    // Finder 가 하듯 파일마다 하나씩, 이름을 글로도 넣는다. 없는 파일은 뺀다.
+    // 넣자마자 끝나는 프로그램의 것은 넣었다고 하고도 비어 있을 때가 있어(CI 에서 두 번), Finder 처럼 잠시 떠 있게 한다
+    let native = format!("ObjC.import('AppKit'); const p = $.NSPasteboard.generalPasteboard; p.clearContents; if (!p.writeObjects($.NSArray.arrayWithObject($.NSURL.fileURLWithPath('{}')))) throw new Error('클립보드에 넣지 못했다'); delay(1)", a.display());
     run("osascript", &["-l", "JavaScript", "-e", &native], b"");
     assert_eq!(d.reads(), files(&[&a]));
     let gone = url(&root.join("없는 파일"));
