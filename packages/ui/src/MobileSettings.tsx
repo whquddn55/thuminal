@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import { appBridge, type AppUpdateInfo } from "./app-bridge";
 import { cn } from "./lib/utils";
 import { Header } from "./mobile-parts";
-import { button, ClipboardSection, FontSection, Group, Row, ThemeSection } from "./Settings";
+import { button, ClipboardSection, FontSection, Group, Row, ThemeSection, Toggle } from "./Settings";
 import { useApp, useModel } from "./store";
 
 /** 폰 터미널 글자 크기를 남기는 키 */
@@ -29,7 +29,7 @@ const PAGES: { id: SettingsPage; label: string; icon: React.ReactNode; desc: str
   { id: "font", label: "터미널 글꼴", icon: <TextAaIcon />, desc: "글꼴 · 굵기는 데스크톱과 같고, 글자 크기는 이 폰에만 남아요." },
   { id: "notify", label: "알림", icon: <BellIcon />, desc: "에이전트가 묻거나 일을 마쳤을 때 알려요.", app: true },
   { id: "computers", label: "컴퓨터", icon: <DesktopIcon />, desc: "연결한 컴퓨터를 고르거나 더해요.", app: true },
-  { id: "clipboard", label: "클립보드", icon: <ClipboardTextIcon />, desc: "내 컴퓨터끼리 복사한 것을 같이 써요." },
+  { id: "clipboard", label: "클립보드", icon: <ClipboardTextIcon />, desc: "PC와 폰에서 복사한 것을 같이 써요." },
   { id: "about", label: "정보", icon: <InfoIcon />, desc: "버전과 업데이트" },
 ];
 
@@ -66,7 +66,7 @@ export function SettingsScreen({ page, go, back }: { page?: SettingsPage; go: (p
     <>
       <Header title={cur.label} sub={cur.desc} back={back} />
       <div key={cur.id} className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 pt-4 pb-[calc(var(--thm-safe-bottom)+24px)] select-text">
-        {cur.id === "theme" ? <ThemeSection /> : cur.id === "font" ? <PhoneFont /> : cur.id === "notify" ? <PhoneNotify /> : cur.id === "computers" ? <PhoneComputers /> : cur.id === "clipboard" ? <ClipboardSection /> : <PhoneAbout />}
+        {cur.id === "theme" ? <ThemeSection /> : cur.id === "font" ? <PhoneFont /> : cur.id === "notify" ? <PhoneNotify /> : cur.id === "computers" ? <PhoneComputers /> : cur.id === "clipboard" ? <PhoneClipboard /> : <PhoneAbout />}
       </div>
     </>
   );
@@ -95,6 +95,36 @@ function PhoneNotify() {
         )}
       </Row>
     </Group>
+  );
+}
+
+/** 이 폰의 공유(앱이 들고 있다) 아래에 지금 연 컴퓨터의 공유 설정을 보인다 */
+function PhoneClipboard() {
+  const bridge = appBridge();
+  const [on, setOn] = useState(() => (bridge?.clipState ? (JSON.parse(bridge.clipState()) as { on: boolean }).on : null));
+  return (
+    <>
+      {on !== null && (
+        <Group title="이 폰">
+          <Toggle
+            checked={on}
+            onChange={(v) => {
+              bridge?.setClip?.(v);
+              setOn(v);
+            }}
+            title="PC와 클립보드 함께 쓰기"
+          >
+            PC에서 복사한 글과 이미지가 폰에 들어와요. 폰에서 복사한 것은 이 앱을 열 때 PC로 가요.
+          </Toggle>
+          <Row title="바로 보내기" desc="글 선택 메뉴의 [PC로 복사], 공유 → thuminal, 빠른 설정의 [PC로 보내기]로 앱을 열지 않고 보내요." className="flex-wrap">
+            <button className={button} onClick={() => bridge?.addClipTile?.()}>
+              빠른 설정에 추가
+            </button>
+          </Row>
+        </Group>
+      )}
+      <ClipboardSection />
+    </>
   );
 }
 

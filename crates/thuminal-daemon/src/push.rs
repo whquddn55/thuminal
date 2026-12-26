@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -29,6 +30,10 @@ const DESK_QUIET_MS: u64 = 120_000;
 const FRESH_TEAMMATE_MS: u64 = 120_000;
 /// 같은 팀 완료를 두 번 알리지 않는 시간 (데스크톱 `TEAM_DONE_COALESCE_MS` 와 같다)
 const TEAM_DONE_COALESCE_MS: u64 = 10_000;
+/// 클립보드 신호를 폰이 가져갈 때까지 다음 신호를 미루는 시간. 가져가지 않으면 두 배씩 늘린다. 신호를 받은 폰은 그때 가장 최근
+/// 것을 읽으므로 하나만 가 있으면 되고, 폰이 꺼진 동안 쌓이면 FCM 이 에이전트 알림까지 버린다 (기기마다 100건)
+const CLIP_GAP: Duration = Duration::from_secs(15);
+const CLIP_GAP_MAX: Duration = Duration::from_secs(300);
 /// 빌드에 넣은 서비스 계정 키 (JSON)
 const BUILT_IN_KEY: Option<&str> = option_env!("THUMINAL_FCM_KEY");
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
@@ -45,6 +50,9 @@ struct Phone {
     host: String,
     #[serde(default)]
     added_at: u64,
+    /// 클립보드 신호도 받는다. 그것을 모르는 옛 앱은 빈 알림을 띄우므로 앱이 받겠다고 할 때만 보낸다
+    #[serde(default)]
+    clip: bool,
 }
 
 #[derive(Deserialize)]
@@ -112,7 +120,7 @@ impl Push {
     }
 
     /// 폰을 등록하거나(`on`) 뺀다. 같은 토큰이면 열쇠만 바꾼다
-    pub fn register(&self, token: &str, host: &str, on: bool) {
+    pub fn register(&self, token: &str, host: &str, on: bool, clip: bool) {
         let mut phones = self.phones.lock().unwrap();
         phones.retain(|p| p.token != token);
         if on {
@@ -120,10 +128,11 @@ impl Push {
                 token: token.into(),
                 host: host.into(),
                 added_at: now_ms(),
+                clip,
             });
         }
         self.save(&phones);
-        info!(event = "push_registered", on, phones = phones.len());
+        info!(event = "push_registered", on, clip, phones = phones.len());
     }
 
     fn save(&self, phones: &[Phone]) {
@@ -168,7 +177,7 @@ impl Push {
             // reqwest 는 rustls 암호 구현을 고르지 않고 받는다 (aws-lc 는 Windows 빌드에 cmake · nasm 이 든다)
             let _ = rustls::crypto::ring::default_provider().install_default();
             reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(15))
+                .timeout(Duration::from_secs(15))
                 .build()
                 .unwrap_or_default()
         })
@@ -176,24 +185,9 @@ impl Push {
 
     /// 등록한 폰마다 보낸다
     async fn send_all(&self, session: SessionId, computer: &str, title: &str, n: &Notice) {
-        let Some(sa) = self.account() else { return };
         let phones = self.phones.lock().unwrap().clone();
-        if phones.is_empty() {
-            return;
-        }
-        let access = match self.access_token(&sa).await {
-            Ok(t) => t,
-            Err(e) => {
-                warn!(event = "push_auth_failed", error = %e);
-                return;
-            }
-        };
-        let url = format!(
-            "https://fcm.googleapis.com/v1/projects/{}/messages:send",
-            sa.project_id
-        );
-        for p in phones {
-            let msg = serde_json::json!({
+        let message = |p: &Phone| {
+            serde_json::json!({
                 "message": {
                     "token": p.token,
                     "data": {
@@ -207,7 +201,39 @@ impl Push {
                     },
                     "android": { "priority": "high", "ttl": "3600s" },
                 }
-            });
+            })
+        };
+        self.post(&phones, n.kind, message).await;
+    }
+
+    /// 클립보드에 새것이 있다고 알린다. 내용은 싣지 않는다. 보낸 폰의 수를 돌려준다.
+    /// 알림을 띄우지 않는 메시지를 높은 우선순위로 자주 보내면 안드로이드가 이 앱의 알림까지 늦춘다. 보통으로 보내면 폰이 깊이 잠든
+    /// 동안에는 오지 않고 깨울 때 온다
+    async fn send_clip(&self, sender: Option<String>) -> usize {
+        let phones: Vec<Phone> = self.phones.lock().unwrap().iter().filter(|p| p.clip && Some(&p.token) != sender.as_ref()).cloned().collect();
+        self.post(&phones, "clip", clip_message).await
+    }
+
+    /// 폰마다 하나씩 보낸다. 앱을 지운 폰은 목록에서 뺀다. 보낸 수를 돌려준다
+    async fn post(&self, phones: &[Phone], kind: &str, message: impl Fn(&Phone) -> serde_json::Value) -> usize {
+        if phones.is_empty() {
+            return 0;
+        }
+        let Some(sa) = self.account() else { return 0 };
+        let access = match self.access_token(&sa).await {
+            Ok(t) => t,
+            Err(e) => {
+                warn!(event = "push_auth_failed", error = %e);
+                return 0;
+            }
+        };
+        let url = format!(
+            "https://fcm.googleapis.com/v1/projects/{}/messages:send",
+            sa.project_id
+        );
+        let mut sent = 0;
+        for p in phones {
+            let msg = message(p);
             let res = self
                 .client()
                 .post(&url)
@@ -217,7 +243,8 @@ impl Push {
                 .await;
             match res {
                 Ok(r) if r.status().is_success() => {
-                    info!(event = "push_sent", session = %session, kind = n.kind)
+                    sent += 1;
+                    info!(event = "push_sent", kind)
                 }
                 Ok(r) => {
                     let status = r.status();
@@ -228,12 +255,13 @@ impl Push {
                         || text.contains("UNREGISTERED")
                         || text.contains("not a valid FCM registration token")
                     {
-                        self.register(&p.token, "", false);
+                        self.register(&p.token, "", false, false);
                     }
                 }
                 Err(e) => warn!(event = "push_failed", error = %e),
             }
         }
+        sent
     }
 
     /// 서비스 계정으로 서명한 JWT 를 OAuth 접근 토큰으로 바꾼다 (한 시간 쓴다)
@@ -268,6 +296,32 @@ impl Push {
         let exp = now + v["expires_in"].as_u64().unwrap_or(3600);
         *cache = Some((token.to_string(), exp));
         Ok(token.to_string())
+    }
+}
+
+fn clip_message(p: &Phone) -> serde_json::Value {
+    serde_json::json!({
+        "message": {
+            "token": p.token,
+            "data": { "host": p.host, "kind": "clip" },
+            "android": { "priority": "normal", "ttl": "3600s" },
+        }
+    })
+}
+
+/// 이 컴퓨터에서 복사할 때마다 폰에 신호를 보낸다 (clipboard/phone.rs)
+pub async fn watch_clips(server: Arc<Server>) {
+    let (push, phones) = (&server.remote.push, &server.clipboard.phones);
+    let mut gap = CLIP_GAP;
+    loop {
+        phones.copied.notified().await;
+        if push.send_clip(phones.sender()).await == 0 {
+            continue;
+        }
+        gap = match tokio::time::timeout(gap, phones.fetched.notified()).await {
+            Ok(()) => CLIP_GAP,
+            Err(_) => (gap * 2).min(CLIP_GAP_MAX),
+        };
     }
 }
 
@@ -772,6 +826,20 @@ mod tests {
         assert!(push.is_watched(SessionId(7)));
         push.set_watching(2, Vec::new());
         assert!(!push.is_watched(SessionId(7)));
+    }
+
+    #[test]
+    fn clip_signals_carry_no_content_and_skip_old_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        let push = Push::load(dir.path());
+        push.register("old", "http://a", true, false);
+        push.register("new", "http://a", true, true);
+        // 다시 떠도 남는다. 옛 파일에는 없는 값이라 끈 것으로 읽는다
+        let again = Push::load(dir.path());
+        let phones = again.phones.lock().unwrap().clone();
+        assert_eq!(phones.iter().map(|p| p.clip).collect::<Vec<_>>(), [false, true]);
+        assert!(!serde_json::from_str::<Phone>(r#"{"token":"t"}"#).unwrap().clip);
+        assert_eq!(clip_message(&phones[1])["message"]["data"], serde_json::json!({ "host": "http://a", "kind": "clip" }));
     }
 
     #[test]

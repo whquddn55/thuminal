@@ -244,6 +244,54 @@ async fn only_the_same_account_sees_the_clipboard() {
 }
 
 /// 파일 하나를 복사했을 때 파일 관리자가 넣는 것
+/// 폰 앱처럼 HTTP 로 부른다. (상태, 본문)
+async fn phone(port: u16, method: &str, path: &str, body: &[u8]) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: {}\r\n{CLIENT_HEADER}: android\r\nX-Thuminal-Phone: fcm\r\n\r\n", body.len());
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body).await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    let (head, body) = out.split_once("\r\n\r\n").unwrap();
+    (head.split(' ').nth(1).unwrap().parse().unwrap(), body.into())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_shares_through_one_computer() {
+    let net: Net = vec![("a", free_port()), ("b", free_port())];
+    let a = Computer::start("a", &net, None).await;
+    let b = Computer::start("b", &net, None).await;
+    assert_eq!(phone(a.port, "GET", "/api/clip", b"").await.1, r#"{"on":false}"#);
+    assert_eq!(phone(a.port, "POST", "/api/clip", b"x").await.0, 409, "꺼진 컴퓨터는 받지 않는다");
+    a.on().await;
+    b.on().await;
+    a.look().await;
+    b.look().await;
+    a.linked(1).await;
+
+    assert_eq!(phone(a.port, "POST", "/api/clip?name=%ED%8F%B0+1", "폰에서 쓴 글".as_bytes()).await.0, 200);
+    // 이름이 폴더를 빠져나가지 못하고, 같은 이름 둘도 따로 남는다
+    let files = "/api/clip?name=p&files=%5B%5B%22..%2F..%2Fx.txt%22%2C3%5D%2C%5B%22x.txt%22%2C0%5D%2C%5B%22x.txt%22%2C4%5D%5D";
+    assert_eq!(phone(a.port, "POST", files, b"onefour").await.0, 200);
+    assert_eq!(phone(a.port, "POST", files, b"cut").await.0, 400, "덜 온 것은 남기지 않는다");
+    assert_eq!(phone(a.port, "POST", "/api/clip?files=%5B%5B%22x%22%2C99999999999%5D%5D", b"").await.0, 400);
+    wait("다른 컴퓨터에도 간다", async || b.texts().await.len() == 2).await;
+    let got = b.clips().await;
+    assert_eq!((got[1].text.as_str(), got[1].device_name.as_str()), ("폰에서 쓴 글", "폰 1"));
+    assert_eq!((got[0].files, got[0].size), (3, 7));
+    assert!(std::fs::read_dir(a.home().join("clipboard/in")).unwrap().next().is_none(), "받은 자리를 치운다");
+    assert!(!a.home().join("x.txt").exists() && !a.home().join("clipboard/x.txt").exists());
+
+    // 토큰으로 붙은 폰에는 없다
+    let other = Computer::start("c", &vec![("c", free_port())], None).await;
+    other.on().await;
+    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(other.home().join("remote.json")).unwrap()).unwrap();
+    let path = format!("/api/clip?token={}", stored["token"].as_str().unwrap());
+    assert_eq!(phone(other.port, "GET", &path, b"").await.0, 401);
+    assert_eq!(phone(other.port, "POST", &path, b"x").await.0, 401);
+}
+
 fn uris(files: &[&Path]) -> Vec<u8> {
     files.iter().map(|f| format!("file://{}\r\n", f.display().to_string().replace(' ', "%20"))).collect::<String>().into_bytes()
 }

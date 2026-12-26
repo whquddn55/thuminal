@@ -215,6 +215,9 @@ pub struct ClipContent {
     pub png: Option<ClipBlob>,
     #[serde(default)]
     pub files: Vec<ClipFile>,
+    /// 폰이 준 것이면 그 폰의 이름 (폰에는 데몬이 없어 받은 컴퓨터가 만든 것으로 남는다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// `/api/clip/<hash>` 로 받는 내용

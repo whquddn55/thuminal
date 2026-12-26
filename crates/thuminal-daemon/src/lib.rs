@@ -117,6 +117,7 @@ impl Daemon {
         let remote = tokio::spawn(remote::watch(server.clone()));
         let tailnet = tokio::spawn(tailnet::watch(server.clone()));
         let push = tokio::spawn(push::watch(server.clone()));
+        let push_clips = tokio::spawn(push::watch_clips(server.clone()));
         let clipboard = tokio::spawn(clipboard::watch(server.clone()));
         let worktrees = tokio::spawn(worktree_watch::watch(server.clone()));
         let chats = tokio::spawn(chat_loop(server.manager.clone()));
@@ -126,6 +127,7 @@ impl Daemon {
         saver.abort();
         chats.abort();
         teams.abort();
+        push_clips.abort();
         remote.abort();
         tailnet.abort();
         push.abort();

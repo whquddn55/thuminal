@@ -26,6 +26,7 @@ public class PushService extends FirebaseMessagingService {
     @Override
     public void onNewToken(String token) {
         // 토큰이 바뀌었다. 등록한 컴퓨터마다 다시 맡긴다
+        Hosts.prefs(this).edit().putString(Hosts.KEY_FCM, token).apply();
         Hosts.registerAll(this, token, true);
     }
 
@@ -33,6 +34,11 @@ public class PushService extends FirebaseMessagingService {
     public void onMessageReceived(RemoteMessage message) {
         Map<String, String> d = message.getData();
         String origin = d.get("host");
+        // 클립보드에 새것이 있다는 신호. 내용은 그 컴퓨터에서 바로 받는다
+        if ("clip".equals(d.get("kind"))) {
+            Clips.pull(this, origin);
+            return;
+        }
         Hosts.Host host = Hosts.find(this, origin);
         // 목록에서 지운 컴퓨터의 알림은 띄우지 않는다
         if (host == null) return;

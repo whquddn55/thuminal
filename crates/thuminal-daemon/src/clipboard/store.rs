@@ -279,9 +279,9 @@ impl Store {
             std::fs::create_dir_all(dir.join(d))?;
         }
         crate::sys::set_mode(&dir, 0o700)?;
-        // 도우미가 두고 간 것
+        // 도우미와 폰이 두고 간 것
         for e in std::fs::read_dir(dir.join("in"))?.flatten() {
-            let _ = std::fs::remove_file(e.path());
+            let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
         }
         let file = home.join("clipboard.sqlite");
         // sqlite 는 WAL 파일 권한을 이 파일에 맞춘다. 비밀이 섞일 수 있어 본인만 읽게 먼저 만든다
@@ -700,7 +700,7 @@ mod tests {
 
     fn text(t: &str) -> ClipChange {
         ClipChange::Copy {
-            content: ClipContent { kind: ClipKind::Text, print: format!("p-{t}"), text: t.into(), text_part: None, html: None, png: None, files: vec![] },
+            content: ClipContent { kind: ClipKind::Text, print: format!("p-{t}"), text: t.into(), text_part: None, html: None, png: None, files: vec![], from: None },
             pin: None,
         }
     }

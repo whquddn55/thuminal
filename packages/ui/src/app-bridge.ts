@@ -18,6 +18,11 @@ export interface AppBridge {
   installUpdate?(): void;
   /** 안드로이드 앱 알림 설정을 연다 */
   openNotifySettings?(): void;
+  /** 이 폰과 PC 의 클립보드를 함께 쓰는지: {"on":true,"told":true} */
+  clipState?(): string;
+  setClip?(on: boolean): void;
+  /** 빠른 설정에 [PC로 보내기]를 넣을지 안드로이드가 묻게 한다 */
+  addClipTile?(): void;
 }
 
 export function appBridge(): AppBridge | null {

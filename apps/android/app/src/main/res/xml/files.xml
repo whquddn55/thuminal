@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PC 에서 받아 클립보드에 넣은 그림 (Clips). 붙여 넣는 앱만 읽는다 -->
+<paths>
+    <cache-path name="clip" path="clip/" />
+</paths>

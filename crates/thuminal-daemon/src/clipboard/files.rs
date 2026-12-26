@@ -171,7 +171,7 @@ pub fn snapshot(store: &Store, paths: &[PathBuf], max: u64) -> Result<(ClipConte
         };
         files.push(ClipFile { path: f.path, unhashed: blob.is_some() && total > max, executable: f.meta.as_ref().is_some_and(executable), blob });
     }
-    let content = ClipContent { kind: ClipKind::Files, print: files_print(&files), text: names.join("\n"), text_part: None, html: None, png: None, files };
+    let content = ClipContent { kind: ClipKind::Files, print: files_print(&files), text: names.join("\n"), text_part: None, html: None, png: None, files, from: None };
     Ok((content, sources))
 }
 
@@ -302,7 +302,7 @@ mod tests {
         let blob = save(&s, &mut &b"evil"[..]).unwrap();
         let file = |p: &str| ClipFile { path: p.into(), blob: Some(blob.clone()), unhashed: false, executable: false };
         let files = vec![file("../../../evil"), file("/evil"), file("..")];
-        let c = as_copy(1, ClipContent { kind: ClipKind::Files, print: "p".into(), text: String::new(), text_part: None, html: None, png: None, files });
+        let c = as_copy(1, ClipContent { kind: ClipKind::Files, print: "p".into(), text: String::new(), text_part: None, html: None, png: None, files, from: None });
         for top in unpack(&s, &c).unwrap() {
             assert!(top.starts_with(s.dir.join("files/1")), "{top:?}");
         }

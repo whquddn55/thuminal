@@ -18,6 +18,7 @@
 
 mod fetch;
 mod files;
+mod phone;
 mod store;
 mod sync;
 
@@ -39,6 +40,7 @@ use crate::server::Server;
 use crate::session::now_ms;
 use store::{Copy, KEEP_DAYS, Store, StoreError};
 
+pub use phone::FromPhone;
 pub use sync::watch;
 
 /// 기록에 실어 보내는 글의 길이. 넘으면 앞부분만 싣고 전부는 따로 받는다
@@ -118,6 +120,7 @@ pub struct Clipboard {
     /// 모르는 컴퓨터가 맞추러 왔다: 목록을 다시 읽는다
     look: Notify,
     jobs: fetch::Jobs,
+    pub phones: phone::Phones,
     /// 한 번에 하나씩 넣는다
     putting: Mutex<()>,
 }
@@ -158,6 +161,21 @@ pub(crate) fn wants(client: &str, remote: Option<&RemotePeer>, e: &Event) -> boo
     if is_event(e) { allowed(remote) } else { client != CLIPBOARD_PEER && client != CLIPBOARD_HELPER }
 }
 
+/// 글을 기록에 남길 모양으로 만든다. 부르는 쪽이 `Store::blobs` 를 잡고 있어야 한다
+fn text_content(store: &Store, text: String, html: Option<String>) -> Result<ClipContent> {
+    let save = |s: &str| files::save(store, &mut s.as_bytes()).map_err(unsaved);
+    let print = files::text_print(&text);
+    let html = html.map(|h| save(&h)).transpose()?;
+    let long = text.len() > TEXT_INLINE;
+    let text_part = long.then(|| save(&text)).transpose()?;
+    let text = if long { text.chars().take(TEXT_HEAD).collect() } else { text };
+    Ok(ClipContent { kind: ClipKind::Text, print, text, text_part, html, png: None, files: vec![], from: None })
+}
+
+fn unsaved(e: std::io::Error) -> String {
+    format!("복사한 내용을 저장하지 못했어요: {e}")
+}
+
 /// 한도에 맞춰 무엇을 두고 무엇을 받을지
 struct Plan {
     used: u64,
@@ -180,6 +198,7 @@ impl Clipboard {
             devices: cell::channel(0).0,
             look: Notify::new(),
             jobs: Default::default(),
+            phones: Default::default(),
             putting: Default::default(),
             store,
         };
@@ -369,8 +388,8 @@ impl Clipboard {
             truncated,
             size,
             files: c.content.files.iter().filter(|f| f.blob.is_some()).count() as u32,
-            device_name: names.get(&c.origin).cloned().unwrap_or_else(|| "다른 컴퓨터".into()),
-            mine: c.origin == store.me,
+            mine: c.origin == store.me && c.content.from.is_none(),
+            device_name: c.content.from.or_else(|| names.get(&c.origin).cloned()).unwrap_or_else(|| "다른 컴퓨터".into()),
             device: c.origin,
             at: c.at,
             pinned: c.pinned,
@@ -414,6 +433,9 @@ impl Clipboard {
         }
         drop(_hold);
         self.changed(!paused);
+        if !paused {
+            self.phones.tell(None);
+        }
         // 이미 그것이 클립보드에 있어도, 다른 프로그램이 읽지 못하는 상태일 수 있어 다시 넣는다
         let mut s = self.state.lock().unwrap();
         s.touched_at = s.touched_at.min(now - 1);
@@ -563,7 +585,6 @@ impl Clipboard {
             return Ok(false);
         }
         let (touched_at, max) = (self.state.lock().unwrap().touched_at, self.auto_max());
-        let unsaved = |e: std::io::Error| format!("복사한 내용을 저장하지 못했어요: {e}");
         let big = |n: usize| n as u64 > max;
         // 담은 내용이 줄을 넣기 전에 정리되지 않게 한다
         let _hold = store.blobs.read().unwrap();
@@ -579,15 +600,10 @@ impl Clipboard {
                 if big(text.len()) {
                     return Err("복사한 글이 너무 길어 공유하지 못했어요".into());
                 }
-                let print = files::text_print(&text);
-                if self.echoed(&print, touched_at) {
+                if self.echoed(&files::text_print(&text), touched_at) {
                     return Ok(false);
                 }
-                let html = html.map(|h| files::save(store, &mut h.as_bytes())).transpose().map_err(unsaved)?;
-                let long = text.len() > TEXT_INLINE;
-                let text_part = long.then(|| files::save(store, &mut text.as_bytes())).transpose().map_err(unsaved)?;
-                let text = if long { text.chars().take(TEXT_HEAD).collect() } else { text };
-                ClipContent { kind: ClipKind::Text, print, text, text_part, html, png: None, files: vec![] }
+                text_content(store, text, html)?
             }
             ClipCapture::Image { path } => {
                 // 도우미가 두는 자리의 파일만 읽는다
@@ -603,7 +619,7 @@ impl Clipboard {
                     return Ok(false);
                 }
                 let png = files::save(store, &mut &png[..]).map_err(unsaved)?;
-                ClipContent { kind: ClipKind::Image, print, text: String::new(), text_part: None, html: None, png: Some(png), files: vec![] }
+                ClipContent { kind: ClipKind::Image, print, text: String::new(), text_part: None, html: None, png: Some(png), files: vec![], from: None }
             }
             ClipCapture::Files { paths } => {
                 let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).collect();
@@ -624,6 +640,7 @@ impl Clipboard {
         store.add(vec![ClipChange::Copy { content, pin: None }], &local, touched_at, now_ms())?;
         self.state.lock().unwrap().dirty = true;
         self.changed(true);
+        self.phones.tell(None);
         Ok(true)
     }
 
@@ -946,14 +963,14 @@ impl Server {
 mod tests {
     use super::*;
 
-    struct Desk {
+    pub(super) struct Desk {
         _dir: tempfile::TempDir,
-        clip: Arc<Clipboard>,
+        pub clip: Arc<Clipboard>,
         rx: mpsc::UnboundedReceiver<Frame>,
     }
 
     /// 켜진 클립보드와, 비어 있는 채로 붙은 도우미
-    fn desk() -> Desk {
+    pub(super) fn desk() -> Desk {
         let dir = tempfile::tempdir().unwrap();
         let clip = Clipboard::new(dir.path().into(), None, "내 컴퓨터".into(), broadcast::channel(64).0);
         assert!(!clip.touched(1), "켜기 전에는 읽지 않는다");
@@ -964,12 +981,12 @@ mod tests {
     }
 
     impl Desk {
-        fn copy(&self, text: &str) -> Result<bool> {
+        pub fn copy(&self, text: &str) -> Result<bool> {
             assert!(self.clip.touched(1));
             self.clip.captured(ClipCapture::Text { text: text.into(), html: None })
         }
 
-        fn put(&mut self) -> Option<ClipPut> {
+        pub fn put(&mut self) -> Option<ClipPut> {
             match self.rx.try_recv() {
                 Ok(Frame::Json(b)) => match serde_json::from_slice(&b).unwrap() {
                     ServerMessage::Event { event: Event::ClipboardPut { put } } => Some(put),
@@ -979,7 +996,7 @@ mod tests {
             }
         }
 
-        fn list(&self) -> Vec<Clip> {
+        pub fn list(&self) -> Vec<Clip> {
             match self.clip.list("", false, 0, 0).unwrap() {
                 Response::Clips { clips, .. } => clips,
                 r => panic!("{r:?}"),
@@ -988,7 +1005,7 @@ mod tests {
 
         /// 다른 컴퓨터가 `age` ms 전에 복사한 글이 왔다
         fn arrive(&self, seq: u64, text: &str, age: u64) {
-            let content = ClipContent { kind: ClipKind::Text, print: files::text_print(text), text: text.into(), text_part: None, html: None, png: None, files: vec![] };
+            let content = ClipContent { kind: ClipKind::Text, print: files::text_print(text), text: text.into(), text_part: None, html: None, png: None, files: vec![], from: None };
             let entry = ClipEntry { origin: "other".into(), seq, clock: 100 + seq, age, change: ClipChange::Copy { content, pin: None } };
             self.clip.receive("n1", &ClipSync { me: "other".into(), entries: vec![entry], have: [("other".into(), seq)].into(), ..ClipSync::default() }).unwrap();
         }

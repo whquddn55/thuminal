@@ -58,6 +58,10 @@ public class MainActivity extends Activity {
 
     /** FCM 등록 토큰 (Firebase 설정 없이 빌드했으면 null) */
     private volatile String fcm;
+    /** 이 앱 안에서 복사한 것도 PC 로 보낸다 */
+    private final ClipboardManager.OnPrimaryClipChangedListener copied = () -> {
+        if (hasWindowFocus()) Clips.meet(this);
+    };
 
     @Override
     protected void onCreate(Bundle state) {
@@ -68,6 +72,8 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             for (Hosts.Host h : Hosts.list(this)) Hosts.syncPeers(this, h.url);
         }).start();
+        ClipboardManager cm = getSystemService(ClipboardManager.class);
+        if (cm != null) cm.addPrimaryClipChangedListener(copied);
         if (handle(getIntent())) return;
         if (Hosts.list(this).size() == 1) showWeb(Hosts.list(this).get(0).url, 0);
         else showHome(null, null);
@@ -90,6 +96,13 @@ public class MainActivity extends Activity {
             // 컴퓨터 화면이면 연결이 살아 있는지 보게 한다 (백그라운드 동안 끊긴 연결을 기다리지 않고 바로 다시 붙는다)
             else web.evaluateJavascript("window.thuminalResume && thuminalResume()", null);
         }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        // 클립보드는 초점을 얻은 뒤에야 보인다
+        if (focus) Clips.meet(this);
     }
 
     @Override
@@ -133,6 +146,7 @@ public class MainActivity extends Activity {
         if (FirebaseApp.getApps(this).isEmpty()) return;
         FirebaseMessaging.getInstance().getToken().addOnSuccessListener(t -> {
             fcm = t;
+            Hosts.prefs(this).edit().putString(Hosts.KEY_FCM, t).apply();
             new Thread(() -> Hosts.registerAll(this, t, false)).start();
         });
     }
@@ -348,11 +362,42 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (web != null) web.destroy();
+        ClipboardManager cm = getSystemService(ClipboardManager.class);
+        if (cm != null) cm.removePrimaryClipChangedListener(copied);
         super.onDestroy();
     }
 
+    /** 두 화면이 함께 쓰는 앱 기능: 클립보드 공유 */
+    private class Common {
+        /** {@link Clips#state} */
+        @JavascriptInterface
+        public String clipState() {
+            return Clips.state(MainActivity.this);
+        }
+
+        /** 이 폰과 PC 의 클립보드를 함께 쓸지. PC 들에도 신호를 보낼지 알린다 */
+        @JavascriptInterface
+        public void setClip(boolean on) {
+            Clips.setOn(MainActivity.this, on);
+            String t = fcm;
+            if (t != null) new Thread(() -> Hosts.registerAll(MainActivity.this, t, false)).start();
+        }
+
+        /** 처음 안내를 보았다 */
+        @JavascriptInterface
+        public void clipTold() {
+            Clips.told(MainActivity.this);
+        }
+
+        /** 빠른 설정에 [PC로 보내기]를 넣을지 묻는다 */
+        @JavascriptInterface
+        public void addClipTile() {
+            runOnUiThread(() -> ClipTile.offer(MainActivity.this));
+        }
+    }
+
     /** 첫 화면이 부르는 앱 기능 (window.ThuminalHome) */
-    private class Home {
+    private class Home extends Common {
         @JavascriptInterface
         public String hosts() {
             return Hosts.json(MainActivity.this).toString();
@@ -496,7 +541,7 @@ public class MainActivity extends Activity {
     }
 
     /** 웹 화면이 부르는 앱 기능 (window.ThuminalApp) */
-    private class Bridge {
+    private class Bridge extends Common {
         /** 클립보드 글. WebView 의 navigator.clipboard 는 권한 창 없이 막힌다 */
         @JavascriptInterface
         public String clipboardText() {

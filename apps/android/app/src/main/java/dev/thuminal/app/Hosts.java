@@ -37,6 +37,8 @@ final class Hosts {
     private static final String KEY_HOSTS = "hosts";
     /** 컴퓨터마다 마지막으로 맡긴 FCM 토큰: "push:<origin>" */
     private static final String KEY_PUSHED = "push:";
+    /** 이 폰의 FCM 토큰. 클립보드를 보낼 때 어느 폰인지 알린다 */
+    static final String KEY_FCM = "fcm";
     /** 사용자가 지운 컴퓨터 주소들 */
     private static final String KEY_REMOVED = "removed";
     /** 컴퓨터마다 `/api/peers` 를 마지막으로 물은 때. 첫 화면은 5초마다 요약을 받지만 이것은 드물게 묻는다 */
@@ -205,7 +207,7 @@ final class Hosts {
             }
             int code = c.getResponseCode();
             InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
-            return new Reply(code, in == null ? "" : read(in));
+            return new Reply(code, read(in));
         } catch (Exception e) {
             return new Reply(0, String.valueOf(e.getMessage()));
         } finally {
@@ -213,7 +215,8 @@ final class Hosts {
         }
     }
 
-    private static String read(InputStream in) throws java.io.IOException {
+    static String read(InputStream in) throws java.io.IOException {
+        if (in == null) return "";
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;
@@ -328,15 +331,23 @@ final class Hosts {
         String origin = originOf(url);
         if (fcm == null || origin == null) return;
         String key = KEY_PUSHED + origin;
-        if (!force && fcm.equals(prefs(c).getString(key, null))) return;
+        // 클립보드 신호를 받을지도 함께 맡긴다. 그것을 모르는 옛 데몬이면 다르게 적어 두어 다음에 다시 맡긴다
+        boolean clip = Clips.on(c);
+        if (!force && (fcm + "|" + clip).equals(prefs(c).getString(key, null))) return;
         String body;
         try {
-            body = new JSONObject().put("fcm", fcm).put("host", origin).put("on", true).toString();
+            body = new JSONObject().put("fcm", fcm).put("host", origin).put("on", true).put("clip", clip).toString();
         } catch (JSONException e) {
             return;
         }
         Reply r = request("POST", origin + "/api/push?token=" + tokenOf(url), body);
-        if (r.code == 200) prefs(c).edit().putString(key, fcm).apply();
+        if (r.code != 200) return;
+        boolean known = false;
+        try {
+            known = new JSONObject(r.body).has("clip");
+        } catch (JSONException ignored) {
+        }
+        prefs(c).edit().putString(key, known ? fcm + "|" + clip : fcm).apply();
     }
 
     static void registerAll(Context c, String fcm, boolean force) {

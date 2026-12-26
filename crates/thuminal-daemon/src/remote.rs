@@ -39,6 +39,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
+use crate::clipboard::FromPhone;
 use crate::screen::RemotePeer;
 use crate::server::Server;
 use crate::session::now_ms;
@@ -52,6 +53,8 @@ const SEND_STALL: Duration = Duration::from_secs(60);
 
 /// thuminal 클라이언트가 붙이는 머리. 웹 페이지는 다른 주소로 보내는 요청에 이런 머리를 마음대로 붙이지 못한다
 pub const CLIENT_HEADER: &str = thuminal_protocol::CLIENT_HEADER;
+/// 클립보드를 준 폰의 FCM 토큰. 그 폰에는 신호를 되돌려 보내지 않는다
+const PHONE_HEADER: &str = "x-thuminal-phone";
 /// 같은 Tailscale 계정 기기로 붙은 연결의 기기 id 앞부분 (뒤는 Tailscale 기기 id)
 const NODE: &str = "node:";
 /// 공용 토큰으로 붙은 연결의 기기 id (예전 기기 토큰은 그 기기 id 를 쓴다)
@@ -626,6 +629,7 @@ fn router(server: Arc<Server>) -> Router {
         .route("/api/fonts", get(fonts))
         .route("/api/font/{id}", get(font))
         .route("/api/file", get(worktree_file))
+        .route("/api/clip", get(newest_clip).post(clip_from_phone))
         .route("/api/clip/{hash}", get(clip))
         .route("/api/push", axum::routing::post(push_register))
         .route("/api/summary", get(summary))
@@ -773,19 +777,24 @@ struct PushBody {
     host: String,
     #[serde(default = "yes")]
     on: bool,
+    /// 클립보드 신호도 받는다
+    #[serde(default)]
+    clip: bool,
 }
 
 fn yes() -> bool {
     true
 }
 
-/// 폰 앱이 알림 받을 FCM 토큰을 맡긴다 (push.rs). 이 컴퓨터가 보낼 수 있는지(서비스 계정 키가 있는지) 돌려준다
-async fn push_register(State(server): State<Arc<Server>>, _: Caller, axum::Json(b): axum::Json<PushBody>) -> Response {
+/// 폰 앱이 알림 받을 FCM 토큰을 맡긴다 (push.rs). 이 컴퓨터가 보낼 수 있는지(서비스 계정 키가 있는지)와, 클립보드 신호를
+/// 보낼지 돌려준다. 옛 데몬은 `clip` 을 돌려주지 않아 앱이 나중에 다시 맡긴다
+async fn push_register(State(server): State<Arc<Server>>, caller: Caller, axum::Json(b): axum::Json<PushBody>) -> Response {
     if b.fcm.is_empty() || b.fcm.len() > 4096 {
         return (StatusCode::BAD_REQUEST, "토큰이 비었어요").into_response();
     }
-    server.remote.push.register(&b.fcm, &b.host, b.on);
-    axum::Json(serde_json::json!({ "push": server.remote.push.configured() })).into_response()
+    let clip = b.clip && caller.account;
+    server.remote.push.register(&b.fcm, &b.host, b.on, clip);
+    axum::Json(serde_json::json!({ "push": server.remote.push.configured(), "clip": clip })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -969,6 +978,96 @@ async fn clip(State(server): State<Arc<Server>>, caller: Caller, UrlPath(hash): 
         Ok(("application/octet-stream", size, read))
     })
     .await
+}
+
+/// 폰이 클립보드에 넣을 가장 최근 것 (clipboard/phone.rs). 같은 계정 기기에만 준다
+async fn newest_clip(State(server): State<Arc<Server>>, caller: Caller) -> Response {
+    if !caller.account {
+        return unauthorized();
+    }
+    let body = tokio::task::spawn_blocking(move || server.clipboard.newest_for_phone()).await.unwrap_or_default();
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response()
+}
+
+#[derive(Deserialize)]
+struct PhoneClip {
+    /// 폰 이름
+    #[serde(default)]
+    name: String,
+    /// 파일이면 `[["이름", 크기], …]` JSON. 본문은 그 차례로 이어 붙인 내용이다. 없으면 본문이 글이다
+    files: Option<String>,
+}
+
+/// 폰이 복사한 것을 준다. 공유가 꺼져 있으면 409 라 폰이 다른 컴퓨터에 준다
+async fn clip_from_phone(State(server): State<Arc<Server>>, caller: Caller, Query(q): Query<PhoneClip>, headers: HeaderMap, body: axum::body::Body) -> Response {
+    if !caller.account {
+        return unauthorized();
+    }
+    let clip = &server.clipboard;
+    if let Err(e) = clip.open_to_phones() {
+        return (StatusCode::CONFLICT, e).into_response();
+    }
+    let dir = match clip.inbox() {
+        Ok(d) => d,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    };
+    let sender = headers.get(PHONE_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let done = match receive_clip(&dir, q.files.as_deref(), body, clip.phone_max()).await {
+        Ok(what) => {
+            let clip = clip.clone();
+            tokio::task::spawn_blocking(move || clip.from_phone(what, &q.name, &sender)).await.unwrap_or_else(|e| Err(e.to_string()))
+        }
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    match done {
+        Ok(key) => axum::Json(serde_json::json!({ "key": key })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// 본문을 `dir` 에 받는다. 이름은 폰의 다른 앱이 지은 것이라 걸러 쓰고, 이름이 겹쳐도 되게 하나씩 다른 폴더에 둔다
+async fn receive_clip(dir: &Path, files: Option<&str>, body: axum::body::Body, max: u64) -> Result<FromPhone, String> {
+    use std::io::Write;
+    const TOO_BIG: &str = "너무 커서 보내지 못했어요";
+    let broken = |e: &dyn std::fmt::Display| format!("내용을 다 받지 못했어요: {e}");
+    let mut body = body.into_data_stream();
+    let Some(files) = files else {
+        let mut text = Vec::new();
+        while let Some(chunk) = body.next().await {
+            text.extend_from_slice(&chunk.map_err(|e| broken(&e))?);
+            if text.len() as u64 > max {
+                return Err(TOO_BIG.into());
+            }
+        }
+        return String::from_utf8(text).map(FromPhone::Text).map_err(|e| broken(&e));
+    };
+    let files: Vec<(String, u64)> = serde_json::from_str(files).map_err(|e| broken(&e))?;
+    if files.is_empty() || files.len() > 1000 {
+        return Err("한 번에 보낼 수 있는 파일은 1000개까지예요".into());
+    }
+    if files.iter().try_fold(0u64, |a, f| a.checked_add(f.1)).is_none_or(|n| n > max) {
+        return Err(TOO_BIG.into());
+    }
+    let mut paths = Vec::new();
+    let mut rest = axum::body::Bytes::new();
+    for (i, (name, size)) in files.into_iter().enumerate() {
+        let at = dir.join(i.to_string());
+        std::fs::create_dir(&at).map_err(|e| broken(&e))?;
+        let path = at.join(thuminal_protocol::filename::safe_file_name(&name, cfg!(windows)));
+        let mut out = std::fs::File::create(&path).map_err(|e| broken(&e))?;
+        let mut left = size;
+        while left > 0 {
+            if rest.is_empty() {
+                rest = body.next().await.ok_or_else(|| broken(&"중간에 끊겼어요"))?.map_err(|e| broken(&e))?;
+            }
+            let part = rest.split_to(rest.len().min(left.min(usize::MAX as u64) as usize));
+            out.write_all(&part).map_err(|e| broken(&e))?;
+            left -= part.len() as u64;
+        }
+        paths.push(path);
+    }
+    Ok(FromPhone::Files(paths))
 }
 
 /// 내용을 낸다. `Range` 를 받으면 그 구간만(최대 `MAX_READ_BYTES`) 206 으로 낸다.
