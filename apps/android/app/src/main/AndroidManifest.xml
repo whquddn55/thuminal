@@ -23,7 +23,7 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize|uiMode"
             android:exported="true"
-            android:launchMode="singleTask"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -37,6 +37,13 @@
                 <data android:scheme="thuminal" />
             </intent-filter>
         </activity>
+
+        <!-- 원격 제어: 컴퓨터의 화면을 보고 조작한다 -->
+        <activity
+            android:name=".ScreenActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize|uiMode"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
 
         <!-- 데몬이 FCM 으로 보낸 알림을 받아 그린다 -->
         <service

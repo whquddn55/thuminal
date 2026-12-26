@@ -23,6 +23,7 @@ thuminal-clipboard.workspace = true
 thuminal-codec-openh264.workspace = true
 thuminal-protocol.workspace = true
 thuminal-screen-core.workspace = true
+thuminal-screen-link.workspace = true
 thuminal-tailnet.workspace = true
 tokio.workspace = true
 tracing.workspace = true

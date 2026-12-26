@@ -26,6 +26,8 @@ android {
         targetSdk 35
         versionCode major * 10000 + minor * 100 + patch
         versionName appVersion
+        // 원격 제어의 Rust 라이브러리를 만드는 것만 넣는다 (scripts/build-android-native.sh). x86_64 는 에뮬레이터용이다
+        ndk { abiFilters "arm64-v8a", "x86_64" }
     }
 
     signingConfigs {

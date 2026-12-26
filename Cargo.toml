@@ -25,6 +25,7 @@ thuminal-workspace = { path = "crates/thuminal-workspace" }
 thuminal-vcs-git = { path = "crates/thuminal-vcs-git" }
 thuminal-ipc = { path = "crates/thuminal-ipc" }
 thuminal-screen-core = { path = "crates/thuminal-screen-core" }
+thuminal-screen-link = { path = "crates/thuminal-screen-link" }
 thuminal-screen-x11 = { path = "crates/thuminal-screen-x11" }
 thuminal-screen-wayland = { path = "crates/thuminal-screen-wayland" }
 thuminal-screen-service = { path = "crates/thuminal-screen-service" }

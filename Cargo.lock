@@ -7098,6 +7098,7 @@ dependencies = [
  "thuminal-protocol",
  "thuminal-pty-portable",
  "thuminal-screen-core",
+ "thuminal-screen-link",
  "thuminal-screen-macos",
  "thuminal-screen-service",
  "thuminal-screen-wayland",
@@ -7116,6 +7117,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "thuminal-screen-android"
+version = "0.4.3"
+dependencies = [
+ "jni 0.22.4",
+ "ndk",
+ "ndk-sys",
+ "serde",
+ "serde_json",
+ "thuminal-screen-core",
+ "thuminal-screen-link",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "thuminal-screen-core"
 version = "0.4.3"
 dependencies = [
@@ -7129,6 +7145,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "thuminal-protocol",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "thuminal-screen-link"
+version = "0.4.3"
+dependencies = [
+ "thuminal-client",
  "thuminal-protocol",
  "tokio",
  "tracing",

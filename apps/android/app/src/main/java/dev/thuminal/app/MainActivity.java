@@ -276,6 +276,11 @@ public class MainActivity extends Activity {
         return frame;
     }
 
+    private void openScreen(String url) {
+        Hosts.Host h = Hosts.find(this, Hosts.originOf(url));
+        ScreenActivity.start(this, url, h != null ? h.name : Hosts.defaultName(url));
+    }
+
     private void scan() {
         GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build();
         GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(this, options);
@@ -441,6 +446,12 @@ public class MainActivity extends Activity {
             }).start();
         }
 
+        /** 그 컴퓨터의 화면을 보고 조작한다 */
+        @JavascriptInterface
+        public void remote(String url) {
+            runOnUiThread(() -> openScreen(url));
+        }
+
         /** 그 컴퓨터 이름을 바꾼다. 끝나면 onRenamed(오류 글 또는 null) */
         @JavascriptInterface
         public void rename(String url, String name) {
@@ -511,6 +522,14 @@ public class MainActivity extends Activity {
                 if (url != null) Hosts.remove(MainActivity.this, url);
                 if (web != null) web.clearCache(false);
                 showHome(null, null);
+            });
+        }
+
+        /** 지금 컴퓨터의 화면을 보고 조작한다 */
+        @JavascriptInterface
+        public void remoteControl() {
+            runOnUiThread(() -> {
+                if (current != null) openScreen(current);
             });
         }
 

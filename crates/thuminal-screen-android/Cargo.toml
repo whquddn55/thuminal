@@ -1,0 +1,23 @@
+[package]
+name = "thuminal-screen-android"
+description = "안드로이드 앱의 원격 제어: 연결은 PC 의 창과 같은 코드, 영상은 폰의 하드웨어 디코더, 자바와는 JSON 으로 말한다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thuminal-screen-core.workspace = true
+thuminal-screen-link.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+ndk = { version = "0.9", default-features = false, features = ["media", "api-level-30"] }
+ndk-sys = "0.6"

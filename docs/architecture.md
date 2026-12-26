@@ -38,6 +38,7 @@ crates/thuminal-daemon (thuminald)
 
 crates/thuminal-screen (원격 제어 · 클립보드. host = 화면을 내는 도우미, clipboard = 클립보드 도우미. 둘 다 데몬이 띄운다. view = 보는 창, 앱 · CLI 가 띄운다)
       ├─ crates/thuminal-screen-core     (와이어, QUIC, 화면 잡기 · 입력 · 코덱 인터페이스)
+      ├─ crates/thuminal-screen-link     (상대 데몬에서 표 받기. 보는 창과 안드로이드 앱이 같이 쓴다)
       ├─ crates/thuminal-screen-x11      (X11 화면 잡기 · 입력 어댑터. Windows · macOS 는 -windows · -macos)
       ├─ crates/thuminal-screen-wayland  (Wayland 어댑터: 포털 + PipeWire)
       ├─ crates/thuminal-screen-service  (잠금 화면까지 보는 권한 높은 도우미. 권한을 다루는 코드는 여기만 둔다)
@@ -45,6 +46,8 @@ crates/thuminal-screen (원격 제어 · 클립보드. host = 화면을 내는 �
       ├─ crates/thuminal-codec-vaapi     (Linux 그래픽 카드로 만드는 H.264. 안 되면 소프트웨어로)
       ├─ crates/thuminal-clipboard       (클립보드 인터페이스. 어댑터는 -x11 · -windows · -macos)
       └─ crates/thuminal-audio-{opus,pulse,cpal}  (소리 코덱, Linux 소리 잡기 · 틀기, macOS · Windows 소리 틀기)
+
+crates/thuminal-screen-android  (안드로이드 앱의 원격 제어. -screen-core 와 -screen-link 를 폰 디코더 · 자바에 잇는다)
 
 crates/thuminal-tailnet  (`tailscale status` 읽기. 데몬은 같은 계정인지, 보는 창은 직접 연결인지 본다)
 
@@ -221,6 +224,8 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
 - **macOS 한/영**: 받는 맥은 입력 소스를 억지로 고르지 않고 그 맥의 전환 단축키(`com.apple.symbolichotkeys` 60 · 61)를 읽어 그대로 누른 뒤 소스가 바뀔 때까지(1초까지, 보통 0.1초) 다음 글자를 세워 둔다. 단축키를 이루는 이벤트는 20ms 씩 띄운다. 몰아서 넣으면 바뀐 소스가 0.1초 안에 저절로 되돌아간다 (`keys.rs` `APART`). 사용자가 그 단축키를 꺼 뒀으면 한 번 누를 동안만 켠다 (`source.rs` `Lent`). `TISSelectInputSource` 는 다른 앱이 앞에 있으면 메뉴 막대만 바꾸고 글자는 옛 소스로 들어가서, 단축키로 바뀌지 않을 때만 마지막으로 쓴다. macOS 가 드물게 단축키를 흘리므로 1초 안에 바뀌지 않으면 한 번 더 누르고, 앞의 것이 늦게 들어 도로 뒤집혔으면 다시 누른다 (`strike`). 이전 소스(60)와 다음 소스(61)를 섞어 누르지는 않는다. 보내는 맥은 전환이 키로 오지 않으므로(⌃Space 는 시스템이 먹고 CapsLock · 🌐 는 입력 소스만 바뀐다) 전환 단축키와 입력 소스 변경을 둘 다 보고 한/영 키로 바꿔 보낸다 (`screen-macos/src/source.rs`, `screen/src/view/hangul.rs`). 누르고 있는 키의 되풀이와 화살표 · F키의 장식 플래그도 받는 쪽이 만든다. macOS 는 넣은 이벤트에 붙여 주지 않는다 (`keys.rs`).
 - **Windows 화면**은 셋 가운데 첫 장이 제때 오는 길로 잡는다 (`screen-windows/src/capture/`): Windows Graphics Capture → DXGI Desktop Duplication → GDI. WGC 는 노란 테두리를 끌 수 있는 Windows 에서만 쓰고, GPU 가 없는 VM 에서는 GDI 를 먼저 쓴다. 해상도가 바뀌거나 드라이버가 다시 시작돼 끊기면 다시 연다. WGC 는 GPU 를 잃은 채 다음 장을 받으면 `GraphicsCapture.dll` 이 프로세스를 죽이므로, 잃었다는 알림을 따로 지켜보다가 바로 닫는다 (`wgc.rs` `Guard`). 그래도 드물게 죽는데(CI 에서 74번 가운데 3번), 보는 창이 8초쯤 뒤에 알고 다시 연결하면 데몬이 도우미를 새로 띄운다. 그림은 D3D11 텍스처째 인코더로 가고 HDR 은 SDR 로 바꾼다. `THUMINAL_SCREEN_CAPTURE=wgc|dxgi|gdi` 로 길을 정해 볼 수 있다.
 - **Windows 코덱**은 Media Foundation 의 하드웨어 인코더를 먼저 쓴다 (`src/codec/`). 드라이버가 된다고 하는 것을 믿지 않고 진짜 화면 몇 장으로 써 본 뒤 고르며, 도중에 오류가 나면 새로 고른다. 화면이 있는 GPU → 다른 GPU → OpenH264 차례다. 디코더도 내장 견본이 풀린 것만 된다고 알린다. `THUMINAL_SCREEN_CODEC=cpu` 이면 하드웨어를 쓰지 않는다.
+- **글자 그대로 넣기** (와이어 `Text`, `Can.text`): 폰 자판은 물리 키가 없고 다 만든 글자를 내놓으므로, 상대의 자판 배열이나 한/영 상태와 상관없이 글자를 넣는다. macOS 는 `CGEventKeyboardSetUnicodeString`, Windows 는 `KEYEVENTF_UNICODE`, X11 은 빈 키코드에 그 글자를 잠시 붙여 친다. 못 받는 상대(0.4.3 이하 · Wayland)에는 두벌식 자리로 풀어 키로 보낸다 (`screen-core/src/typing.rs`). 이때는 상대가 한글 상태여야 해 폰의 키 줄에 한/영이 있다.
+- **안드로이드 폰에서 보기** (`apps/android` `ScreenActivity`, `crates/thuminal-screen-android`): 웹 화면은 http 라 WebCodecs 를 쓸 수 없어 WebView 가 아니라 네이티브 화면으로 만든다. 연결 · 와이어는 PC 의 창과 같은 Rust 코드이고, 영상은 폰의 하드웨어 디코더(MediaCodec)가 `SurfaceView` 에 바로 그린다. 자바와는 JSON 두 갈래(`session.rs` 의 `Say` · `Tell`)로만 말하고 자바가 소식을 기다려 읽는다. 모니터는 하나씩 본다. 화면을 떠나면 연결을 끊고 돌아오면 다시 붙는다. 손짓은 `ScreenStage` 가 마우스로 바꾼다: 처음은 터치패드 방식(끌면 포인터 이동, 톡 치면 클릭, 톡 치고 끌면 끌기)이고 메뉴에서 직접 터치로 바꾼다. 길게 누르기 · 두 손가락 톡은 오른쪽 클릭, 두 손가락 끌기는 휠, 벌리기는 확대다. 자판은 보이지 않는 칸 `ScreenKeys` 가 받아 다 만든 글자만 보낸다. 소리 · 파일은 없다. 폰을 PC 에서 보는 것도 없다.
 - **Windows 키보드**: 보는 창에 포커스가 있으면 저수준 훅으로 키를 모두 받아 Alt+Tab · Win · Alt+F4 · Ctrl+Esc 도 넘긴다 (`src/keygrab.rs`). Win+L 과 Ctrl+Alt+Del 은 Windows 가 프로그램에 주지 않는다. 같은 프로세스가 raw input 을 등록하면 훅이 불리지 않아 winit 의 장치 이벤트를 끈다. 관리자 권한으로 뜬 창에는 사용자 권한 도우미가 입력을 넣지 못하고 까닭을 알린다.
 - **Windows 방화벽**: 보통은 Tailscale 이 제 주소로 오는 것을 모두 받는 규칙(`Tailscale-In`)을 넣어 두어 된다. 그래도 Windows 가 처음 문을 여는 프로그램을 보고 물을 수 있고, 답할 때까지(또는 취소하면) 그 실행 파일을 막는 규칙이 이긴다. 설치본은 사용자 권한으로 깔려 규칙을 저절로 넣지 못하므로, 권한 목록의 [허용하기]가 관리자 승인을 한 번 받아 데몬(TCP)과 도우미(UDP)의 규칙을 받는 것으로 바꾼다 (`screen_access` `ask: inbound` → `thuminal-screen service allow-inbound`, `thuminal-screen-service/src/inbound.rs`).
 - **처음 설정 창** (`ui/src/Setup.tsx`): 데스크톱 앱이 처음 켜질 때 한 번(`localStorage` `thuminal.setup-seen`) 뜬다. 내 기기끼리 쓰는 기능(원격 접속 · 자동 등록 · 원격 제어 허용 · 클립보드 공유)의 스위치와 이 컴퓨터에서 허용할 권한을 한곳에 보인다. 기능은 켠 채로 시작한다: 원격 접속과 클립보드 공유는 정한 적이 없으면 앱이 켜고(`turnOnDefaults`), 나머지는 기본이 켜짐이다. 데몬의 기본값은 꺼짐으로 둔다 (시험 · CLI 로 띄운 데몬이 포트를 열지 않게). 개발 앱도 켜지 않는다. Windows 잠금 화면 제어는 관리자 승인이 있어야 해 스위치만 보인다.

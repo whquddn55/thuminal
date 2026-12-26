@@ -233,6 +233,7 @@ function AppMenu({
       <DropdownMenuContent align="end" className="min-w-44">
         {before}
         {before && <DropdownMenuSeparator />}
+        {appBridge()?.remoteControl && <DropdownMenuItem onSelect={() => appBridge()?.remoteControl?.()}>원격 제어</DropdownMenuItem>}
         {clipboard && <DropdownMenuItem onSelect={() => go({ kind: "clips" })}>클립보드 기록</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => go({ kind: "settings" })}>설정</DropdownMenuItem>
         {inApp && <DropdownMenuItem onSelect={() => go({ kind: "settings", page: "about" })}>업데이트 확인</DropdownMenuItem>}

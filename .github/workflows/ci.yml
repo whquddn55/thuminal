@@ -1,4 +1,4 @@
-# 세 OS 에서 Rust 시험을 돌리고, 화면 쪽은 typecheck · vitest · 웹 빌드를, 안드로이드 앱은 컴파일을 한다
+# 세 OS 에서 Rust 시험을 돌리고, 화면 쪽은 typecheck · vitest · 웹 빌드를, 안드로이드 앱은 APK 까지 만들어 본다
 name: CI
 
 on:
@@ -80,5 +80,9 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - run: ./gradlew -q compileReleaseJavaWithJavac
-        working-directory: apps/android
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      # 원격 제어 라이브러리(Rust)까지 넣어 APK 를 만들어 본다. NDK 는 이 이미지에 깔려 있다
+      - run: scripts/build-android.sh

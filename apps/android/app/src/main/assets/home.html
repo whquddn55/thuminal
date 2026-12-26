@@ -599,6 +599,7 @@ function menuSheet(url) {
   sheet(`<h3>${esc(h.name)}</h3><p style="font-family:var(--mono)">${esc(h.origin.replace(/^https?:\/\//, ""))}${v ? ` · v${esc(v)}` : ""}</p>
     ${d && !d.push && app.notifyState() !== "none" ? `<p>이 컴퓨터는 폰으로 알림을 보내지 못해요.</p>` : ""}
     <button class="item press" data-act="open" data-url="${esc(url)}">열기</button>
+    <button class="item press" data-act="remote" data-url="${esc(url)}">원격 제어</button>
     <button class="item press" data-act="rename" data-url="${esc(url)}">이름 바꾸기</button>
     <button class="item danger press" data-act="ask-remove" data-url="${esc(url)}">목록에서 지우기</button>`);
 }
@@ -705,6 +706,10 @@ document.addEventListener("click", (e) => {
     }
     case "rename":
       renameSheet(url);
+      break;
+    case "remote":
+      closeSheet();
+      app.remote(url);
       break;
     case "ask-remove":
       removeSheet(url);

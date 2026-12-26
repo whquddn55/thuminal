@@ -49,7 +49,7 @@ public class PushService extends FirebaseMessagingService {
                 .setAction(ACTION_OPEN)
                 .putExtra(EXTRA_HOST, origin)
                 .putExtra(EXTRA_SESSION, session)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         int id = (origin + "#" + session).hashCode();
         PendingIntent pi = PendingIntent.getActivity(this, id, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String text = body.isEmpty() ? subtitle : subtitle + " · " + body;

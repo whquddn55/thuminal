@@ -22,6 +22,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
       # 이미 깔린 앱을 덮어 깔 수 있게 처음 앱을 만든 컴퓨터의 서명 키로 서명한다 (apps/android/app/build.gradle)
       - name: APK 만들기
         env:

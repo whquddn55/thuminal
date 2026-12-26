@@ -1,0 +1,13 @@
+[package]
+name = "thuminal-screen-link"
+description = "원격 제어를 보는 쪽이 상대 데몬에서 표를 받는 일. PC 의 창과 안드로이드 앱이 같이 쓴다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thuminal-client.workspace = true
+thuminal-protocol.workspace = true
+tokio.workspace = true
+tracing.workspace = true

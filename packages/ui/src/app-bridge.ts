@@ -6,6 +6,8 @@ export interface AppBridge {
   copyText(text: string): void;
   forget(): void;
   changeServer(): void;
+  /** 지금 컴퓨터의 화면을 보고 조작하는 화면을 연다 */
+  remoteControl?(): void;
   /** 테마 색(JSON)을 앱에 남긴다. 앱 첫 화면(home.html)이 같은 색으로 그린다 */
   setTheme?(json: string): void;
   /** 앱 버전과 새 버전: {"current":"0.1.11","latest":"0.1.12"} (새 버전이 없으면 latest 는 null) */

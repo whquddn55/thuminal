@@ -129,7 +129,7 @@ final class Updater {
                         s.fsync(out);
                     }
                     // 결과는 MainActivity 로 돌아온다 (handle). 설치 창이 필요하면 거기서 띄운다
-                    Intent back = new Intent(a, MainActivity.class).setAction(ACTION_STATUS);
+                    Intent back = new Intent(a, MainActivity.class).setAction(ACTION_STATUS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                     PendingIntent pend = PendingIntent.getActivity(a, 0, back, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                     s.commit(pend.getIntentSender());
                 }
