@@ -99,7 +99,10 @@
 
   /* 추가 · 메뉴 창 (아래에서 올라온다) */
   .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: none; }
-  .sheet { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; padding: 8px 16px 20px; display: none; }
+  /* 창이 열린 동안 뒤 화면은 움직이지 않는다. 내용이 길면 창 안에서만 스크롤한다 */
+  html:has(#overlay.open) { overflow: hidden; }
+  .scrim { touch-action: none; }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 88%; overflow-y: auto; overscroll-behavior: contain; background: var(--card); border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; padding: 8px 16px 20px; display: none; }
   .open .scrim, .open .sheet { display: block; }
   .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto 12px; }
   .sheet h3 { margin: 4px 0 4px; font-size: 17px; font-weight: 600; }
@@ -118,7 +121,7 @@
   .item:first-of-type { border-top: 0; }
   .item.danger { color: var(--failed); }
   .item .sub { margin-top: 4px; font-size: 12px; color: var(--muted); line-height: 1.4; }
-  .picks { max-height: 62vh; overflow-y: auto; margin: 6px 0 0; }
+  .picks { max-height: 62vh; overflow-y: auto; overscroll-behavior: contain; margin: 6px 0 0; }
   .pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; text-align: left; border-top: 1px solid var(--line); }
   .pick:first-child { border-top: 0; }
   .pick span:first-child { flex: 1; min-width: 0; font-size: 15px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -308,12 +311,20 @@ function ago(ms) {
   return `${d.getFullYear() === new Date().getFullYear() ? "" : `${d.getFullYear()}년 `}${d.getMonth() + 1}월 ${d.getDate()}일`;
 }
 
+/** 클립보드 공유: { on, told }. 옛 앱이면 null */
+function clipState() {
+  return app.clipState ? JSON.parse(app.clipState()) : null;
+}
+
 function render() {
   const b = [];
   if (error) b.push(`<div class="banner err"><span>${esc(error)}</span><button data-act="dismiss">닫기</button></div>`);
   const ns = app.notifyState();
   b.push(updateBanner());
   if (hosts.length && ns === "off") b.push(`<div class="banner info"><span>알림이 꺼져 있어요. 켜면 에이전트가 묻거나 일을 마쳤을 때 알려 줘요.</span><button data-act="notify">켜기</button></div>`);
+  const clip = clipState();
+  if (hosts.length && clip && !clip.told)
+    b.push(`<div class="banner info"><span>PC와 폰의 클립보드를 함께 써요. PC에서 복사하면 폰에 들어오고, 폰에서 복사한 것은 이 앱을 열거나 [PC로 복사]를 누르면 PC로 가요.</span><button data-act="clip-told">확인</button></div>`);
   $("banners").innerHTML = b.join("");
 
   if (!hosts.length) {
@@ -569,6 +580,9 @@ function settingsSheet() {
                 : "최신 버전이에요.";
   const notifyText =
     notify === "on" ? "에이전트가 묻거나 일을 마치면 알려요." : notify === "off" ? "알림이 꺼져 있어요." : "이 빌드에는 알림이 없어요.";
+  const clip = clipState();
+  // 다시 그려도 보던 자리를 지킨다
+  const top = settingsOpen ? $("sheet").scrollTop : 0;
   sheet(`<h3>설정</h3>
     <div class="item"><div>컴퓨터</div>
       ${hosts.map((h) => `<button class="pc-row press" data-act="menu" data-url="${esc(h.url)}"><span>${esc(h.name)}</span><span class="sub">${sums[h.origin]?.state === "ok" && !sums[h.origin].data.push && notify !== "none" ? "알림 못 보냄" : ""}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>`).join("")}
@@ -587,8 +601,16 @@ function settingsSheet() {
         ${notify === "off" ? `<button class="btn" data-act="notify">알림 켜기</button>` : ""}
         ${notify !== "none" ? `<button class="btn" data-act="open-notify">알림 설정 열기</button>` : ""}
       </div>
-    </div>`);
+    </div>
+    ${clip ? `<div class="item"><div>PC와 클립보드 함께 쓰기</div>
+      <div class="sub">${clip.on ? "PC에서 복사한 글과 이미지가 폰에 들어와요. 폰에서 복사한 것은 이 앱을 열 때 PC로 가고, 글 선택 메뉴의 [PC로 복사], 공유 → thuminal, 빠른 설정으로 바로 보낼 수도 있어요." : "꺼져 있어요. 글 선택 메뉴의 [PC로 복사]와 공유는 꺼도 쓸 수 있어요."}</div>
+      <div class="btns">
+        <button class="btn" data-act="clip" data-on="${clip.on ? "" : "1"}">${clip.on ? "끄기" : "켜기"}</button>
+        <button class="btn" data-act="clip-tile">빠른 설정에 추가</button>
+      </div>
+    </div>` : ""}`);
   settingsOpen = true;
+  $("sheet").scrollTop = top;
 }
 
 function menuSheet(url) {
@@ -681,6 +703,18 @@ document.addEventListener("click", (e) => {
       checkError = false;
       settingsSheet();
       app.checkUpdate();
+      break;
+    case "clip":
+      app.setClip(el.dataset.on === "1");
+      settingsSheet();
+      render();
+      break;
+    case "clip-told":
+      app.clipTold();
+      render();
+      break;
+    case "clip-tile":
+      app.addClipTile();
       break;
     case "open-notify":
       app.openNotifySettings();
