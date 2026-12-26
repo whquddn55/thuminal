@@ -86,3 +86,11 @@ plugins/claude-code/thuminal  ← claude 훅 → `thuminal agent report` → 데
 - 데몬의 연결마다 읽기 루프는 세션·배치 요청을 받은 차례대로 처리한다. git·파일처럼 오래 걸리는 요청은 `server.rs` `is_slow` 에 넣어 따로 돌린다 (안 그러면 같은 연결의 키 입력·붙기가 그 뒤에 줄을 선다).
 - **업데이트는 데몬 코드가 바뀐 때만 데몬을 다시 시작한다.** 기준은 앱 버전이 아니라 `thuminal_protocol::DAEMON_BUILD` 이고, Release 워크플로가 `daemon-build.json` 을 함께 올려 업데이트 확인(`update.rs`)이 새 버전의 빌드 id 와 떠 있는 데몬 빌드를 견줘 확인 창에 재시작 여부를 알린다. 데몬은 설치본 밖 `runtime/<빌드 id>/` 복사본으로 돌아 앱을 업데이트해도 산다 (`thuminal-client` `runtime.rs`. Windows 는 방화벽 허용이 이어지게 늘 `runtime/daemon/`). 다른 컴퓨터의 앱은 `thuminal --host <컴퓨터> update` 나 설정 → 원격 컴퓨터의 [업데이트]로 업데이트한다 (`daemon/src/app_update.rs`, 부 버전 33).
 - `libghostty-vt` 는 crates.io 판에 snapshot API 가 없어 git rev 를 고정해 쓴다 (`Cargo.toml`). 스크롤백 바이트 한도 기본값이 작아 엔진을 만들 때 풀어 준다.
+
+## 빌드와 용량 (이 PC)
+
+공통 규칙은 `~/.claude/CLAUDE.md` 에 있다.
+
+- Rust 중간 결과는 `target/` 이 아니라 USB 하드(`~/mnt/cache/cargo-build/<해시>`)에 쌓인다. 완성된 실행 파일은 그대로 `target/debug`, `target/release` 에 있다
+- `CARGO_TARGET_DIR` 를 바꾸지 않는다. 지금 위치는 `cargo metadata --no-deps --format-version 1 | jq -r .build_directory` 로 본다
+- JS 는 pnpm 만 쓴다
