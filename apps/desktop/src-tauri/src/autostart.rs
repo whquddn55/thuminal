@@ -146,8 +146,11 @@ mod os {
         format!("\"{}\"", app.display())
     }
 
+    fn other(e: impl std::fmt::Display) -> std::io::Error {
+        std::io::Error::other(e.to_string())
+    }
+
     pub fn set(app: Option<&Path>) -> std::io::Result<()> {
-        let other = |e: windows_registry::Error| std::io::Error::other(e.to_string());
         let run = CURRENT_USER.create(RUN).map_err(other)?;
         match app {
             Some(app) => run.set_string(NAME, entry(app)).map_err(other),
