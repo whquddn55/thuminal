@@ -90,6 +90,9 @@ public class MainActivity extends Activity {
         super.onResume();
         // 새 앱 버전이 있는지 본다 (6시간에 한 번). 있으면 첫 화면 · 웹 화면 설정이 알린다
         Updater.check(this, false, info -> runOnUiThread(() -> updateCall(info)));
+        // 켜 둔 사이에 켜지거나 업데이트된 컴퓨터에도 맡긴다 (이미 맡긴 곳은 건너뛴다)
+        String t = fcm;
+        if (t != null) new Thread(() -> Hosts.registerAll(this, t, false)).start();
         if (web != null) {
             web.onResume();
             if (current == null) web.evaluateJavascript("window.thuminalRefresh && thuminalRefresh()", null);
