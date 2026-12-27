@@ -245,7 +245,7 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
   - 앱을 업데이트해도 깔린 복사본은 그대로다. 말이 바뀌어 `thuminal_protocol::screen_service::VERSION` 이 다르면 `outdated` 로 알리고, 다시 켜면(승인 한 번) 바뀐다. **이 크레이트의 보안을 고쳤으면 말이 그대로여도 이 번호를 올린다.** 안 그러면 이미 켠 컴퓨터에 옛것이 남는다. 앱을 지우면 설치본이 승인을 받아 함께 지운다.
   - 막지 못하는 것: 이 컴퓨터의 프로그램이 같은 계정의 다른 컴퓨터에서 명령을 돌릴 수 있으면, 그 컴퓨터를 거쳐 이쪽의 승인 창을 누를 수 있다. 같은 계정의 기기끼리는 서로 믿는다.
   - 로그인하기 전 화면(부팅 직후)은 볼 수 없다. 데몬이 로그인한 뒤에 뜬다. 원격 데스크톱(RDP) 세션은 이 컴퓨터 앞의 세션이 아니라 사용자 권한 도우미를 쓴다.
-- 화면을 내보내고 보는 것은 세 OS 에서 모두 된다. macOS 와 Linux 의 잠금 화면은 아직 없다.
+- 화면을 내보내고 보는 것은 세 OS 에서 모두 된다. macOS 의 잠금 화면은 따로 깔 것 없이 사용자 권한 도우미로 보이고 암호도 칠 수 있다 (macOS 15 · 26 에서 확인, `-p thuminal-screen-macos --test lock`). 로그아웃한 로그인 창과, FileVault 를 켠 맥을 껐다 켠 직후는 도우미가 돌지 않아 안 된다. Linux 의 잠금 화면은 아직 없다.
 - 이 크레이트들은 데몬 빌드 id 에서 빼서(`thuminal-protocol/build.rs` `SKIP`) 화면 코드만 바뀐 업데이트로는 데몬을 다시 시작하지 않는다. 실행 파일은 데몬처럼 `runtime/<빌드 id>/` 복사본을 띄운다.
 - **시험**: `cargo test -p thuminal-screen-x11` 은 Xvfb 에 모니터 둘을 만들어 화면 · 좌표 · 키 · 해상도 · 소리를 본다. `-p thuminal-audio-pulse` 는 따로 띄운 소리 서버로 튼 소리를 잡아 본다. `-p thuminal-screen-wayland` 는 가짜 포털로 허용 · 거절 · 멈춤을 본다 (`dbus-daemon` 이 있어야 하고, 그림은 보지 않는다). 도우미가 볼 X 화면은 `THUMINAL_X11_DISPLAYS=91,92` 로 정할 수 있고, 비워 두면(`THUMINAL_X11_DISPLAYS=`) Wayland 만 본다. `cargo test -p thuminal-screen-macos` 의 `live` 는 자기 창을 띄워 잡고 그 창에 키 · 한글을 넣어 본다. 문서에 없는 `CGVirtualDisplay` 로 Retina 모니터를 하나 더 꽂아 배율 2 의 화소 · 자리 · 키와, 뺐다 꽂아도 이어지는지도 본다 (이 클래스는 시험에서만 쓴다). 포인터와 입력 소스를 움직이므로 CI 나 `THUMINAL_LIVE=1` 에서만 돈다. 브랜치 `feat/screen-macos*` · `feat/screen-windows*` 에 push 하면 `screen.yml` 이 그 OS 에서 이것들을 돌린다. 서비스를 실제로 까는 시험(`thuminal-screen-service/tests/installed`)은 사용자 암호와 정책까지 바꾸므로 CI 의 Windows 에서만 돈다. 컨테이너 하나를 tailnet 의 다른 기기로 삼아 잠금 화면을 풀고 승인 창에 답한다.
 

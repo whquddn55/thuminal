@@ -36,3 +36,8 @@ tracing-subscriber.workspace = true
 [[test]]
 name = "live"
 harness = false
+
+# 이 맥을 잠그고 풀지 않는다. THUMINAL_LOCK=1 일 때만 돈다
+[[test]]
+name = "lock"
+harness = false

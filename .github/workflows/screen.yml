@@ -170,6 +170,14 @@ jobs:
           lsappinfo info -only bundleid,name,ApplicationType "$(lsappinfo find pid=$pid)"
           sudo launchctl procinfo $pid | grep -i responsible
           kill $pid
+      # 이 VM 을 잠그고 풀지 않으므로 화면을 쓰는 시험 중 맨 끝에 둔다
+      - name: 맥 잠금 화면
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        env:
+          THUMINAL_LOCK: 1
+          THUMINAL_PROBE_DIR: ${{ github.workspace }}/target/screen-probe
+        run: cargo test -p thuminal-screen-macos --test lock
       - uses: actions/upload-artifact@v4
         if: always()
         with:
