@@ -4,6 +4,7 @@
 //! - `clipboard`: 데몬이 띄우는 다른 도우미. 이 컴퓨터의 클립보드를 읽고 쓴다.
 //! - `view`: 다른 컴퓨터의 화면을 보는 창. 앱의 [원격 제어] 와 `thuminal --host <이름> screen` 이 띄운다.
 //! - `service`(Windows): 잠금 화면까지 보게 하는 SYSTEM 서비스를 깔고 지우고 돌린다.
+//! - `virtual`(Linux): 모니터가 없을 때 가상 화면을 만드는 사용자 서비스를 켜고 끄고 돌린다.
 //! - `probe`: 이 컴퓨터에서 잡기 · 인코딩 · 풀기가 얼마나 빠른지 재어 글로 찍는다.
 //!
 //! 데몬 · 앱과 다른 프로세스라 여기가 죽어도 터미널은 산다.
@@ -22,6 +23,8 @@ mod probe;
 #[cfg(windows)]
 mod service;
 mod view;
+#[cfg(target_os = "linux")]
+mod virtual_screen;
 
 #[derive(Parser)]
 #[command(name = "thuminal-screen", version, about = "thuminal 원격 제어. 보통은 데몬과 앱이 알아서 띄운다.")]
@@ -63,6 +66,17 @@ enum Command {
     #[cfg(windows)]
     #[command(subcommand)]
     Service(service::Action),
+    /// 모니터가 없을 때 쓸 가상 화면
+    #[cfg(target_os = "linux")]
+    Virtual {
+        action: VirtualAction,
+        /// 데이터 폴더
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// `run` 이 다른 화면이 뜨기를 기다리는 초
+        #[arg(long, default_value_t = 20.0)]
+        settle: f32,
+    },
     /// 이 컴퓨터에서 보이는 모니터를 찍는다
     Monitors,
     /// 화면을 내보내는 데 필요한 OS 권한이 있는지 JSON 으로 찍는다. macOS 는 화면 기록 · 손쉬운 사용(`{"input":false,"screen":true}`),
@@ -92,6 +106,18 @@ enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     CheckEncoder,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum VirtualAction {
+    /// 상태를 JSON 으로 찍는다
+    Status,
+    /// 켠다. 부팅할 때마다 필요하면 만든다
+    On,
+    Off,
+    /// 필요한지 지켜보다가 만든다 (서비스가 돌린다)
+    Run,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -129,6 +155,8 @@ fn main() {
             adapters::run(|| host::run(paths))
         }
         Command::Clipboard { home } => adapters::run(|| clipboard::run(home.map(Paths::new).unwrap_or_else(Paths::default_home))),
+        #[cfg(target_os = "linux")]
+        Command::Virtual { action, home, settle } => virtual_screen(action, home.map(Paths::new).unwrap_or_else(Paths::default_home), settle),
         Command::Monitors => adapters::run(monitors),
         Command::Probe { save, seconds } => adapters::run(move || probe::run(save.as_deref(), std::time::Duration::from_secs_f32(seconds.clamp(0.2, 10.0)))),
         #[cfg(target_os = "linux")]
@@ -140,6 +168,18 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn virtual_screen(action: VirtualAction, paths: Paths, settle: f32) -> Result<(), String> {
+    let now = match action {
+        VirtualAction::Run => return virtual_screen::run(paths, std::time::Duration::from_secs_f32(settle.clamp(0.1, 600.0))),
+        VirtualAction::Status => virtual_screen::status(&paths.home),
+        VirtualAction::On => virtual_screen::set(&paths.home, true)?,
+        VirtualAction::Off => virtual_screen::set(&paths.home, false)?,
+    };
+    println!("{}", serde_json::to_string(&now).map_err(|e| e.to_string())?);
+    Ok(())
 }
 
 fn permissions(ask: Option<Grant>, out: Option<PathBuf>, need_screen: bool) -> Result<(), String> {

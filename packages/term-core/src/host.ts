@@ -34,6 +34,7 @@ import type {
   TailnetHost,
   RemoteStatus,
   ScreenLock,
+  VirtualScreen,
   ScreenStatus,
   RepoGroup,
   RepoIcon,
@@ -178,6 +179,13 @@ export class FileConflictError extends Error {
   }
 }
 
+/** 컴퓨터에 로그인하면 앱을 저절로 켜기. 데스크톱 껍데기만 둔다 */
+export interface AutostartApi {
+  /** 설치본이 아니면 null */
+  get(): Promise<boolean | null>;
+  set(on: boolean): Promise<boolean>;
+}
+
 /** 원격 접속 설정. 데몬이 원격 연결에서는 받지 않으므로 데스크톱 껍데기만 둔다 */
 export interface RemoteApi {
   status(): Promise<RemoteStatus>;
@@ -197,6 +205,9 @@ export interface RemoteApi {
   screenLock(): Promise<ScreenLock>;
   /** 이 컴퓨터에 관리자 승인 창이 뜨고, 답할 때까지 기다린다 */
   setScreenLock(on: boolean): Promise<ScreenLock>;
+  /** 모니터가 없을 때 쓸 가상 화면 (데몬 부 버전 `VIRTUAL_SCREEN_PROTOCOL_MINOR` 부터) */
+  virtualScreen(): Promise<VirtualScreen>;
+  setVirtualScreen(on: boolean): Promise<VirtualScreen>;
   /** 보고 있는 상대를 끊는다. id 를 비우면 모두 */
   kickScreen(id?: number): Promise<void>;
 }
@@ -531,6 +542,7 @@ export interface HostApi {
   readonly remote?: RemoteApi;
   /** 이 컴퓨터의 OS 권한 (데스크톱 껍데기의 로컬 데몬만) */
   readonly permissions?: PermissionsApi;
+  readonly autostart?: AutostartApi;
   /** 컴퓨터끼리 클립보드 공유 */
   readonly clipboard?: ClipboardApi;
   /** 원격 호스트 관리 (데스크톱 껍데기의 로컬 HostApi 만) */

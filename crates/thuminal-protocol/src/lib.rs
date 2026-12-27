@@ -51,7 +51,10 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 ///     `AppUpdateChanged` 이벤트), Windows 방화벽 허용 묻기 (`ScreenGrant::Inbound`)
 /// 34: 백그라운드 작업의 종류(`AgentInfo.background`: 서브에이전트 · 명령), 묻는 서브에이전트(`AgentInfo.asking_agent`),
 ///     훅 알림에 서브에이전트 id · claude 프로세스 번호 · 백그라운드 작업 목록 (`ReportAgent.agent_id` · `pid` · `background`, `Launch`)
-pub const PROTOCOL_MINOR: u32 = 34;
+/// 35: 모니터가 없을 때 쓸 가상 화면 (`GetVirtualScreen` · `SetVirtualScreen` 요청)
+pub const PROTOCOL_MINOR: u32 = 35;
+/// 가상 화면(`get_virtual_screen` · `set_virtual_screen` 요청) 부터
+pub const VIRTUAL_SCREEN_PROTOCOL_MINOR: u32 = 35;
 /// 앱 업데이트 부탁하기(`update_app` 요청)와 방화벽 허용 묻기 부터
 pub const APP_UPDATE_PROTOCOL_MINOR: u32 = 33;
 /// 원격 제어에 필요한 OS 권한 보기 · 묻기(`screen_access` 요청) 부터

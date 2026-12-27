@@ -38,6 +38,7 @@ thuminal-clipboard-x11.workspace = true
 thuminal-codec-vaapi.workspace = true
 thuminal-screen-wayland.workspace = true
 thuminal-screen-x11.workspace = true
+tokio = { workspace = true, features = ["process"] }
 x11-dl = "2.21"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]

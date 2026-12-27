@@ -50,6 +50,7 @@ import type {
   LineCount,
   OrcaScan,
   Permission,
+  AutostartApi,
   PermissionsApi,
   PermissionState,
   ProcessReport,
@@ -61,6 +62,7 @@ import type {
   RemoteStatus,
   ScreenAccess,
   ScreenLock,
+  VirtualScreen,
   ScreenStatus,
   RepoGroup,
   RepoIcon,
@@ -165,6 +167,7 @@ export class TauriHostApi implements HostApi {
   readonly remote?: RemoteApi;
   readonly updates?: UpdatesApi;
   readonly permissions?: PermissionsApi;
+  readonly autostart?: AutostartApi;
 
   /** hostId 를 비우면 로컬 데몬. 원격은 `hosts.forHost(id)` 로 만든다 */
   constructor(readonly hostId?: string) {
@@ -179,6 +182,10 @@ export class TauriHostApi implements HostApi {
           if (onProgress) progress.onmessage = onProgress;
           return invoke<void>("update_install", { progress });
         },
+      };
+      this.autostart = {
+        get: () => invoke<boolean | null>("autostart_get"),
+        set: (on) => invoke<boolean>("autostart_set", { on }),
       };
       // 알림은 앱에, 나머지는 원격 제어 도우미에 붙는 권한이라 데몬이 답한다
       this.permissions = {
@@ -213,6 +220,8 @@ export class TauriHostApi implements HostApi {
         allowScreen: (allowed) => this.req<ScreenStatus>({ type: "set_screen", allowed }, (r) => r.screen),
         screenLock: () => this.req<ScreenLock>({ type: "get_screen_lock" }, (r) => r.lock),
         setScreenLock: (on) => this.req<ScreenLock>({ type: "set_screen_lock", on }, (r) => r.lock),
+        virtualScreen: () => this.req<VirtualScreen>({ type: "get_virtual_screen" }, (r) => r.screen),
+        setVirtualScreen: (on) => this.req<VirtualScreen>({ type: "set_virtual_screen", on }, (r) => r.screen),
         kickScreen: (id) => this.req<void>({ type: "kick_screen", id: id ?? null }, () => undefined),
       };
     }

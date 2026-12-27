@@ -641,6 +641,36 @@ describe("처음 설정", () => {
     expect([clip.st.enabled, clip.clip.on]).toEqual([true, false]);
   });
 
+  it("자동 실행과 가상 화면은 한 번만 켜고, 끈 것은 다시 켜지 않는다", async () => {
+    const start = async (o: { headless?: boolean; minor?: number; keep?: boolean; auto?: boolean | null } = {}) => {
+      if (!o.keep) storage.clear();
+      const now = { auto: o.auto === undefined ? false : o.auto, screen: "off", asked: 0 };
+      const local = fakeHost(undefined, { sessions: [], worktrees: [], layouts: [] });
+      Object.assign(local.api, {
+        daemon: async () => ({ engine: "ghostty", version: "0.4.6", protocol: [1, o.minor ?? 35] }),
+        autostart: { get: async () => now.auto, set: async (on: boolean) => (now.auto = on) },
+        remote: {
+          status: async () => ({ enabled: false, decided: true }),
+          screen: async () => ({ watchers: [] }),
+          virtualScreen: async () => (now.asked++, { state: now.screen, headless: o.headless ?? true }),
+          setVirtualScreen: async (on: boolean) => ({ state: (now.screen = on ? "on" : "off"), headless: true }),
+        },
+        clipboard: { status: async () => ({ available: true, on: false, days: 30, devices: [] }) },
+      });
+      const root: Store.AppModel = new S.AppModel({ host: local.api, engines: {}, renderer: () => null, scrollback: 100, turnOnDefaults: true } as unknown as Store.AppModel["services"]);
+      await root.start({ gitStatus: false });
+      await flush();
+      return now;
+    };
+    expect(await start()).toMatchObject({ auto: true, screen: "on" });
+    // 켠 적이 있는데 꺼져 있으면 사용자가 끈 것이다
+    expect(await start({ keep: true })).toMatchObject({ auto: false, screen: "off" });
+    expect(await start({ headless: false }), "모니터가 있다").toMatchObject({ auto: true, screen: "off" });
+    expect(await start({ keep: true }), "모니터를 뺐다").toMatchObject({ screen: "on" });
+    expect(await start({ minor: 34 }), "옛 데몬에는 묻지 않는다").toMatchObject({ auto: true, asked: 0 });
+    expect(await start({ auto: null }), "설치본이 아니다").toMatchObject({ auto: null });
+  });
+
   it("개발 앱은 켜지 않는다", async () => {
     const { st, clip } = await fresh({ turnOnDefaults: false });
     expect([st.enabled, clip.on]).toEqual([false, null]);

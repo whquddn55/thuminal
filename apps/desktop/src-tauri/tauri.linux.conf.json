@@ -4,7 +4,8 @@
     "targets": ["deb", "appimage"],
     "linux": {
       "deb": {
-        "desktopTemplate": "linux/thuminal.desktop"
+        "desktopTemplate": "linux/thuminal.desktop",
+        "recommends": ["xvfb"]
       }
     }
   }

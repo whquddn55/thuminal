@@ -173,6 +173,18 @@ impl Drop for Fitted {
     }
 }
 
+/// 이 서버의 첫 모니터를 이 크기로 둔다. 놓으면 되돌린다
+pub struct Held(#[expect(dead_code, reason = "들고 있기만 한다")] Fitted);
+
+impl Held {
+    pub fn new(display: Display, width: u32, height: u32) -> Result<Self> {
+        let monitors = display.monitors()?;
+        let first = monitors.first().ok_or_else(|| ScreenError::Unavailable("모니터가 없어요".into()))?;
+        let name = crate::display::randr_name(first).to_string();
+        Fitted::new(display, &name, width, height).map(Self)
+    }
+}
+
 fn rate(m: &ModeInfo) -> u32 {
     m.dot_clock / (u32::from(m.htotal) * u32::from(m.vtotal)).max(1)
 }

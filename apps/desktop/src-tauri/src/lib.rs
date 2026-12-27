@@ -6,6 +6,7 @@
 //! 데몬은 로컬 하나와 원격 호스트 여럿이다 (`hosts.rs`). 데몬에 닿는 명령은 `host`(원격 호스트 id)를 받고,
 //! 없으면 로컬이다. 세션·칸 번호는 데몬마다 따로 세므로 붙기·이벤트 채널도 호스트마다 따로 둔다.
 
+mod autostart;
 mod browser;
 mod hosts;
 mod media;
@@ -853,6 +854,8 @@ pub fn run() {
             screen::screen_open,
             notify::notify,
             notify::set_badge,
+            autostart::autostart_get,
+            autostart::autostart_set,
             permissions::notify_permission,
             permissions::notify_ask,
             permissions::open_permission_settings,

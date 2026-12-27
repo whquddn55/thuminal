@@ -7005,6 +7005,7 @@ dependencies = [
  "tracing",
  "webview2-com",
  "windows",
+ "windows-registry",
 ]
 
 [[package]]

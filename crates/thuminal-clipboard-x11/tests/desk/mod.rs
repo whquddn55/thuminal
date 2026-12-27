@@ -27,7 +27,11 @@ impl Drop for Xvfb {
 
 /// 빈 번호를 X 서버가 고르게 한다 (`-displayfd`). Xvfb 가 없는 컴퓨터에서는 None (CI 의 Ubuntu 에는 깐다)
 pub fn xvfb() -> Option<Xvfb> {
-    let spawned = Command::new("Xvfb").args(["-displayfd", "1", "-screen", "0", "320x240x24", "-nolisten", "tcp", "-noreset"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    xvfb_with(&[])
+}
+
+pub fn xvfb_with(more: &[&str]) -> Option<Xvfb> {
+    let spawned = Command::new("Xvfb").args(["-displayfd", "1", "-screen", "0", "320x240x24", "-nolisten", "tcp", "-noreset"]).args(more).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let mut child = match spawned {
         Ok(c) => c,
         Err(_) if std::env::var_os("CI").is_none() => {

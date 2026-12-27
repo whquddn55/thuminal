@@ -13,6 +13,9 @@ use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, Screen};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
+/// 우리가 만든 가상 화면의 열쇠 파일 이름. 시험용 Xvfb 와 이것으로 가른다
+pub const VIRTUAL_AUTH: &str = "thuminal-virtual.Xauthority";
+
 /// X 서버에 붙은 연결 하나
 pub struct Display {
     pub number: u32,
@@ -92,19 +95,22 @@ impl Display {
     }
 }
 
-/// 그 번호의 X 서버를 띄운 프로그램 이름. 소켓을 연 프로세스에게 묻는다
-fn server_name(number: u32) -> Option<String> {
+/// 그 번호의 X 서버가 Xvfb 면 실행 인자. 소켓을 연 프로세스를 본다
+fn xvfb_args(number: u32) -> Option<String> {
     let stream = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).ok()?;
     let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: 커널은 len 만큼만 peer 에 쓴다
     let ok = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut peer).cast(), &mut len) } == 0;
-    let name = ok.then(|| std::fs::read_to_string(format!("/proc/{}/comm", peer.pid)).ok())??;
-    Some(name.trim_end().to_string())
+    let read = |what: &str| std::fs::read(format!("/proc/{}/{what}", peer.pid)).ok();
+    if !ok || read("comm")?.trim_ascii_end() != b"Xvfb" {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&read("cmdline")?).into_owned())
 }
 
 /// 사람에게 보이는 이름(`HDMI-1 (:0)`)에서 뒤에 붙인 서버 번호를 뗀 것
-fn randr_name(m: &Monitor) -> &str {
+pub(crate) fn randr_name(m: &Monitor) -> &str {
     m.name.rsplit_once(" (:").map_or(&m.name, |(name, _)| name)
 }
 
@@ -148,9 +154,19 @@ impl X11 {
         here.into_iter().chain(found).collect()
     }
 
-    /// 프로그램이 시험하려고 띄운 가상 화면(Xvfb)인지. 사람이 쓰는 가상 화면은 보통 Xorg 다. 볼 서버를 정했으면 모두 아니다
+    /// 프로그램이 시험하려고 띄운 가상 화면(Xvfb)인지. 우리가 만든 것과 Xorg 로 만든 것은 사람이 쓴다. 볼 서버를 정했으면 모두 아니다
     pub fn is_throwaway(&self, number: u32) -> bool {
-        self.only.is_none() && server_name(number).is_some_and(|n| n == "Xvfb")
+        self.only.is_none() && xvfb_args(number).is_some_and(|a| !a.contains(VIRTUAL_AUTH))
+    }
+
+    /// 우리가 만든 가상 화면(`thuminal-screen virtual run`)의 번호
+    pub fn virtual_display(&self) -> Option<u32> {
+        self.numbers().into_iter().find(|n| xvfb_args(*n).is_some_and(|a| a.contains(VIRTUAL_AUTH)))
+    }
+
+    /// 사람이 쓸 수 있는 화면이 있는지. 시험용 Xvfb 와 모니터 없는 서버는 치지 않는다
+    pub fn has_screen(&self) -> bool {
+        self.displays().is_ok_and(|all| all.iter().any(|(d, _)| !self.is_throwaway(d.number)))
     }
 
     /// 볼 수 있는 서버마다 모니터 목록

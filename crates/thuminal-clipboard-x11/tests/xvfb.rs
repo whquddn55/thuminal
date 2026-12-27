@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use desk::{copy, eventually, paste, paste_text, xvfb};
 use thuminal_clipboard::{ClipboardBackend, Content, Reading};
 use thuminal_clipboard_x11::X11Clipboard;
-use thuminal_screen_x11::X11;
+use thuminal_screen_x11::{VIRTUAL_AUTH, X11};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -46,6 +46,18 @@ fn test_displays_are_not_shared() {
     let Some(x) = xvfb() else { return };
     assert!(X11::all().is_throwaway(x.number));
     assert!(!X11::only(vec![x.number]).is_throwaway(x.number), "정해 준 서버는 본다");
+}
+
+#[test]
+fn our_virtual_screen_is_not_a_test_display() {
+    let dir = std::env::temp_dir().join(format!("thm-virtual-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let auth = dir.join(VIRTUAL_AUTH);
+    std::fs::write(&auth, b"").unwrap();
+    let Some(x) = desk::xvfb_with(&["-auth", auth.to_str().unwrap()]) else { return };
+    assert!(!X11::all().is_throwaway(x.number), "사람이 쓰는 화면이다");
+    assert_eq!(X11::only(vec![x.number]).virtual_display(), Some(x.number));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

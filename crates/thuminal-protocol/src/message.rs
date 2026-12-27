@@ -1137,6 +1137,10 @@ pub enum Request {
     GetScreenLock,
     /// 그것을 켜고 끈다. 그 컴퓨터에 관리자 승인 창이 뜨고, 고를 때까지 답하지 않는다. 원격 연결에서는 받지 않는다 (minor 31)
     SetScreenLock { on: bool },
+    /// 모니터가 없을 때 쓸 가상 화면의 상태 (minor 35)
+    GetVirtualScreen,
+    /// 그것을 켜고 끈다. 원격 연결에서는 받지 않는다 (minor 35)
+    SetVirtualScreen { on: bool },
     /// 이 연결이 화면 도우미(`thuminal-screen host`)다. 뒤로 `ScreenAdmit` · `ScreenKick` 이벤트를 이 연결에만 보낸다 (minor 28)
     ScreenHost,
     /// 도우미가 `ScreenAdmit` 에 답한다: 문을 연 포트와 인증서 지문, 또는 열지 못한 까닭 (minor 28)
@@ -1424,6 +1428,7 @@ pub enum Response {
     ClipSync { sync: crate::clipboard::ClipSync },
     ScreenAccess { access: ScreenAccess },
     ScreenLock { lock: ScreenLock },
+    VirtualScreen { screen: VirtualScreen },
     AppUpdate { update: AppUpdateStatus },
     /// 새로 등록한 기기와 그 기기가 열 주소들 (주소마다 토큰이 들어 있다. 이 응답에서만 보인다)
     RemotePaired { device: RemoteDevice, urls: Vec<String> },
@@ -1707,6 +1712,32 @@ pub enum ScreenLockState {
     Outdated,
     /// 깔렸지만 돌지 않는다. 그동안은 사용자 권한 도우미를 쓴다
     Broken,
+}
+
+/// 모니터가 없는 컴퓨터에 만드는 가상 화면 (`GetVirtualScreen`)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualScreen {
+    pub state: VirtualScreenState,
+    /// 꽂힌 모니터가 없다. 켜 두는 것이 좋다
+    #[serde(default)]
+    pub headless: bool,
+    /// 우리가 만들어 지금 떠 있는 화면의 번호. 다른 화면이 있어 만들지 않았으면 비운다
+    #[serde(default)]
+    pub display: Option<u32>,
+    /// 켰지만 안 되는 까닭
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualScreenState {
+    /// Linux 가 아니거나 systemd 사용자 서비스가 없다
+    #[default]
+    Unsupported,
+    Off,
+    /// 켜 두었다. 쓸 화면이 없을 때만 만든다
+    On,
 }
 
 /// 이 컴퓨터 화면을 보고 있는 상대

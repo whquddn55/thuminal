@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use thuminal_protocol::{ScreenAccess, ScreenGrant, ScreenLock};
+use thuminal_protocol::{ScreenAccess, ScreenGrant, ScreenLock, VirtualScreen};
 use tracing::{info, warn};
 
 /// 뜬 도우미. 꺼지면 끝나고 어떻게 꺼졌는지 준다
@@ -17,6 +17,7 @@ pub type Running = Pin<Box<dyn Future<Output = String> + Send>>;
 pub type Launching<'a> = Pin<Box<dyn Future<Output = Result<Running, String>> + Send + 'a>>;
 pub type Accessing<'a> = Pin<Box<dyn Future<Output = Result<ScreenAccess, String>> + Send + 'a>>;
 pub type Locking<'a> = Pin<Box<dyn Future<Output = Result<ScreenLock, String>> + Send + 'a>>;
+pub type Virtual<'a> = Pin<Box<dyn Future<Output = Result<VirtualScreen, String>> + Send + 'a>>;
 
 pub trait ScreenHelper: Send + Sync + 'static {
     /// `home` 의 데몬에 붙을 도우미를 띄운다. 오류 글은 상대 화면에 그대로 뜬다
@@ -42,10 +43,18 @@ pub trait ScreenHelper: Send + Sync + 'static {
     fn set_lock(&self, _on: bool) -> Locking<'_> {
         Box::pin(async { Err("이 컴퓨터에서는 잠금 화면을 제어할 수 없어요".into()) })
     }
+
+    /// 모니터가 없을 때 쓸 가상 화면의 상태. `on` 을 주면 켜거나 끈다
+    fn virtual_screen<'a>(&'a self, _home: &'a Path, _on: Option<bool>) -> Virtual<'a> {
+        Box::pin(async { Ok(VirtualScreen::default()) })
+    }
 }
 
 /// 권한을 묻는 도우미가 답할 때까지
 const ACCESS: Duration = Duration::from_secs(10);
+/// 가상 화면 서비스를 켜고 끌 때까지
+#[cfg(target_os = "linux")]
+const VIRTUAL: Duration = Duration::from_secs(30);
 /// 관리자 승인 창에서 사용자가 고를 때까지
 const APPROVE: Duration = Duration::from_secs(180);
 
@@ -114,6 +123,20 @@ impl ScreenHelper for UserHelper {
         let mut c = command(if is_app(&self.0) { &inside } else { &self.0 });
         c.arg("clipboard").arg("--home").arg(home);
         c
+    }
+
+    #[cfg(target_os = "linux")]
+    fn virtual_screen<'a>(&'a self, home: &'a Path, on: Option<bool>) -> Virtual<'a> {
+        Box::pin(async move {
+            let mut cmd = command(&self.0);
+            cmd.args(["virtual", on.map_or("status", |on| if on { "on" } else { "off" }), "--home"]).arg(whole(home)).stdin(Stdio::null()).kill_on_drop(true);
+            let out = tokio::time::timeout(VIRTUAL, cmd.output()).await.map_err(|_| "가상 화면 설정이 응답하지 않아요".to_string())?.map_err(|e| format!("화면 도우미를 실행하지 못했어요: {e}"))?;
+            serde_json::from_slice(&out.stdout).map_err(|_| {
+                let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                warn!(event = "virtual_screen_failed", why);
+                why
+            })
+        })
     }
 
     /// 권한은 도우미에 붙고, 도는 프로세스는 새로 허락받은 것을 모르므로 물을 때마다 새로 띄운다

@@ -37,6 +37,7 @@ import {
   type RepoGroup,
   type RepoInfo,
   SCREEN_PROTOCOL_MINOR,
+  VIRTUAL_SCREEN_PROTOCOL_MINOR,
   type ScreenWatcher,
   type TailnetHost,
   type SessionId,
@@ -51,7 +52,7 @@ import {
   type WorktreeInfo,
 } from "@thuminal/term-core";
 
-import type { AppUpdate, UpdateProgress } from "@thuminal/term-core";
+import type { AppUpdate, RemoteApi, UpdateProgress } from "@thuminal/term-core";
 import { waitsForAgents } from "./agent-status";
 import { AGENTS } from "./agents";
 import { bootFinish, bootTrack } from "./boot";
@@ -121,6 +122,9 @@ export interface NewWorktree {
 
 /** 처음 설정 창을 이미 보였는지 (localStorage) */
 const SETUP_SEEN_KEY = "thuminal.setup-seen";
+/** 처음 한 번 켰다. 그 뒤로 꺼져 있으면 사용자가 끈 것이다 */
+const AUTOSTART_KEY = "thuminal.autostart-decided";
+const VIRTUAL_SCREEN_KEY = "thuminal.virtual-screen-decided";
 
 /** 설정창의 칸. remote 는 이 컴퓨터 원격 접속, hosts 는 내가 붙는 원격 컴퓨터 */
 export type SettingsSection = "theme" | "font" | "keys" | "agent" | "notify" | "idle" | "remote" | "hosts" | "clipboard" | "permissions" | "about";
@@ -975,6 +979,7 @@ export class AppModel {
   private async turnOnDefaults() {
     const { remote } = this.services.host;
     if (!this.services.turnOnDefaults || !remote) return;
+    await this.keepReachable(remote).catch((e) => console.warn("[thuminal] 자동 실행", e));
     try {
       let st = await remote.status();
       if (!st.enabled && st.decided === false) st = await remote.set({ enabled: true });
@@ -985,6 +990,22 @@ export class AppModel {
       // 다음에 켤 때 다시 본다
       console.warn("[thuminal] 기본 설정", e);
     }
+  }
+
+  /** 컴퓨터를 다시 켜도 원격으로 들어올 수 있게 한다. 저마다 한 번만 켜고, 사용자가 끈 것은 다시 켜지 않는다 */
+  private async keepReachable(remote: RemoteApi) {
+    const { host } = this.services;
+    if (host.autostart && !localStorage.getItem(AUTOSTART_KEY)) {
+      const on = await host.autostart.get();
+      if (on === false) await host.autostart.set(true);
+      if (on !== null) localStorage.setItem(AUTOSTART_KEY, "1");
+    }
+    if (localStorage.getItem(VIRTUAL_SCREEN_KEY) || ((await host.daemon()).protocol?.[1] ?? 0) < VIRTUAL_SCREEN_PROTOCOL_MINOR) return;
+    const screen = await remote.virtualScreen();
+    // 모니터가 꽂힌 컴퓨터는 나중에 뺄 수도 있어 정한 것으로 치지 않는다
+    if (screen.state === "unsupported" || !screen.headless) return;
+    if (screen.state === "off") await remote.setVirtualScreen(true);
+    localStorage.setItem(VIRTUAL_SCREEN_KEY, "1");
   }
 
   /** 깨울 수 있는 컴퓨터를 읽는다. 옛 데몬은 `wakeable` 을 주지 않아 빈 목록이 된다 */

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use thuminal_protocol::frame::Frame;
-use thuminal_protocol::{Event, ScreenAccess, ScreenGrant, ScreenLock, ScreenWatcher, ServerMessage};
+use thuminal_protocol::{Event, ScreenAccess, ScreenGrant, ScreenLock, ScreenWatcher, ServerMessage, VirtualScreen};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tracing::{info, warn};
 
@@ -190,6 +190,14 @@ impl Screens {
         }
         let _ = tokio::time::timeout(LISTEN, ready.wait_for(|r| !*r)).await;
         Ok(lock)
+    }
+
+    /// 모니터가 없을 때 쓸 가상 화면. `on` 을 주면 켜거나 끈다
+    pub async fn virtual_screen(&self, on: Option<bool>) -> Result<VirtualScreen, String> {
+        match &self.helper {
+            Some(h) => h.virtual_screen(&self.home, on).await,
+            None => Ok(VirtualScreen::default()),
+        }
     }
 
     /// 이 연결이 도우미다

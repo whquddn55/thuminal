@@ -446,6 +446,8 @@ impl Server {
             }
             Request::GetScreenLock => self.screens.lock().await.map(|lock| Response::ScreenLock { lock }).map_err(|message| ErrorBody { code: ErrorCode::Internal, message }),
             Request::SetScreenLock { on } => self.screens.set_lock(on).await.map(|lock| Response::ScreenLock { lock }).map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message }),
+            Request::GetVirtualScreen => self.screens.virtual_screen(None).await.map(|screen| Response::VirtualScreen { screen }).map_err(|message| ErrorBody { code: ErrorCode::Internal, message }),
+            Request::SetVirtualScreen { on } => self.screens.virtual_screen(Some(on)).await.map(|screen| Response::VirtualScreen { screen }).map_err(|message| ErrorBody { code: ErrorCode::InvalidRequest, message }),
             Request::ScreenHost => {
                 self.screens.join(conn, tx.clone());
                 Ok(Response::Ok)
@@ -889,6 +891,8 @@ fn request_kind(r: &Request) -> &'static str {
         Request::SetScreen { .. } => "set_screen",
         Request::GetScreenLock => "get_screen_lock",
         Request::SetScreenLock { .. } => "set_screen_lock",
+        Request::GetVirtualScreen => "get_virtual_screen",
+        Request::SetVirtualScreen { .. } => "set_virtual_screen",
         Request::ScreenAccess { .. } => "screen_access",
         Request::KickScreen { .. } => "kick_screen",
         Request::ScreenHost => "screen_host",
@@ -925,6 +929,7 @@ fn local_only(r: &Request) -> bool {
             | Request::RemoveRemoteDevice { .. }
             | Request::SetScreen { .. }
             | Request::SetScreenLock { .. }
+            | Request::SetVirtualScreen { .. }
             | Request::ScreenAccess { ask: Some(_) }
             | Request::KickScreen { .. }
             | Request::ScreenHost
@@ -979,6 +984,8 @@ fn is_slow(r: &Request) -> bool {
             | Request::SyncClips { .. }
             | Request::GetScreenLock
             | Request::SetScreenLock { .. }
+            | Request::GetVirtualScreen
+            | Request::SetVirtualScreen { .. }
             | Request::ScreenAccess { .. }
             | Request::AgentImages { .. }
             | Request::AgentImage { .. }

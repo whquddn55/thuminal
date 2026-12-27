@@ -21,8 +21,8 @@ import {
 import { useEffect, useState } from "react";
 import { renderSVG } from "uqr";
 
-import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR, SCREEN_LOCK_PROTOCOL_MINOR, SCREEN_PROTOCOL_MINOR, APP_UPDATE_PROTOCOL_MINOR } from "@thuminal/term-core";
-import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, ClipboardApi, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, ScreenLock, ScreenStatus, TailnetHost, UpdatesApi } from "@thuminal/term-core";
+import { CLAUDE_PROFILES_PROTOCOL_MINOR, CLAUDE_PROFILE_MODELS_PROTOCOL_MINOR, DEFAULT_GROUP, FILES_PROTOCOL_MINOR, SCREEN_LOCK_PROTOCOL_MINOR, SCREEN_PROTOCOL_MINOR, APP_UPDATE_PROTOCOL_MINOR, VIRTUAL_SCREEN_PROTOCOL_MINOR } from "@thuminal/term-core";
+import type { AgentSettings, AgentSettingsState, AppUpdate, ClaudeProfile, ClaudeProfileModel, ClipboardApi, RemoteApi, RemoteHost, RemoteHostsApi, RemoteStatus, ScreenLock, ScreenStatus, TailnetHost, UpdatesApi, VirtualScreen } from "@thuminal/term-core";
 import { type TerminalTheme, themes } from "@thuminal/themes";
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./components/ui/dialog";
@@ -843,6 +843,51 @@ export function LockScreenRow({ remote, lock, setLock, allowed }: { remote: Remo
   );
 }
 
+/** 이 컴퓨터를 껐다 켜도 원격으로 들어올 수 있게 하는 것: 앱 자동 실행과, 모니터가 없을 때의 가상 화면 */
+export function StartupRows({ remote }: { remote: RemoteApi }) {
+  const model = useModel();
+  const { autostart } = model.root.services.host;
+  const [auto, setAuto] = useState<boolean | null>(null);
+  const [screen, setScreen] = useState<VirtualScreen | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void autostart?.get().then(setAuto, () => undefined);
+    void model.root.services.host.daemon().then((d) => {
+      if ((d.protocol?.[1] ?? 0) >= VIRTUAL_SCREEN_PROTOCOL_MINOR) remote.virtualScreen().then(setScreen, () => undefined);
+    }, () => undefined);
+  }, [autostart, remote, model]);
+  const setVirtual = async (on: boolean) => {
+    setBusy(true);
+    try {
+      setScreen(await remote.setVirtualScreen(on));
+    } catch (e) {
+      model.fail(e);
+      await remote.virtualScreen().then(setScreen, () => undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const on = screen?.state === "on";
+  return (
+    <>
+      {auto !== null && (
+        <Toggle checked={auto} onChange={(v) => void autostart?.set(v).then(setAuto, model.fail)} title="자동 실행">
+          이 컴퓨터에 로그인하면 thuminal을 켜요. 꺼 두면 컴퓨터를 다시 켠 뒤 원격으로 들어올 수 없어요.
+        </Toggle>
+      )}
+      {screen && screen.state !== "unsupported" && (on || screen.headless) && (
+        <>
+          <Toggle checked={on} disabled={busy} onChange={(v) => void setVirtual(v)} title="가상 화면">
+            모니터가 없어도 원격 제어를 할 수 있게 화면을 만들어요. 쓸 수 있는 화면이 이미 있으면 만들지 않아요.
+            {screen.display != null && (on ? ` 지금 가상 화면 :${screen.display}을 쓰고 있어요.` : " 지금 떠 있는 가상 화면은 컴퓨터를 다시 켤 때까지 남아요.")}
+          </Toggle>
+          {screen.problem && <div className="pb-2 text-xs whitespace-pre-wrap text-agent-attention">{screen.problem}</div>}
+        </>
+      )}
+    </>
+  );
+}
+
 /** 원격 접속: 폰·다른 컴퓨터 브라우저가 Tailscale 로 이 컴퓨터 데몬에 붙는다. 설정은 데몬이 들고 있어 앱을 꺼도 받는다 */
 /** 이 컴퓨터의 원격 접속 · 원격 제어 상태 (설정과 처음 설정 창이 같이 쓴다) */
 export function useRemote(remote: RemoteApi) {
@@ -919,6 +964,7 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
           </Toggle>
         )}
         {screen?.available && lock && lock.state !== "unsupported" && <LockScreenRow remote={remote} lock={lock} setLock={setLock} allowed={screen.allowed} />}
+        <StartupRows remote={remote} />
         {problems.map((p) => (
           <div key={String(p)} className="py-2 text-xs whitespace-pre-wrap text-agent-attention">
             {p}

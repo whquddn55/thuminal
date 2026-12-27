@@ -64,7 +64,8 @@ enum Command {
     Remote(RemoteCmd),
     /// 원격 제어. `--host <컴퓨터>` 와 쓰면 그 컴퓨터의 화면을 보고 조작하는 창을 연다. 없으면 이 컴퓨터를 누가 보고 있는지 찍는다
     Screen {
-        /// on · off: 다른 컴퓨터가 이 컴퓨터를 제어해도 되는지, kick: 지금 보고 있는 상대를 끊는다
+        /// on · off: 다른 컴퓨터가 이 컴퓨터를 제어해도 되는지, kick: 지금 보고 있는 상대를 끊는다,
+        /// virtual-on · virtual-off: 모니터가 없을 때 가상 화면을 만들지 (Linux)
         action: Option<ScreenAction>,
     },
     /// 컴퓨터끼리 함께 쓰는 클립보드 기록 (예: thuminal clip ls, thuminal clip copy 12)
@@ -170,6 +171,8 @@ enum ScreenAction {
     On,
     Off,
     Kick,
+    VirtualOn,
+    VirtualOff,
 }
 
 #[derive(Subcommand)]
@@ -1252,6 +1255,13 @@ async fn screen_cmd(action: Option<ScreenAction>) -> Res<()> {
         println!("보고 있던 상대를 모두 끊었다");
         return Ok(());
     }
+    if let Some(ScreenAction::VirtualOn | ScreenAction::VirtualOff) = action {
+        remote::need_minor(&c, thuminal_protocol::VIRTUAL_SCREEN_PROTOCOL_MINOR, "screen virtual-on")?;
+        let on = matches!(action, Some(ScreenAction::VirtualOn));
+        let Response::VirtualScreen { screen } = c.request(Request::SetVirtualScreen { on }).await? else { return Err("데몬이 다른 답을 했다".into()) };
+        print_virtual(&screen);
+        return Ok(());
+    }
     let request = match action {
         Some(a) => Request::SetScreen { allowed: matches!(a, ScreenAction::On) },
         None => Request::GetScreen,
@@ -1276,10 +1286,29 @@ async fn screen_cmd(action: Option<ScreenAction>) -> Res<()> {
             Err(e) => eprintln!("권한을 확인하지 못했다: {e}"),
         }
     }
+    if c.hello().is_some_and(|(_, _, minor)| minor >= thuminal_protocol::VIRTUAL_SCREEN_PROTOCOL_MINOR)
+        && let Ok(Response::VirtualScreen { screen }) = c.request(Request::GetVirtualScreen).await
+        && screen.state != thuminal_protocol::VirtualScreenState::Unsupported
+    {
+        print_virtual(&screen);
+    }
     for w in &screen.watchers {
         println!("  보고 있음 {}", w.name);
     }
     Ok(())
+}
+
+fn print_virtual(s: &thuminal_protocol::VirtualScreen) {
+    let state = match (s.state == thuminal_protocol::VirtualScreenState::On, s.display) {
+        (true, Some(n)) => format!("켜짐 (:{n} 에 떠 있다)"),
+        (true, None) => "켜짐 (쓸 화면이 없어지면 만든다)".into(),
+        (false, Some(n)) => format!("꺼짐 (:{n} 은 컴퓨터를 다시 켤 때까지 남는다)"),
+        (false, None) => "꺼짐".into(),
+    };
+    println!("  가상 화면: {state}{}", if s.headless { " · 꽂힌 모니터 없음" } else { "" });
+    if let Some(p) = &s.problem {
+        println!("    {p}");
+    }
 }
 
 async fn remote_cmd(c: &Client, cmd: RemoteCmd) -> Res<()> {

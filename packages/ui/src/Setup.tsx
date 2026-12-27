@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { Button } from "./components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { PermissionList, usePermissions } from "./Permissions";
-import { Group, LockScreenRow, Toggle, useRemote } from "./Settings";
+import { Group, LockScreenRow, StartupRows, Toggle, useRemote } from "./Settings";
 import { useApp, useModel } from "./store";
 
 import type { PermissionsApi, RemoteApi, RemoteHostsApi } from "@thuminal/term-core";
@@ -39,6 +39,7 @@ function Features({ remote, hosts }: { remote: RemoteApi; hosts?: RemoteHostsApi
           한 컴퓨터에서 복사한 글 · 이미지 · 파일을 다른 컴퓨터에서 바로 붙여 넣어요. 복사한 것은 컴퓨터마다 {clipboard.days}일 동안 남아요. 비밀번호 관리자가 비밀로 표시한 것은 빼지만, 그 밖에 복사한 비밀번호나 토큰은 함께 남아요.
         </Toggle>
       )}
+      <StartupRows remote={remote} />
       {!st.tailnet.length && <div className="py-2 text-xs text-agent-attention">Tailscale 주소를 찾지 못했어요. Tailscale을 설치하고 로그인하면 저절로 이어져요.</div>}
     </Group>
   );
