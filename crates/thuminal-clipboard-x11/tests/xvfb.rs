@@ -42,6 +42,13 @@ fn noise(len: usize) -> Vec<u8> {
 }
 
 #[test]
+fn test_displays_are_not_shared() {
+    let Some(x) = xvfb() else { return };
+    assert!(X11::all().is_throwaway(x.number));
+    assert!(!X11::only(vec![x.number]).is_throwaway(x.number), "정해 준 서버는 본다");
+}
+
+#[test]
 fn reads_what_programs_copy() {
     let Some(x) = xvfb() else { return };
     let _before = copy(x.number, &[("UTF8_STRING", "켜기 전".as_bytes())], None);

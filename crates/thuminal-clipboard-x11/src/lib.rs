@@ -4,7 +4,8 @@
 //! 골라 달라고 한다. 그래서 읽을 때는 주인에게 묻고, 쓸 때는 우리가 주인이 되어 묻는 프로그램마다 답한다.
 //! 마우스로 고른 글(PRIMARY)은 다루지 않는다.
 //!
-//! 한 컴퓨터에 X 서버가 여럿이면(모니터의 `:0` 과 가상 화면 `:99`) 모두 한 클립보드처럼 다룬다.
+//! 한 컴퓨터에 X 서버가 여럿이면(모니터의 `:0` 과 가상 화면 `:99`) 모두 한 클립보드처럼 다룬다. 프로그램이 시험하려고 띄운
+//! Xvfb 는 뺀다. 거기서 복사한 것이 모든 컴퓨터와 폰의 클립보드를 덮는다.
 #![cfg(target_os = "linux")]
 
 mod board;
@@ -31,6 +32,8 @@ struct State {
     last: Option<u32>,
     /// 마지막에 넣은 것. 그 뒤로 다른 프로그램이 복사하지 않았으면 새로 뜬 서버에도 넣는다
     written: Option<Arc<Content>>,
+    /// 그만두는 중이라 새로 뜬 서버에 붙지 않는다
+    ended: bool,
 }
 
 pub struct X11Clipboard {
@@ -63,6 +66,9 @@ impl X11Clipboard {
 fn attach(source: &X11, state: &Arc<Mutex<State>>, changed: &Changed, failed: &mut HashMap<u32, (Instant, Duration)>) {
     let have: Vec<u32> = {
         let mut s = state.lock().unwrap();
+        if s.ended {
+            return;
+        }
         s.boards.retain(Handle::alive);
         s.boards.iter().map(|b| b.number).collect()
     };
@@ -83,7 +89,8 @@ fn attach(source: &X11, state: &Arc<Mutex<State>>, changed: &Changed, failed: &m
                 changed();
             })
         };
-        match board::open(n, &mut keys, tell) {
+        let opened = if source.is_throwaway(n) { Err(ClipboardError::Failed("시험용 가상 화면이라 나누지 않는다".into())) } else { board::open(n, &mut keys, tell) };
+        match opened {
             Ok(b) => {
                 info!(event = "x11_clipboard_attached", display = n, empty = b.empty);
                 failed.remove(&n);
@@ -146,6 +153,10 @@ impl ClipboardBackend for X11Clipboard {
             s.boards.iter().filter(|b| Some(b.number) != s.last).cloned().collect()
         };
         if others.is_empty() { Ok(()) } else { self.put(content, others) }
+    }
+
+    fn end(&self) {
+        self.state.lock().unwrap().ended = true;
     }
 
     fn serving(&self) -> bool {

@@ -100,6 +100,7 @@ pub async fn run(paths: Paths) -> Result<(), String> {
         }
     }
     reader.abort();
+    backend.end();
     while backend.serving() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

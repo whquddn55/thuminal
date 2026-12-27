@@ -1,6 +1,7 @@
 //! X 서버 찾기 · 붙기와 모니터 목록.
 
 use std::collections::BTreeSet;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -91,6 +92,17 @@ impl Display {
     }
 }
 
+/// 그 번호의 X 서버를 띄운 프로그램 이름. 소켓을 연 프로세스에게 묻는다
+fn server_name(number: u32) -> Option<String> {
+    let stream = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).ok()?;
+    let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: 커널은 len 만큼만 peer 에 쓴다
+    let ok = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut peer).cast(), &mut len) } == 0;
+    let name = ok.then(|| std::fs::read_to_string(format!("/proc/{}/comm", peer.pid)).ok())??;
+    Some(name.trim_end().to_string())
+}
+
 /// 사람에게 보이는 이름(`HDMI-1 (:0)`)에서 뒤에 붙인 서버 번호를 뗀 것
 fn randr_name(m: &Monitor) -> &str {
     m.name.rsplit_once(" (:").map_or(&m.name, |(name, _)| name)
@@ -134,6 +146,11 @@ impl X11 {
         // 지금 쓰는 서버를 맨 앞에 둔다. 첫 모니터가 처음 열 화면이 된다
         let here = std::env::var("DISPLAY").ok().and_then(|d| display_number(&d)).filter(|n| found.remove(n));
         here.into_iter().chain(found).collect()
+    }
+
+    /// 프로그램이 시험하려고 띄운 가상 화면(Xvfb)인지. 사람이 쓰는 가상 화면은 보통 Xorg 다. 볼 서버를 정했으면 모두 아니다
+    pub fn is_throwaway(&self, number: u32) -> bool {
+        self.only.is_none() && server_name(number).is_some_and(|n| n == "Xvfb")
     }
 
     /// 볼 수 있는 서버마다 모니터 목록
