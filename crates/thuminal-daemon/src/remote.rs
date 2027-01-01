@@ -186,11 +186,18 @@ impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for Peer {
 }
 
 /// 원격 접속을 열어 준 상대
-struct Caller {
+pub(crate) struct Caller {
     /// 연결을 묶는 기기 id
     device: String,
     /// 같은 Tailscale 계정이라 열었다 (토큰이 아니라)
     account: bool,
+}
+
+impl Caller {
+    /// 같은 계정 기기면 그 Tailscale 기기 id
+    pub(crate) fn node(&self) -> Option<&str> {
+        self.device.strip_prefix(NODE).filter(|_| self.account)
+    }
 }
 
 impl FromRequestParts<Arc<Server>> for Caller {
@@ -631,6 +638,7 @@ fn router(server: Arc<Server>) -> Router {
         .route("/api/file", get(worktree_file))
         .route("/api/clip", get(newest_clip).post(clip_from_phone))
         .route("/api/clip/{hash}", get(clip))
+        .merge(crate::transfer::wire::routes())
         .route("/api/push", axum::routing::post(push_register))
         .route("/api/summary", get(summary))
         .route("/api/name", axum::routing::post(rename_computer))
@@ -645,7 +653,7 @@ struct TokenQuery {
     token: String,
 }
 
-fn unauthorized() -> Response {
+pub(crate) fn unauthorized() -> Response {
     (StatusCode::UNAUTHORIZED, "이 기기를 확인하지 못했어요. 두 기기가 같은 Tailscale 계정으로 로그인돼 있는지 확인해 주세요").into_response()
 }
 
@@ -780,6 +788,9 @@ struct PushBody {
     /// 클립보드 신호도 받는다
     #[serde(default)]
     clip: bool,
+    /// 보낸 파일이 있다는 신호도 받는다
+    #[serde(default)]
+    files: bool,
 }
 
 fn yes() -> bool {
@@ -793,8 +804,9 @@ async fn push_register(State(server): State<Arc<Server>>, caller: Caller, axum::
         return (StatusCode::BAD_REQUEST, "토큰이 비었어요").into_response();
     }
     let clip = b.clip && caller.account;
-    server.remote.push.register(&b.fcm, &b.host, b.on, clip);
-    axum::Json(serde_json::json!({ "push": server.remote.push.configured(), "clip": clip })).into_response()
+    let node = caller.node().filter(|_| b.files).unwrap_or_default();
+    server.remote.push.register(&b.fcm, &b.host, b.on, clip, node);
+    axum::Json(serde_json::json!({ "push": server.remote.push.configured(), "clip": clip, "files": !node.is_empty() })).into_response()
 }
 
 #[derive(Deserialize)]

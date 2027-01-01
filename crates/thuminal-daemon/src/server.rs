@@ -38,6 +38,7 @@ pub struct Server {
     pub remote: Arc<crate::remote::Remote>,
     pub screens: crate::screen::Screens,
     pub clipboard: Arc<crate::clipboard::Clipboard>,
+    pub transfers: Arc<crate::transfer::Transfers>,
     pub app: Arc<crate::app_update::AppUpdates>,
     pub shutdown: Arc<Notify>,
     pub started_at: u64,
@@ -53,9 +54,10 @@ impl Server {
         remote: Arc<crate::remote::Remote>,
         screens: crate::screen::Screens,
         clipboard: Arc<crate::clipboard::Clipboard>,
+        transfers: Arc<crate::transfer::Transfers>,
         app: Arc<crate::app_update::AppUpdates>,
     ) -> Arc<Self> {
-        Arc::new(Self { manager, workspace, layouts, teams, remote, screens, clipboard, app, stop_mode: std::sync::Mutex::new(StopMode::Keep), shutdown: Arc::new(Notify::new()), started_at: now_ms(), next_conn: AtomicU64::new(1) })
+        Arc::new(Self { manager, workspace, layouts, teams, remote, screens, clipboard, transfers, app, stop_mode: std::sync::Mutex::new(StopMode::Keep), shutdown: Arc::new(Notify::new()), started_at: now_ms(), next_conn: AtomicU64::new(1) })
     }
 
     fn screen_status(&self) -> thuminal_protocol::ScreenStatus {
@@ -148,6 +150,9 @@ impl Server {
                                                 if !crate::clipboard::wants(&name, peer.as_ref(), &event) {
                                                     continue;
                                                 }
+                                                if crate::transfer::is_event(&event) && !crate::transfer::allowed(peer.as_ref()) {
+                                                    continue;
+                                                }
                                                 if etx.send(Frame::json(&ServerMessage::Event { event })).is_err() {
                                                     break;
                                                 }
@@ -179,6 +184,10 @@ impl Server {
                     }
                     if crate::clipboard::is_request(&request) && !crate::clipboard::allowed(remote.as_ref()) {
                         let _ = tx.send(err_frame(id, ErrorCode::InvalidRequest, "클립보드는 같은 Tailscale 계정의 기기에서만 쓸 수 있어요".into()));
+                        continue;
+                    }
+                    if crate::transfer::is_request(&request) && !crate::transfer::allowed(remote.as_ref()) {
+                        let _ = tx.send(err_frame(id, ErrorCode::InvalidRequest, "파일은 같은 Tailscale 계정의 기기끼리만 주고받을 수 있어요".into()));
                         continue;
                     }
                     if is_slow(&request) {
@@ -483,6 +492,7 @@ impl Server {
             | Request::ClipboardTouched
             | Request::ClipboardCaptured { .. }
             | Request::SyncClips { .. }) => self.clipboard_request(conn, remote, req, tx).await,
+            req @ (Request::ListTransfers | Request::SendFiles { .. } | Request::ControlTransfer { .. } | Request::BrowseFolder { .. }) => crate::transfer::request(self, remote, req).await,
             Request::BrowserProxy { url } => {
                 let (port, ticket) = self.remote.browser_proxy(&url).unzip();
                 Ok(Response::BrowserProxy { port, ticket })
@@ -814,6 +824,10 @@ fn request_kind(r: &Request) -> &'static str {
         Request::Status => "status",
         Request::CreateSession(_) => "create_session",
         Request::ListSessions => "list_sessions",
+        Request::ListTransfers => "list_transfers",
+        Request::SendFiles { .. } => "send_files",
+        Request::ControlTransfer { .. } => "control_transfer",
+        Request::BrowseFolder { .. } => "browse_folder",
         Request::Attach { .. } => "attach",
         Request::Detach { .. } => "detach",
         Request::Resize { .. } => "resize",
@@ -987,6 +1001,10 @@ fn is_slow(r: &Request) -> bool {
             | Request::WakeHost { .. }
             | Request::OpenScreen
             | Request::RemoveScreenMonitors
+            | Request::ListTransfers
+            | Request::SendFiles { .. }
+            | Request::ControlTransfer { .. }
+            | Request::BrowseFolder { .. }
             | Request::ListClips { .. }
             | Request::CopyClip { .. }
             | Request::RemoveClips { .. }

@@ -53,6 +53,7 @@ import { RepoMark } from "./repo-icon";
 import { effectiveGroup, groupColorVar, repoGroups } from "./worktree-groups";
 import { ConnectionBand, type RemoteConnection } from "./connection-band";
 import { ClipsScreen } from "./clipboard/ClipboardHistory";
+import { FilesScreen } from "./transfer/Transfers";
 import { copyText } from "./lib/copy-text";
 import { cn } from "./lib/utils";
 import type { Services } from "./services";
@@ -125,6 +126,7 @@ type Screen =
   | { kind: "new"; ws?: WorkspaceId }
   | { kind: "doc"; ws: WorkspaceId; doc: DocSpec }
   | { kind: "clips"; id?: number }
+  | { kind: "files"; path?: string }
   | { kind: "settings"; page?: SettingsPage };
 
 /** 처음 열 곳 (안드로이드 앱 첫 화면 · 알림에서 골랐다) */
@@ -223,6 +225,7 @@ function AppMenu({
 }) {
   const inApp = appBridge() !== null;
   const clipboard = useApp((s) => s.clipboard !== null);
+  const files = useApp((s) => s.transfers !== null);
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
@@ -235,6 +238,7 @@ function AppMenu({
         {before && <DropdownMenuSeparator />}
         {appBridge()?.remoteControl && <DropdownMenuItem onSelect={() => appBridge()?.remoteControl?.()}>원격 제어</DropdownMenuItem>}
         {clipboard && <DropdownMenuItem onSelect={() => go({ kind: "clips" })}>클립보드 기록</DropdownMenuItem>}
+        {files && <DropdownMenuItem onSelect={() => go({ kind: "files" })}>파일 보내기</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => go({ kind: "settings" })}>설정</DropdownMenuItem>
         {inApp && <DropdownMenuItem onSelect={() => go({ kind: "settings", page: "about" })}>업데이트 확인</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => location.reload()}>새로 고침</DropdownMenuItem>
@@ -372,6 +376,7 @@ function Phone({ conn, onForget, start }: { conn: RemoteConnection; onForget: ()
       {screen.kind === "changes" && <ChangesScreen ws={screen.ws} go={go} back={back} menu={menu} />}
       {screen.kind === "doc" && <DocScreen key={`${screen.ws}:${screen.doc.kind}:${screen.doc.file}`} ws={screen.ws} doc={screen.doc} go={go} swap={swap} back={back} menu={menu} />}
       {screen.kind === "clips" && <ClipsScreen id={screen.id} open={(id) => go({ kind: "clips", id })} back={back} menu={menu} />}
+      {screen.kind === "files" && <FilesScreen path={screen.path} open={(path) => go({ kind: "files", path })} back={back} menu={menu} />}
       {screen.kind === "settings" && <SettingsScreen page={screen.page} go={(page) => go({ kind: "settings", page })} back={back} />}
     </div>
   );

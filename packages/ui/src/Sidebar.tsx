@@ -87,6 +87,8 @@ import { SessionPorts, WorktreePorts } from "./ports-ui";
 import { ResourceButton } from "./ResourceManager";
 import { useDaemonSupports } from "./file-features";
 import { TICKETS_PROTOCOL_MINOR } from "@thuminal/term-core";
+
+import { TransferButton } from "./transfer/Transfers";
 import { closeTickets, openTickets, useTicketBoard } from "./tickets/board";
 import { type AppModel, type AppState, canOpenScreen, canUpdateHost, FLOATING_WORKSPACE, HOST_STATE_LABEL, ModelContext, OTHER_WORKSPACE, teammatesOf, useApp, useModel, worktreeTitle } from "./store";
 import { shortcutLabel } from "./shortcuts";
@@ -397,6 +399,7 @@ export function Sidebar() {
             <TooltipContent>클립보드 기록 ({shortcutLabel("clipboard")})</TooltipContent>
           </Tooltip>
         )}
+        <TransferButton />
         <ResourceButton />
         {update && (
           <Button variant="ghost" size="sm" className="ml-auto h-7 gap-1 px-2 text-xs text-primary" title={update.notes ?? undefined} onClick={() => model.confirmUpdate()}>

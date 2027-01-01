@@ -21,6 +21,10 @@ export interface AppBridge {
   /** 이 폰과 PC 의 클립보드를 함께 쓰는지: {"on":true,"told":true} */
   clipState?(): string;
   setClip?(on: boolean): void;
+  /** 보낼 파일을 골라 지금 컴퓨터로 보낸다. 앱을 닫아도 알림에 진행을 보이며 이어진다 */
+  sendFiles?(): void;
+  /** 지금 컴퓨터가 이 폰으로 보낸 것을 다운로드 폴더에 받는다 */
+  takeFiles?(id: string): void;
   /** 빠른 설정에 [PC로 보내기]를 넣을지 안드로이드가 묻게 한다 */
   addClipTile?(): void;
 }

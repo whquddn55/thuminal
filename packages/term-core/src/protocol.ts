@@ -343,6 +343,8 @@ export const COMPARE_PROTOCOL_MINOR = 26;
 export const SCREEN_PROTOCOL_MINOR = 28;
 /** 데몬 프로토콜 부 버전이 이 값 이상이어야 컴퓨터끼리 클립보드 공유(`get_clipboard` · `list_clips` …)가 된다 */
 export const CLIPBOARD_PROTOCOL_MINOR = 29;
+/** 데몬 프로토콜 부 버전이 이 값 이상이어야 파일 보내기(`list_transfers` · `send_files` · `control_transfer` · `browse_folder`)가 된다 */
+export const TRANSFER_PROTOCOL_MINOR = 37;
 /** 데몬 프로토콜 부 버전이 이 값 이상이어야 원격 제어에 필요한 OS 권한을 보고 묻는다 (`screen_access`) */
 export const ACCESS_PROTOCOL_MINOR = 32;
 /** 데몬 프로토콜 부 버전이 이 값 이상이어야 잠금 화면까지 제어하기(`get_screen_lock` · `set_screen_lock`)가 된다 */
@@ -674,6 +676,9 @@ export type DaemonEvent =
   | { type: "clipboard_changed"; head: number }
   /** 받는 중인 클립보드 기록의 진행 (부 버전 29) */
   | { type: "clip_progress"; id: number; received: number; size: number }
+  /** 파일 보내기가 생겼거나 나아갔거나 끝났다 (부 버전 37) */
+  | { type: "transfer_changed"; transfer: Transfer }
+  | { type: "transfer_removed"; id: string }
   /** 그 컴퓨터 앱의 업데이트가 나아갔다 (부 버전 33) */
   | { type: "app_update_changed"; update: AppUpdateStatus }
   /** 앱 껍데기가 데몬에 다시 붙었다 (데몬이 다시 떴다). 세션 목록을 다시 읽고 다시 붙는다 */
@@ -911,6 +916,65 @@ export interface Clip {
   received: number;
   /** 받지 못한 까닭 */
   error?: string | null;
+}
+
+/** waiting: 상대가 켜지거나 받기 시작하기를 기다린다 */
+export type TransferState = "waiting" | "moving" | "done" | "failed" | "canceled";
+
+/** 한 번에 보낸 것 하나. 보낸 쪽과 받는 쪽이 같은 id 로 하나씩 든다 (부 버전 37) */
+export interface Transfer {
+  id: string;
+  /** 이 데몬의 컴퓨터가 보내는 것이다 */
+  outgoing: boolean;
+  /** 상대의 Tailscale 기기 id */
+  peer: string;
+  peer_name: string;
+  /** 맨 위 이름들 (앞의 몇 개만) */
+  names: string[];
+  /** 맨 위 것의 수 */
+  tops: number;
+  /** 파일 수 (폴더 안의 것까지) */
+  files: number;
+  size: number;
+  done: number;
+  state: TransferState;
+  /** 실패했거나 기다리는 까닭 */
+  error?: string | null;
+  /** 받는 컴퓨터의 폴더. 보내는 쪽이 고르지 않았으면 받는 쪽만 안다 */
+  folder?: string | null;
+  at: number;
+  ended_at: number;
+}
+
+/** 파일을 보낼 수 있는 기기 */
+export interface TransferPeer {
+  node: string;
+  name: string;
+  os: string;
+  phone: boolean;
+  /** 지금 바로 받을 수 있다. 아니어도 보내 두면 켜졌을 때 간다 */
+  online: boolean;
+  /** thuminal 이 옛 버전이라 아직 받지 못한다 */
+  outdated: boolean;
+}
+
+/** 보내는 것 안의 파일이나 폴더 하나 */
+export interface TransferEntry {
+  path: string[];
+  /** 폴더면 null */
+  size?: number | null;
+  modified_ms?: number | null;
+}
+
+/** 폴더 하나의 내용 (`browse_folder`) */
+export interface FolderView {
+  path: string;
+  parent?: string | null;
+  /** 바로 가는 곳: 홈 · 다운로드 · 바탕 화면 … */
+  places: { name: string; path: string }[];
+  entries: { name: string; path: string; dir: boolean; size: number; modified: number }[];
+  /** 너무 많아 앞부분만 줬다 */
+  truncated: boolean;
 }
 
 /** 클립보드를 공유하는 컴퓨터 하나 */

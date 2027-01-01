@@ -4,6 +4,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 에이전트 알림 (안드로이드 13 부터 물어야 한다) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 파일 보내기: 앱을 닫아도 끝까지 옮긴다 (FilesService) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 앱 업데이트: GitHub Release 에서 받은 새 APK 를 설치 창으로 넘긴다 (Updater) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -66,6 +70,28 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <!-- 공유 → PC로 파일 보내기. 받을 컴퓨터를 고르면 FilesService 가 보낸다 -->
+        <activity
+            android:name=".SendFilesActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="PC로 파일 보내기"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Thuminal.Over">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".FilesService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <service
             android:name=".ClipTile"

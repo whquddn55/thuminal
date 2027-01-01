@@ -12,7 +12,7 @@
 // - 잠깐 가려졌다 돌아오면 `status` 요청으로 살아 있는지 보고(`PROBE_MS` 안에 답이 없으면) 바로 새로 붙는다.
 // - 붙기(`CONNECT_MS`)와 기기 확인(`CHECK_MS`)에도 시간 한도를 둔다. 망이 끊긴 곳에서는 둘 다 한참 걸려 멈춘 것처럼 보였다.
 
-import { FileConflictError, agentSettingsState, clipboardApi } from "@thuminal/term-core";
+import { FileConflictError, agentSettingsState, clipboardApi, transfersApi } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
@@ -58,6 +58,8 @@ import type {
   TicketOp,
   WorktreeInfo,
 } from "@thuminal/term-core";
+
+import { WebTransferWire } from "./transfer-wire";
 
 const PROTOCOL_MAJOR = 1;
 const PROTOCOL_MINOR = 6;
@@ -318,6 +320,12 @@ export class WebHostApi implements HostApi {
   }
 
   readonly clipboard = clipboardApi((request, pick) => this.req(request, pick));
+  readonly transfers = transfersApi((request, pick) => this.req(request, pick));
+  readonly transferWire = new WebTransferWire(
+    (path, init) => fetch(`${this.base}${path}`, { ...init, headers: { ...CLIENT, ...init?.headers }, cache: "no-store" }),
+    // 링크에는 머리를 붙이지 못해 데몬이 준 표를 쓴다
+    (path) => `${this.base}${path}?token=${encodeURIComponent(this.token)}`,
+  );
 
   readonly git: GitApi = {
     status: (worktree) => this.req<GitStatus>({ type: "git_status", worktree }, (r) => r.status),

@@ -180,17 +180,26 @@ function runAction(root: AppModel, model: AppModel, id: string, digit: number): 
   return false;
 }
 
-/** 운영체제에서 파일을 터미널 칸에 끌어 놓으면 경로를 셸에 맞게 감싸 붙여 넣는다. 원격 칸은 아직 막는다 (올리기는 다음 단계) */
+/** 운영체제에서 파일을 터미널 칸에 끌어 놓으면 경로를 셸에 맞게 감싸 붙여 넣는다. 원격 칸이면 그 컴퓨터로 보낸다.
+ * 파일 보내기 창(`data-drop-files` 에 받을 기기)에 놓아도 보낸다 */
 function useFileDrop(root: AppModel) {
   useEffect(() => {
     const quote = (p: string) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
     return root.services.host.onFileDrop?.((paths, x, y) => {
       const at = document.elementFromPoint(x, y);
+      const to = at?.closest<HTMLElement>("[data-drop-files]");
+      if (to) return void root.sendFiles(paths, to.dataset.dropFiles ?? "", to.dataset.dropFolder || null);
       const el = at?.closest<HTMLElement>("[data-drop-pane]");
       if (!el) return;
       const model = root.hostModel(hostAt(el));
       if (!model) return;
-      if (model.services.host.isRemote) return model.notice("원격 컴퓨터 터미널에는 아직 파일을 끌어 놓을 수 없어요");
+      if (model.services.host.isRemote) {
+        const { remoteHosts, transfers } = root.get();
+        const peer = transfers?.peers.find((p) => p.node === remoteHosts.find((h) => h.id === model.services.host.hostId)?.node);
+        if (!peer || peer.outdated) return root.notice("그 컴퓨터로 파일을 보낼 수 없어요. 두 컴퓨터의 thuminal을 업데이트해 주세요");
+        root.notice(`${peer.name}의 다운로드 폴더로 보내요`);
+        return void root.sendFiles(paths, peer.node);
+      }
       // 대화 보기 칸이면 입력창에 넣는다 (그림은 붙이고 나머지는 경로). PTY 에 바로 넣으면 대화 보기에 보이지 않는다
       const composer = at?.closest("[data-chat-view]")?.querySelector("[data-chat-composer]");
       if (composer) return void composer.dispatchEvent(new CustomEvent("thuminal-drop-paths", { detail: paths }));
