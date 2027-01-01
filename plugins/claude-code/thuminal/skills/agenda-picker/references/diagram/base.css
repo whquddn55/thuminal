@@ -9,7 +9,7 @@
   --accent-soft: #3b1f2a; --new: #7aa7f0; --new-soft: #1d2a40; --warn: #f0a35c; --warn-soft: #3a2a1c;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font); }
+html, body { margin: 0; word-break: keep-all; overflow-wrap: anywhere; background: var(--bg); color: var(--ink); font-family: var(--font); }
 body { padding: 22px 26px 26px; font-size: 15px; line-height: 1.55; }   /* 너비는 정하지 않는다. 페이지가 칸 너비로 그린다 */
 h1 { margin: 0 0 18px; font-size: 19px; font-weight: 700; letter-spacing: -0.02em; }
 .note { margin: 18px 0 0; font-size: 14px; color: var(--ink2); }
@@ -31,3 +31,13 @@ h1 { margin: 0 0 18px; font-size: 19px; font-weight: 700; letter-spacing: -0.02e
 .node + .node::before { content: "→"; position: absolute; left: -27px; top: 50%; transform: translateY(-50%);
                         color: var(--ink3); font-size: 20px; font-weight: 400; line-height: 1; }
 code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.88em; padding: 1px 5px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); }
+
+/* 폰처럼 좁은 칸: 줄 이름을 위에 두고 상자를 위에서 아래로 잇는다 */
+@media (max-width: 520px) {
+  body { padding: 16px; font-size: 15px; }
+  h1 { font-size: 17px; margin-bottom: 12px; }
+  .lane { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px 0; }
+  .row { flex-direction: column; align-items: stretch; gap: 26px; }
+  .node { min-width: 0; padding: 9px 14px; }
+  .node + .node::before { content: "↓"; left: 50%; top: -14px; transform: translate(-50%, -50%); font-size: 17px; }
+}

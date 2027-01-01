@@ -437,11 +437,11 @@ def js_json(obj) -> str:
 
 def error_page(d: Path, errs) -> str:
     items = "".join(f"<li>{html.escape(e)}</li>" for e in errs)
-    return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta http-equiv="refresh" content="3">
-<title>agenda.json 오류</title><style>body{{font-family:"Pretendard","Apple SD Gothic Neo",sans-serif;margin:40px;color:#1d1d1b}}
+    return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="3">
+<title>agenda.json 오류</title><style>body{{font-family:"Pretendard","Apple SD Gothic Neo",sans-serif;margin:24px;line-height:1.7;overflow-wrap:anywhere;color:#1d1d1b}}
 li{{margin:6px 0}}code{{font-family:ui-monospace,Menlo,monospace}}</style></head><body>
-<h1>agenda.json 을 읽지 못했다</h1><p><code>{html.escape(str(d / SPEC_F))}</code></p><ul>{items}</ul>
-<p>고치면 3초 안에 다시 읽는다.</p></body></html>"""
+<h1>agenda.json 을 읽지 못했어요</h1><p><code>{html.escape(str(d / SPEC_F))}</code></p><ul>{items}</ul>
+<p>고치면 3초 안에 다시 읽어요.</p></body></html>"""
 
 
 def render(d: Path, mode: str, token: str = "", port: int = 0) -> str:
@@ -695,25 +695,25 @@ class Handler(SimpleHTTPRequestHandler):
         self.app.last_request = time.time()
         # Host 검사: DNS rebinding 으로 다른 사이트가 이 서버를 같은 출처처럼 읽는 것을 막는다.
         if self.headers.get("Host", "") not in self.app.hosts:
-            self._json(403, {"error": "host", "message": "허용하지 않는 Host"})
+            self._json(403, {"error": "host", "message": "허용하지 않는 Host 예요"})
             return False
         origin = self.headers.get("Origin")
         if origin and origin not in self.app.origins:
-            self._json(403, {"error": "origin", "message": "허용하지 않는 Origin"})
+            self._json(403, {"error": "origin", "message": "허용하지 않는 Origin 이에요"})
             return False
         return True
 
     def _api_guard(self) -> bool:
         # 토큰은 서버가 그린 페이지에만 들어 있다. 다른 탭의 웹페이지가 보내기를 흉내 내지 못하게 한다.
         if self.headers.get("X-Picker-Token") != self.app.token:
-            self._json(403, {"error": "token", "message": "페이지가 오래됐다. 새로고침한다."})
+            self._json(403, {"error": "token", "message": "페이지가 오래됐어요. 새로고침해 주세요."})
             return False
         return True
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > MAX_BODY:
-            raise ValueError("본문 크기가 맞지 않는다")
+            raise ValueError("본문 크기가 맞지 않아요")
         return json.loads(self.rfile.read(n).decode("utf-8"))
 
     def do_GET(self):
@@ -930,18 +930,18 @@ def deliver_inbox(d: Path, sub: dict) -> dict:
     res = {"seq": sub["seq"], "via": "inbox", "ok": False, "message": ""}
     t0 = time.time()
     if not info:
-        res["message"] = "Claude 세션 인박스 소켓이 없다 (세션이 끝났거나 다시 시작됐다)."
+        res["message"] = "Claude 세션 인박스 소켓이 없어요 (세션이 끝났거나 다시 시작됐어요)."
     else:
         try:
             r = subprocess.run([sys.executable, "-c", INBOX_HELPER], input=json.dumps(
                 {"socket": info["socket"], "token": info["token"], "text": sub["message"]}, ensure_ascii=False),
                 capture_output=True, text=True, encoding="utf-8", timeout=10)
             if r.returncode == 0:
-                res.update(ok=True, message="Claude 세션에 바로 넣었다.")
+                res.update(ok=True, message="Claude 세션에 바로 넣었어요.")
             else:
-                res["message"] = "Claude 세션에 넣지 못했다: " + (r.stderr.strip().splitlines() or ["?"])[-1][:200]
+                res["message"] = "Claude 세션에 넣지 못했어요: " + (r.stderr.strip().splitlines() or ["?"])[-1][:200]
         except (OSError, subprocess.TimeoutExpired) as e:
-            res["message"] = f"Claude 세션에 넣지 못했다: {e}"
+            res["message"] = f"Claude 세션에 넣지 못했어요: {e}"
     res.update(at=now_iso(), tookSec=round(time.time() - t0, 2))
     print(f"전달 #{sub['seq']} ({res['tookSec']}초, inbox): {res['message']}", flush=True)
     write_json(priv(d) / "delivery.json", res)
@@ -972,23 +972,23 @@ def deliver_thuminal(d: Path, sub: dict) -> dict:
     t = target_session(d)
     res = {"seq": sub["seq"], "via": "thuminal", "session": t.get("session", ""), "ok": False, "message": ""}
     # term send --enter 는 글이 화면에 찍힐 때까지 기다렸다 Enter 를 친다. 그동안 페이지가 "전달됐다" 로 앞서 보이지 않게 넣는 중임을 적는다.
-    write_json(priv(d) / "delivery.json", dict(res, pending=True, message="Claude 입력창에 넣는 중이다."))
+    write_json(priv(d) / "delivery.json", dict(res, pending=True, message="Claude 입력창에 넣는 중이에요."))
     t0 = time.time()
-    keep = f"보낸 내용은 submissions/{sub['seq']:04d}.json 에 있다."
+    keep = f"보낸 내용은 submissions/{sub['seq']:04d}.json 에 있어요."
     try:
         me = find_session(tm_json(t, "term", "ls"), t)
         if not me:
-            res["message"] = f"thuminal 세션 s{t.get('session')} 이 없다 (끝났거나 지워졌다). 넣지 않았다. {keep}"
+            res["message"] = f"thuminal 세션 s{t.get('session')} 이 없어요 (끝났거나 지워졌어요). 넣지 않았어요. {keep}"
         elif (me.get("state") or {}).get("state") != "running" or not me.get("agent"):
-            res["message"] = f"그 세션에 지금 에이전트가 없어(셸로 돌아갔다) 넣지 않았다. {keep}"
+            res["message"] = f"그 세션에 지금 에이전트가 없어서 (셸로 돌아갔어요) 넣지 않았어요. {keep}"
         else:
             sid = str(me["id"])
             res["session"] = sid
             # 셸 입력을 거치지 않고 인자로 바로 넘긴다. 줄바꿈이 없는 한 줄이라 중간에 제출되지 않는다
             tm_run(t, "term", "send", "--enter", sid, one_line(sub, d), timeout=45)
-            res.update(ok=True, message="Claude 입력창에 넣었다.")
+            res.update(ok=True, message="Claude 입력창에 넣었어요.")
     except (RuntimeError, OSError, subprocess.TimeoutExpired, TypeError, KeyError) as e:
-        res["message"] = f"thuminal 세션에 넣지 못했다: {e}"
+        res["message"] = f"thuminal 세션에 넣지 못했어요: {e}"
     res.update(at=now_iso(), tookSec=round(time.time() - t0, 2))
     print(f"전달 #{sub['seq']} ({res['tookSec']}초, thuminal): {res['message']}", flush=True)
     write_json(priv(d) / "delivery.json", res)
