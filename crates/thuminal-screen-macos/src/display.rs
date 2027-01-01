@@ -144,6 +144,7 @@ impl ScreenSource for Screens {
 
     fn open(&self, monitor: u32) -> Result<Box<dyn Capture>> {
         access::need_screen()?;
+        let _settled = virtuals::settled();
         Ok(Box::new(capture::MacCapture::new(find(monitor)?)?))
     }
 

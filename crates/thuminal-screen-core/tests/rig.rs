@@ -16,6 +16,8 @@ use thuminal_screen_core::{
 struct Computer {
     all: Mutex<Vec<Monitor>>,
     made: Arc<AtomicU32>,
+    /// 다시 만든 바로 뒤에는 이만큼 열지 못한다
+    late: AtomicU32,
 }
 
 fn monitor(id: u32, x: i32, width: u32, height: u32, scale: f32) -> Monitor {
@@ -28,6 +30,9 @@ impl ScreenSource for Computer {
     }
 
     fn open(&self, id: u32) -> Result<Box<dyn Capture>> {
+        if id != 1 && self.late.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            return Err(ScreenError::Unavailable("아직 만드는 중이다".into()));
+        }
         self.all.lock().unwrap().iter().find(|m| m.id == id).ok_or(ScreenError::Unavailable("없다".into()))?;
         Ok(Box::new(Frames { pixels: vec![0; 64 * 64 * 4], from: (id != 1).then(|| (self.made.clone(), self.made.load(Ordering::SeqCst))) }))
     }
@@ -44,6 +49,9 @@ impl ExtraMonitors for Computer {
             return Err(ScreenError::Unavailable("더 못 더해요".into()));
         }
         self.made.fetch_add(1, Ordering::SeqCst);
+        if all.len() > 1 {
+            self.late.store(2, Ordering::SeqCst);
+        }
         let id = all.iter().map(|m| m.id).max().unwrap_or(0) + 1;
         all.push(monitor(id, 1000 * id as i32, width, height, scale));
         Ok(id)

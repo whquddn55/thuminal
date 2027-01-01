@@ -604,6 +604,22 @@ fn pace(refresh: f32, max_fps: u32) -> f32 {
     if refresh > 1.0 { refresh.min(theirs) } else { theirs.min(USUAL_FPS) }
 }
 
+/// 다시 만들어진 가상 모니터를 잡는다. 목록은 다 만들어진 뒤에 오므로, 지운 것이면 거기에 없다.
+/// 목록을 본 바로 뒤에 또 다시 만들기도 해 몇 번 해 본다
+fn reopen(screen: &dyn ScreenSource, monitor: u32) -> Result<Box<dyn crate::Capture>> {
+    let mut tries = 0;
+    loop {
+        let here = screen.monitors()?.iter().any(|m| m.id == monitor);
+        match screen.open(monitor) {
+            Err(_) if here && tries < CAPTURE_TRIES => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// 모니터 하나를 잡아 인코딩한다. 멈추라고 할 때까지 돈다
 fn stream(
     parts: &Parts,
@@ -641,17 +657,15 @@ fn stream(
         let now = shared.rigs.load(Ordering::Relaxed);
         if extra && now != rigs {
             rigs = now;
-            capture = parts.screen.open(monitor)?;
+            capture = reopen(parts.screen.as_ref(), monitor)?;
         }
         let next = match capture.next(wait) {
-            // 다시 만드는 중이면 끝나기를 기다렸다가 잇는다. 지운 것이면 목록에 없다
             Err(e) if extra => {
-                let back = parts.screen.monitors()?.iter().any(|m| m.id == monitor);
                 lost += 1;
-                if !back || lost > CAPTURE_TRIES {
+                if lost > CAPTURE_TRIES {
                     return Err(e);
                 }
-                capture = parts.screen.open(monitor)?;
+                capture = reopen(parts.screen.as_ref(), monitor)?;
                 continue;
             }
             next => next?,
