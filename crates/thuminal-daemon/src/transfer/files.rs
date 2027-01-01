@@ -476,8 +476,7 @@ mod tests {
     fn odd_names_stay_inside_and_apart() {
         let e = [entry(&["a"], None), entry(&["a", "../../x"], Some(1)), entry(&["a", "B.txt"], Some(1)), entry(&["a", "b.txt"], Some(1)), entry(&[".."], Some(1))];
         check(&e).unwrap();
-        let got: Vec<String> = local_paths(&e, false).iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        assert_eq!(got, ["a", "a/.._.._x", "a/B.txt", "a/b (1).txt", "_"]);
+        assert_eq!(local_paths(&e, false), ["a", "a/.._.._x", "a/B.txt", "a/b (1).txt", "_"].map(PathBuf::from));
         for bad in [vec![], vec![entry(&[], Some(1))], vec![entry(&["a", "b"], Some(1))], vec![entry(&["a"], Some(1)), entry(&["a"], Some(1))], vec![entry(&["a"], Some(1)), entry(&["a", "b"], Some(1))], vec![entry(&["a"], Some(u64::MAX)), entry(&["b"], Some(1))]] {
             assert!(check(&bad).is_err(), "{bad:?}");
         }
