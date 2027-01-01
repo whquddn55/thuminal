@@ -15,10 +15,10 @@ use objc2_core_graphics::{
     CGError, CGGetActiveDisplayList, CGMainDisplayID, kCGDisplayShowDuplicateLowResolutionModes,
 };
 use objc2_foundation::{NSNumber, NSString};
-use thuminal_screen_core::{Capture, Monitor, Result, ScreenError, ScreenSource, closest_mode};
+use thuminal_screen_core::{Capture, ExtraMonitors, Monitor, Result, ScreenError, ScreenSource, closest_mode};
 
 use crate::cf::{Carry, dict};
-use crate::{access, app, awake, capture};
+use crate::{access, app, awake, capture, virtuals};
 
 #[link(name = "ColorSync", kind = "framework")]
 unsafe extern "C-unwind" {
@@ -72,12 +72,13 @@ pub fn displays() -> Result<Vec<Display>> {
                 // 내장 화면은 0 을 주기도 한다
                 refresh: if refresh > 0.0 { refresh } else { fps },
                 primary: id == main,
+                extra: virtuals::is_ours(id),
             };
             Some(Display { id, monitor, bounds })
         })
         .collect();
     // 자리에는 가장 큰 배율을 곱한다. 배율이 섞여 있어도 모니터끼리 겹치지 않고 차례가 지켜진다
-    let scale = out.iter().map(|d| d.monitor.scale).fold(1.0, f32::max) as f64;
+    let scale = unit(&out);
     for d in &mut out {
         d.monitor.x = (d.bounds.origin.x * scale).round() as i32;
         d.monitor.y = (d.bounds.origin.y * scale).round() as i32;
@@ -87,6 +88,11 @@ pub fn displays() -> Result<Vec<Display>> {
         return Err(ScreenError::Unavailable("그 맥에 켜진 모니터가 없어요".into()));
     }
     Ok(out)
+}
+
+/// 와이어의 자리 1 이 몇 분의 1pt 인가
+pub fn unit(all: &[Display]) -> f64 {
+    all.iter().map(|d| d.monitor.scale).fold(1.0, f32::max) as f64
 }
 
 pub fn find(monitor: u32) -> Result<Display> {
@@ -131,6 +137,8 @@ impl ScreenSource for Screens {
     /// 화면 기록 권한이 없으면 목록도 주지 않는다. 보는 쪽은 무엇을 켜야 하는지 보이고 기다린다
     fn monitors(&self) -> Result<Vec<Monitor>> {
         access::need_screen()?;
+        // 가상 모니터를 다시 만드는 동안에는 빠진 목록이 나간다
+        let _settled = virtuals::settled();
         Ok(displays()?.into_iter().map(|d| d.monitor).collect())
     }
 
@@ -159,6 +167,10 @@ impl ScreenSource for Screens {
         true
     }
 
+    fn extra(&self) -> Option<&dyn ExtraMonitors> {
+        virtuals::possible().then_some(&virtuals::Virtuals)
+    }
+
     fn can_fit(&self) -> bool {
         displays().is_ok_and(|all| all.iter().any(|d| modes(d.id).len() > 1))
     }
@@ -179,7 +191,7 @@ impl Drop for Fitted {
 }
 
 /// 고를 수 있는 해상도. Retina 의 배율 모드까지 넣는다
-fn modes(id: CGDirectDisplayID) -> Vec<CFRetained<CGDisplayMode>> {
+pub fn modes(id: CGDirectDisplayID) -> Vec<CFRetained<CGDisplayMode>> {
     // SAFETY: 살아 있는 상수 글이다
     let all = dict(&[(unsafe { kCGDisplayShowDuplicateLowResolutionModes }, CFBoolean::new(true))]);
     // SAFETY: 문서가 정한 열쇠 하나를 담은 사전이다
@@ -189,7 +201,7 @@ fn modes(id: CGDirectDisplayID) -> Vec<CFRetained<CGDisplayMode>> {
     list.iter().filter(|m| CGDisplayMode::is_usable_for_desktop_gui(Some(m))).collect()
 }
 
-fn switch(id: CGDirectDisplayID, mode: &CGDisplayMode) -> Result<()> {
+pub fn switch(id: CGDirectDisplayID, mode: &CGDisplayMode) -> Result<()> {
     let mut config = std::ptr::null_mut();
     // SAFETY: 받을 자리를 넘겨 설정을 시작하고, 성공했을 때만 그것으로 바꾸고 마친다(실패하면 버린다)
     let done = unsafe {
@@ -208,15 +220,15 @@ fn switch(id: CGDirectDisplayID, mode: &CGDisplayMode) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Mode {
+pub struct Mode {
     /// 화소와 점
-    pixels: (u32, u32),
+    pub pixels: (u32, u32),
     points: (u32, u32),
     refresh: f64,
 }
 
 impl Mode {
-    fn of(m: &CGDisplayMode) -> Self {
+    pub fn of(m: &CGDisplayMode) -> Self {
         let m = Some(m);
         Self {
             pixels: (CGDisplayMode::pixel_width(m) as u32, CGDisplayMode::pixel_height(m) as u32),
@@ -225,7 +237,7 @@ impl Mode {
         }
     }
 
-    fn scale(&self) -> f32 {
+    pub fn scale(&self) -> f32 {
         self.pixels.0 as f32 / self.points.0.max(1) as f32
     }
 }

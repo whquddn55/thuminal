@@ -218,6 +218,7 @@ export class TauriHostApi implements HostApi {
         removeDevice: (id) => this.req<RemoteStatus>({ type: "remove_remote_device", id }, (r) => r.remote),
         screen: () => this.req<ScreenStatus>({ type: "get_screen" }, (r) => r.screen),
         allowScreen: (allowed) => this.req<ScreenStatus>({ type: "set_screen", allowed }, (r) => r.screen),
+        removeScreenMonitors: () => this.req<ScreenStatus>({ type: "remove_screen_monitors" }, (r) => r.screen),
         screenLock: () => this.req<ScreenLock>({ type: "get_screen_lock" }, (r) => r.lock),
         setScreenLock: (on) => this.req<ScreenLock>({ type: "set_screen_lock", on }, (r) => r.lock),
         virtualScreen: () => this.req<VirtualScreen>({ type: "get_virtual_screen" }, (r) => r.screen),

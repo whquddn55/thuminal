@@ -349,6 +349,8 @@ export const ACCESS_PROTOCOL_MINOR = 32;
 export const SCREEN_LOCK_PROTOCOL_MINOR = 31;
 /** 데몬 프로토콜 부 버전이 이 값 이상이어야 모니터가 없을 때 쓸 가상 화면(`get_virtual_screen` · `set_virtual_screen`)을 켜고 끈다 */
 export const VIRTUAL_SCREEN_PROTOCOL_MINOR = 35;
+/** 데몬 프로토콜 부 버전이 이 값 이상이어야 다른 컴퓨터가 더한 가상 모니터를 지운다 (`remove_screen_monitors`, `ScreenStatus.monitors`) */
+export const SCREEN_MONITORS_PROTOCOL_MINOR = 36;
 /** 데몬이 글 · 키를 틈을 두고 끝까지 넣어 주는(`send_keys`) 부 버전 */
 export const KEYS_PROTOCOL_MINOR = 26;
 /** 앱 원격 업데이트(`update_app`)와 Windows 방화벽 허용 묻기(`screen_access` 의 `inbound`)를 아는 데몬 */
@@ -824,6 +826,8 @@ export interface ScreenStatus {
   /** 같은 계정의 다른 컴퓨터가 이 화면을 보고 조작해도 된다 */
   allowed: boolean;
   watchers: ScreenWatcher[];
+  /** 다른 컴퓨터가 더해 둔 가상 모니터 수 (부 버전 36) */
+  monitors?: number;
 }
 
 /** 화면을 내보내고 클립보드를 나누는 데 필요한 OS 권한이 있는지 (`screen_access`, 부 버전 32). 이 OS 에 없는 것과 알 수 없는 것은 빠진다 */

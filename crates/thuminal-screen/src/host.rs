@@ -51,15 +51,24 @@ pub async fn serve(client: Client, host: Arc<Host>, identity: Identity, vet: imp
     let mut watchers = host.watchers();
     tokio::pin!(ended);
     let mut check = tokio::time::interval(Duration::from_secs(1));
+    let mut extra = 0;
     loop {
         tokio::select! {
             _ = client.closed() => break,
             _ = &mut ended => break,
             // 보는 쪽은 저절로 다시 붙고, 데몬은 그때 새 도우미를 띄운다
-            _ = check.tick() => if adapters::stale(!watchers.borrow().is_empty()) {
-                info!(event = "screen_host_restart");
-                break;
-            },
+            _ = check.tick() => {
+                let now = host.extra_monitors();
+                if now != extra {
+                    extra = now;
+                    let _ = client.request(Request::ScreenMonitors { count: now as u32 }).await;
+                }
+                // 더한 모니터는 이 프로세스가 끝나면 사라진다
+                if adapters::stale(now > 0 || !watchers.borrow().is_empty()) {
+                    info!(event = "screen_host_restart");
+                    break;
+                }
+            }
             changed = watchers.changed() => {
                 if changed.is_err() {
                     break;
@@ -94,6 +103,7 @@ pub async fn serve(client: Client, host: Arc<Host>, identity: Identity, vet: imp
                     let _ = client.request(reply).await;
                 }
                 Ok(Event::ScreenKick { id }) => host.kick(id),
+                Ok(Event::ScreenRemoveMonitors) => host.remove_extra_monitors(),
                 Ok(Event::ScreenQuit) => break,
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,

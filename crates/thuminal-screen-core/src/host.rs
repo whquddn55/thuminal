@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use quinn::{Connection, Endpoint, VarInt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tracing::{info, warn};
 
 use crate::files::{self, AsUser, Folders};
@@ -22,8 +22,10 @@ use crate::nap::nap;
 use crate::rate::Rate;
 use crate::sound::{self, AudioCodec, Cutter};
 use crate::wire::{Can, Header, Move, ToHost, ToViewer, VERSION, read_message, write_message};
-use crate::{typing, AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenError, ScreenSource};
+use crate::{typing, AudioSource, Codec, Codecs, Cursor, EncoderConfig, InputSink, Monitor, MouseButton, Packet, Result, ScreenError, ScreenSource, Spot};
 
+/// 다시 만들어진 가상 모니터를 이만큼까지 다시 잡는다
+const CAPTURE_TRIES: u32 = 10;
 /// 아직 닿지 않은 프레임이 이만큼이면 새로 인코딩하지 않는다. 먼 길이면 왕복하는 동안 보낼 장수만큼 늘린다
 const IN_FLIGHT: usize = 3;
 const MOST_IN_FLIGHT: usize = 40;
@@ -100,6 +102,9 @@ pub struct Host {
     next: AtomicU64,
     watchers: watch::Sender<Vec<Watcher>>,
     live: Mutex<HashMap<u64, Connection>>,
+    /// 누가 모니터를 더하거나 옮겼다. 수는 그때마다 는다
+    rigged: Notify,
+    rigs: Arc<AtomicU64>,
     started: Instant,
 }
 
@@ -120,8 +125,27 @@ impl Host {
             next: AtomicU64::new(1),
             watchers: watch::channel(Vec::new()).0,
             live: Default::default(),
+            rigged: Notify::new(),
+            rigs: Default::default(),
             started: Instant::now(),
         })
+    }
+
+    /// 더해 둔 가상 모니터 수
+    pub fn extra_monitors(&self) -> usize {
+        self.parts.screen.extra().map_or(0, |e| e.count())
+    }
+
+    /// 더한 가상 모니터를 모두 지운다. 기다리지 않는다
+    pub fn remove_extra_monitors(self: &Arc<Self>) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            if let Some(Err(e)) = me.parts.screen.extra().map(|e| e.remove(None)) {
+                warn!(event = "screen_rig_failed", error = %e);
+            }
+            me.rigs.fetch_add(1, Ordering::Relaxed);
+            me.rigged.notify_waiters();
+        });
     }
 
     /// 한 번 쓰는 표를 넣는다. `from` 에서 온 연결만 쓸 수 있다
@@ -231,7 +255,7 @@ impl Host {
         let notice = monitors.as_ref().err().cloned();
         let mut told = notice.clone();
         let monitors = monitors.unwrap_or_default();
-        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention, files: true, text };
+        let can = Can { fit: can_fit, audio: self.parts.audio.is_some(), secure_attention: self.parts.secure_attention, files: true, text, monitors: self.parts.screen.extra().is_some() };
         write_message(
             &mut tx,
             &ToViewer::Welcome { version: VERSION, os: std::env::consts::OS.into(), monitors: monitors.clone(), can },
@@ -284,7 +308,11 @@ impl Host {
             async move {
                 let mut last = monitors;
                 loop {
-                    tokio::time::sleep(MONITORS_EVERY).await;
+                    // 모니터를 더하거나 옮긴 것은 기다리지 않고 모두에게 알린다
+                    tokio::select! {
+                        _ = tokio::time::sleep(MONITORS_EVERY) => {}
+                        _ = me.rigged.notified() => {}
+                    }
                     let news = match me.monitors().await {
                         Ok(now) if now != last || told.is_some() => {
                             (last, told) = (now.clone(), None);
@@ -313,6 +341,7 @@ impl Host {
         let mut counters: HashMap<u32, Arc<AtomicU64>> = HashMap::new();
         let mut limit = 0;
         let (fits, fitter) = spawn_fit(self.parts.screen.clone(), say.clone());
+        let rig = spawn_rig(self.clone(), say.clone());
         let mut speaking: Option<Arc<AtomicBool>> = None;
         let result = loop {
             let message = match read_message::<_, ToHost>(&mut rx).await {
@@ -326,7 +355,7 @@ impl Host {
                     if let Some(old) = streams.remove(&monitor) {
                         old.halt();
                     }
-                    let shared = Arc::new(Shared::new(max_fps, limit, counters.entry(monitor).or_default().clone()));
+                    let shared = Arc::new(Shared::new(max_fps, limit, counters.entry(monitor).or_default().clone(), self.rigs.clone()));
                     streams.insert(monitor, shared.clone());
                     self.spawn_stream(conn.clone(), monitor, codecs.clone(), shared, say.clone());
                 }
@@ -389,6 +418,10 @@ impl Host {
                 ToHost::SecureAttention => {
                     let _ = input.send(Input::SecureAttention);
                 }
+                ToHost::AddMonitor { width, height, scale } => drop(rig.send(Rig::Add(width, height, scale))),
+                ToHost::ResizeMonitor { monitor, width, height, scale } => drop(rig.send(Rig::Resize(monitor, width, height, scale))),
+                ToHost::RemoveMonitor { monitor } => drop(rig.send(Rig::Remove(monitor))),
+                ToHost::ArrangeMonitors { spots } => drop(rig.send(Rig::Arrange(spots))),
                 ToHost::Hello { .. } | ToHost::Unknown => {}
             }
         };
@@ -484,6 +517,8 @@ struct Shared {
     key: AtomicBool,
     limit: AtomicU32,
     seq: Arc<AtomicU64>,
+    /// [`Host::rigs`]
+    rigs: Arc<AtomicU64>,
     /// 보냈지만 받았다는 답이 오지 않은 프레임과 보낸 때
     in_flight: Mutex<BTreeMap<u64, Instant>>,
     room: Condvar,
@@ -497,12 +532,13 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(max_fps: u32, limit: u32, seq: Arc<AtomicU64>) -> Self {
+    fn new(max_fps: u32, limit: u32, seq: Arc<AtomicU64>, rigs: Arc<AtomicU64>) -> Self {
         Self {
             stop: AtomicBool::new(false),
             key: AtomicBool::new(false),
             limit: AtomicU32::new(limit),
             seq,
+            rigs,
             in_flight: Default::default(),
             room: Condvar::new(),
             most: AtomicUsize::new(IN_FLIGHT),
@@ -578,7 +614,8 @@ fn stream(
     started: Instant,
     out: &mpsc::UnboundedSender<(Header, Vec<u8>)>,
 ) -> Result<()> {
-    let refresh = parts.screen.monitors()?.into_iter().find(|m| m.id == monitor).map_or(0.0, |m| m.refresh);
+    let mut rigs = shared.rigs.load(Ordering::Relaxed);
+    let (refresh, extra) = parts.screen.monitors()?.into_iter().find(|m| m.id == monitor).map_or((0.0, false), |m| (m.refresh, m.extra));
     let mut fps = pace(refresh, shared.max_fps);
     // 간격을 조금 짧게 잡아, 주사율과 맞물릴 때 한 장 걸러 놓치지 않게 한다
     let mut gap = Duration::from_secs_f32(0.9 / fps);
@@ -590,7 +627,7 @@ fn stream(
     // 다음 장을 보낼 때. 늦으면 한 장까지만 바로 따라잡는다 (보낸 때부터 다시 세면 늦은 만큼 그대로 느려진다)
     let mut due = last;
     let mut refined = REFINE;
-    let mut broken = 0;
+    let (mut broken, mut lost) = (0, 0);
 
     while shared.wait_room() {
         if let Some(c) = capture.cursor() {
@@ -600,7 +637,26 @@ fn stream(
         nap(due.saturating_duration_since(Instant::now()));
         let want_key = shared.key.load(Ordering::Relaxed);
         let wait = if want_key { Duration::ZERO } else { Duration::from_millis(16) };
-        let picture = match capture.next(wait)? {
+        // 가상 모니터는 다른 것을 더하거나 크기를 바꿀 때 다시 만들어지기도 한다. 그러면 잡던 것은 죽은 모니터다
+        let now = shared.rigs.load(Ordering::Relaxed);
+        if extra && now != rigs {
+            rigs = now;
+            capture = parts.screen.open(monitor)?;
+        }
+        let next = match capture.next(wait) {
+            // 다시 만드는 중이면 끝나기를 기다렸다가 잇는다. 지운 것이면 목록에 없다
+            Err(e) if extra => {
+                let back = parts.screen.monitors()?.iter().any(|m| m.id == monitor);
+                lost += 1;
+                if !back || lost > CAPTURE_TRIES {
+                    return Err(e);
+                }
+                capture = parts.screen.open(monitor)?;
+                continue;
+            }
+            next => next?,
+        };
+        let picture = match next {
             Some(p) => {
                 refined = 0;
                 p
@@ -721,6 +777,48 @@ fn spawn_fit(screen: Arc<dyn ScreenSource>, say: mpsc::UnboundedSender<ToViewer>
         })
         .expect("스레드를 만들지 못했다");
     (tx, thread)
+}
+
+#[derive(Debug)]
+enum Rig {
+    Add(u32, u32, f32),
+    Resize(u32, u32, u32, f32),
+    Remove(u32),
+    Arrange(Vec<Spot>),
+}
+
+/// 모니터를 더하고 옮기는 스레드. 몇 초 걸리기도 해 입력과 따로 돈다. 연결이 끝나도 하던 것은 마친다
+fn spawn_rig(host: Arc<Host>, say: mpsc::UnboundedSender<ToViewer>) -> std::sync::mpsc::Sender<Rig> {
+    let (tx, rx) = std::sync::mpsc::channel::<Rig>();
+    let work = move || {
+        let screen = &host.parts.screen;
+        while let Ok(what) = rx.recv() {
+            let Some(extra) = screen.extra() else { continue };
+            info!(event = "screen_rig", ?what);
+            let size = |w: u32, h: u32| (w.clamp(640, 7680), h.clamp(480, 7680));
+            let done = match what {
+                Rig::Add(w, h, s) => extra.add(size(w, h).0, size(w, h).1, s.clamp(1.0, 4.0)).map(Some),
+                Rig::Resize(m, w, h, s) => extra.resize(m, size(w, h).0, size(w, h).1, s.clamp(1.0, 4.0)).map(|()| None),
+                Rig::Remove(m) => extra.remove(Some(m)).map(|()| None),
+                Rig::Arrange(spots) => extra.arrange(&spots).map(|()| None),
+            };
+            host.rigs.fetch_add(1, Ordering::Relaxed);
+            // 더한 모니터를 바로 열 수 있게 목록이 먼저 가야 한다
+            if let Ok(monitors) = screen.monitors() {
+                let _ = say.send(ToViewer::Monitors { monitors });
+            }
+            host.rigged.notify_waiters();
+            let _ = say.send(match done {
+                Ok(added) => ToViewer::MonitorsDone { added },
+                Err(e) => {
+                    warn!(event = "screen_rig_failed", error = %e);
+                    ToViewer::MonitorsFailed { message: e.to_string() }
+                }
+            });
+        }
+    };
+    std::thread::Builder::new().name("screen-rig".into()).spawn(work).expect("스레드를 만들지 못했다");
+    tx
 }
 
 /// 소리를 잡아 보내는 스레드

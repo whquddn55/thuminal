@@ -124,6 +124,11 @@ async fn run() {
     let status = screen(&c, Request::GetScreen).await;
     assert!(status.available && status.allowed && status.watchers.is_empty());
 
+    // 더한 가상 모니터가 없으면 기다리지 않고 답한다
+    let asked = std::time::Instant::now();
+    assert_eq!(screen(&c, Request::RemoveScreenMonitors).await.monitors, 0);
+    assert!(asked.elapsed() < Duration::from_secs(2));
+
     // 권한: 이 OS 에 있는 것만 답하고, 답을 받은 파일을 남기지 않는다
     let Response::ScreenAccess { access } = c.request(Request::ScreenAccess { ask: None }).await.unwrap() else { panic!() };
     println!("{access:?}");

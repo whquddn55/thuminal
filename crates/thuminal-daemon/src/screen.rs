@@ -58,6 +58,8 @@ struct Inner {
     host: Option<(u64, mpsc::UnboundedSender<Frame>)>,
     waiting: HashMap<String, oneshot::Sender<Listening>>,
     watchers: Vec<ScreenWatcher>,
+    /// 도우미가 더해 둔 가상 모니터 수
+    monitors: u32,
 }
 
 pub struct Screens {
@@ -84,6 +86,32 @@ impl Screens {
 
     pub fn watchers(&self) -> Vec<ScreenWatcher> {
         self.inner.lock().unwrap().watchers.clone()
+    }
+
+    pub fn monitors(&self) -> u32 {
+        self.inner.lock().unwrap().monitors
+    }
+
+    pub fn set_monitors(&self, conn: u64, count: u32) {
+        if self.is_host(conn) {
+            self.inner.lock().unwrap().monitors = count;
+        }
+    }
+
+    /// 더한 가상 모니터를 모두 지우게 한다
+    pub fn ask_remove_monitors(&self) {
+        if let Some((_, host)) = &self.inner.lock().unwrap().host {
+            let _ = host.send(Frame::json(&ServerMessage::Event { event: Event::ScreenRemoveMonitors }));
+        }
+    }
+
+    /// 지우게 하고 지워질 때까지 잠깐 기다린다
+    pub async fn remove_monitors(&self) {
+        self.ask_remove_monitors();
+        let until = Instant::now() + LISTEN;
+        while self.monitors() > 0 && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// 화면을 보려는 상대에게 줄 표를 만든다. 오류 글은 상대 화면에 그대로 뜬다
@@ -214,6 +242,7 @@ impl Screens {
         }
         inner.host = None;
         inner.waiting.clear();
+        inner.monitors = 0;
         self.ready.send_replace(false);
         drop(inner);
         self.set_watchers(conn, Vec::new());

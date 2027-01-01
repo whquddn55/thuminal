@@ -36,7 +36,7 @@ mod live {
     use thuminal_screen_core::host::{Host, Parts};
     use thuminal_screen_core::net::Identity;
     use thuminal_screen_core::viewer::{Event, Viewer};
-    use thuminal_screen_core::{AudioSource, Capture, Codec, Codecs, EncoderConfig, InputSink, Monitor, MouseButton, ScreenSource, keys};
+    use thuminal_screen_core::{AudioSource, Capture, Codec, Codecs, EncoderConfig, InputSink, Monitor, MouseButton, ScreenSource, Spot, keys};
     use thuminal_screen_macos::hotkeys::Grab;
     use thuminal_screen_macos::{MacInput, Screens, Sounds, VideoToolbox, access, app, source};
 
@@ -64,7 +64,7 @@ mod live {
             return;
         }
         app::run(|| {
-            let steps: [(&str, fn() -> Outcome); 14] = [
+            let steps: [(&str, fn() -> Outcome); 15] = [
                 ("화면", screen),
                 ("화면 → 코덱", encoded),
                 ("소리", sound),
@@ -78,6 +78,7 @@ mod live {
                 ("해상도", fit),
                 ("끝에서 끝까지", whole),
                 ("배율 2 인 둘째 모니터", second),
+                ("가상 모니터 더하기", extra),
                 ("다른 앱에 한글", other_app),
             ];
             // 도우미가 무엇을 했는지 함께 본다
@@ -1078,7 +1079,7 @@ mod live {
             let _: () = msg_send![&*a, setMaxPixelsHigh: 1600u32];
             let _: () = msg_send![&*a, setSizeInMillimeters: CGSize::new(300.0, 188.0)];
             let _: () = msg_send![&*a, setVendorID: 0x7468u32];
-            let _: () = msg_send![&*a, setProductID: 0x6d6eu32];
+            let _: () = msg_send![&*a, setProductID: 0x6d6fu32];
             let _: () = msg_send![&*a, setSerialNum: 7u32];
             let empty: Allocated<NSObject> = msg_send![display, alloc];
             let d: Option<Retained<NSObject>> = msg_send![empty, initWithDescriptor: &*a];
@@ -1218,6 +1219,199 @@ mod live {
         println!("  다시 꽂은 뒤: 번호 같음 {same}, 화면이 이어짐 {came} ({}ms)", at.elapsed().as_millis());
         drop(back);
         if same && came { Ok(None) } else { Err("뺐다 꽂으면 이어지지 않는다".into()) }
+    }
+
+    /// 시험 창을 이 모니터 안으로 옮기고 이 색으로 칠한다
+    fn carry(m: &Monitor, all: &[Monitor], color: [u8; 3]) {
+        let unit = f64::from(all.iter().map(|m| m.scale).fold(1.0, f32::max));
+        let corner = CGPoint::new(f64::from(m.x) / unit + 60.0, screen_height() - f64::from(m.y) / unit - f64::from(m.height) / f64::from(m.scale) + 60.0);
+        let [r, g, b] = color.map(|c| c as f64 / 255.0);
+        stage(move |s, _| {
+            s.window.setFrameOrigin(corner);
+            s.window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)));
+        });
+    }
+
+    /// 보는 창이 하듯 연결 너머에서 모니터를 더하고 · 옮기고 · 보고 · 누르고 · 지운다
+    fn extra() -> Outcome {
+        if !access::now().screen || input()?.is_none() {
+            return Ok(Some("권한이 없다".into()));
+        }
+        const OTHER: [u8; 3] = [30, 160, 60];
+        let before = Screens.monitors().map_err(text)?;
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(text)?;
+        let codecs: Arc<dyn Codecs> = Arc::new(VideoToolbox::new(Arc::new(OpenH264)));
+        let host = Host::new(Parts {
+            screen: Arc::new(Screens),
+            input: Arc::new(|| Ok(Box::new(MacInput::new()?) as Box<dyn InputSink>)),
+            codecs: codecs.clone(),
+            audio: None,
+            secure_attention: false,
+            folders: Arc::new(|_| None),
+        });
+        let _guard = rt.enter();
+        let id = Identity::generate().map_err(text)?;
+        let door = id.listen(([127, 0, 0, 1], 0).into()).map_err(text)?;
+        let addr = door.local_addr().map_err(text)?;
+        rt.spawn(host.clone().serve(door));
+        host.admit("표".into(), addr.ip(), "시험".into());
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let viewer = rt.block_on(Viewer::connect(addr, &id.fingerprint, "표".into(), codecs, Arc::new(move |e| drop(tx.lock().unwrap().send(e))))).map_err(text)?;
+        // 답이 올 때까지 기다려 (더한 모니터, 목록) 을 준다
+        let done = |what: &str| -> Result<(Option<u32>, Vec<Monitor>), String> {
+            let (at, mut list) = (Instant::now(), None);
+            loop {
+                match rx.recv_timeout(Duration::from_secs(30)).map_err(|_| format!("{what}: 답이 없다"))? {
+                    Event::Monitors(m) => list = Some(m),
+                    Event::MonitorsDone { added } => {
+                        let list = list.ok_or("목록이 먼저 와야 한다")?;
+                        println!("  {what} ({}ms)", at.elapsed().as_millis());
+                        list.iter().for_each(|m| println!("    {m:?}"));
+                        return Ok((added, list));
+                    }
+                    Event::MonitorsFailed(why) => return Err(format!("{what}: {why}")),
+                    Event::Disconnected(why) => return Err(format!("{what}: 연결이 끊겼다 {why:?}")),
+                    _ => {}
+                }
+            }
+        };
+        // 이 모니터의 그림 가운데 이 색이 차지하는 비율이 `wanted` 쪽이 될 때까지 본다
+        let look = |m: &Monitor, color: [u8; 3], wanted: bool, name: &str| -> Result<(), String> {
+            let (until, mut last) = (Instant::now() + Duration::from_secs(10), None);
+            while Instant::now() < until {
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(Event::Frame(f)) if f.monitor == m.id && (f.picture.width, f.picture.height) == (m.width, m.height) => {
+                        let d = &f.picture;
+                        let spots: Vec<_> = (0..40 * 40).map(|n| (d.width as usize * (n % 40) / 40, d.height as usize * (n / 40) / 40)).collect();
+                        let hits = spots.iter().filter(|(x, y)| rgb_at(d, *x, *y).iter().zip(color).all(|(a, b)| a.abs_diff(b) < 12)).count();
+                        last = Some(hits);
+                        if (hits >= 8) == wanted {
+                            println!("  {name}: 그림 {}×{}, 색이 맞는 자리 {hits}/1600", d.width, d.height);
+                            return Ok(());
+                        }
+                    }
+                    Ok(Event::Closed { monitor, message }) if monitor == m.id => return Err(format!("{name}: {message}")),
+                    Ok(Event::Disconnected(why)) => return Err(format!("{name}: 연결이 끊겼다 {why:?}")),
+                    _ => {}
+                }
+            }
+            Err(format!("{name}: 그림이 다르다 (색이 맞는 자리 {last:?}, 있어야 하나 {wanted})"))
+        };
+        let of = |all: &[Monitor], id: Option<u32>| all.iter().find(|m| Some(m.id) == id).cloned().ok_or("더한 모니터가 목록에 없다".to_string());
+        let run = || -> Result<(), String> {
+            viewer.add_monitor(1920, 1080, 1.0);
+            let (a, _) = done("더하기 1920×1080")?;
+            viewer.add_monitor(2560, 1600, 2.0);
+            let (b, all) = done("더하기 2560×1600 @2")?;
+            for (id, want) in [(a, (1920, 1080, 1.0)), (b, (2560, 1600, 2.0))] {
+                let m = of(&all, id)?;
+                if (m.width, m.height, m.scale) != want || !m.extra || !m.name.starts_with("가상 모니터") {
+                    return Err(format!("모양이 다르다: {m:?}"));
+                }
+            }
+            if host.extra_monitors() != 2 || all.iter().filter(|m| m.extra).count() != 2 {
+                return Err("가상 모니터 수가 다르다".into());
+            }
+            settle();
+            if let Some(dir) = std::env::var_os("THUMINAL_PROBE_DIR") {
+                let _ = Command::new("screencapture").args(["-x", "-m"]).arg(PathBuf::from(dir).join("mac-extra-menu.png")).status();
+            }
+
+            // 주 모니터 왼쪽으로 옮긴다
+            let (m, main) = (of(&all, a)?, all.iter().find(|m| m.primary).ok_or("주 모니터가 없다")?.clone());
+            let unit = all.iter().map(|m| m.scale).fold(1.0, f32::max);
+            let left = -((m.width as f32 / m.scale * unit) as i32);
+            viewer.arrange_monitors(vec![Spot { monitor: m.id, x: left, y: 0 }, Spot { monitor: main.id, x: main.x, y: main.y }]);
+            let (_, all) = done("왼쪽으로 옮기기")?;
+            let m = of(&all, a)?;
+            if (m.x, m.y) != (left, 0) || all.iter().find(|m| m.primary).map(|m| (m.id, m.x, m.y)) != Some((main.id, 0, 0)) {
+                return Err("자리가 다르다".into());
+            }
+
+            // 거기에 놓은 창이 보이고, 눌러 글을 넣을 수 있다
+            clear();
+            source::select("com.apple.keylayout.US");
+            source::select("com.apple.keylayout.ABC");
+            viewer.open(m.id, 0);
+            carry(&m, &all, COLOR);
+            look(&m, COLOR, true, "더한 모니터의 창")?;
+            settle();
+            let inside = stage(|s, _| s.window.contentRectForFrameRect(s.window.frame()));
+            let (px, py) = (inside.origin.x + 160.0, screen_height() - inside.origin.y - inside.size.height + 180.0);
+            let (x, y) = ((px - f64::from(m.x) / f64::from(unit)) as f32 * m.scale / m.width as f32, (py - f64::from(m.y) / f64::from(unit)) as f32 * m.scale / m.height as f32);
+            viewer.move_to(m.id, x, y);
+            viewer.button(m.id, x, y, MouseButton::Left, true);
+            viewer.button(m.id, x, y, MouseButton::Left, false);
+            for code in ["KeyO", "KeyK"] {
+                let hid = keys::by_code(code).unwrap().hid;
+                viewer.key(hid, true);
+                viewer.key(hid, false);
+            }
+            let typed = wait(Duration::from_secs(5), || written() == "ok");
+            println!("  친 글: {:?} ({typed:?})", written());
+            if typed.is_none() {
+                return Err("더한 모니터의 창에 글이 들어가지 않는다".into());
+            }
+
+            // 하나를 빼고 새로 더해도 각자 자기 그림이 온다. 그냥 더하면 macOS 가 다른 가상 모니터의 그림을 준다
+            viewer.open(b.unwrap_or(0), 0);
+            viewer.remove_monitor(m.id);
+            done("지우기")?;
+            viewer.add_monitor(3840, 2160, 1.0);
+            let (c, all) = done("더하기 3840×2160")?;
+            let (c, b) = (of(&all, c)?, of(&all, b)?);
+            if (c.width, c.height, c.scale) != (3840, 2160, 1.0) {
+                return Err(format!("모양이 다르다: {c:?}"));
+            }
+            viewer.open(c.id, 0);
+            carry(&c, &all, OTHER);
+            look(&c, OTHER, true, "새로 더한 모니터")?;
+            look(&b, OTHER, false, "그대로 둔 모니터")?;
+            carry(&b, &all, COLOR);
+            look(&b, COLOR, true, "그대로 둔 모니터로 옮긴 창")?;
+            look(&c, COLOR, false, "새로 더한 모니터")?;
+
+            // 주 모니터 왼쪽에 둔 것을 키워도 겹치지 않는다
+            viewer.resize_monitor(c.id, 1280, 720, 1.0);
+            let (_, all) = done("줄이기 1280×720")?;
+            let c = of(&all, Some(c.id))?;
+            if (c.width, c.height) != (1280, 720) {
+                return Err(format!("크기가 다르다: {c:?}"));
+            }
+            carry(&c, &all, OTHER);
+            look(&c, OTHER, true, "줄인 모니터")?;
+            viewer.arrange_monitors(vec![Spot { monitor: c.id, x: -((c.width as f32 * unit) as i32), y: 0 }]);
+            done("왼쪽으로 옮기기")?;
+            viewer.resize_monitor(c.id, 1920, 1080, 1.0);
+            let (_, all) = done("키우기 1920×1080")?;
+            let size = |m: &Monitor| ((m.width as f32 / m.scale * unit) as i32, (m.height as f32 / m.scale * unit) as i32);
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    let ((aw, ah), (bw, bh)) = (size(a), size(b));
+                    if a.x < b.x + bw && b.x < a.x + aw && a.y < b.y + bh && b.y < a.y + ah {
+                        return Err(format!("겹쳤다: {a:?} {b:?}"));
+                    }
+                }
+            }
+            // 진짜 모니터는 지우지 못한다
+            viewer.remove_monitor(main.id);
+            match done("진짜 모니터 지우기") {
+                Err(why) => println!("  {why}"),
+                Ok(_) => return Err("진짜 모니터를 지웠다고 한다".into()),
+            }
+            Ok(())
+        };
+        let went = run();
+        host.remove_extra_monitors();
+        let left = wait(Duration::from_secs(10), || host.extra_monitors() == 0 && Screens.monitors().is_ok_and(|m| m.len() == before.len()));
+        println!("  모두 지움: {left:?}");
+        let frame = FRAME.origin;
+        stage(move |s, _| s.window.setFrameOrigin(frame));
+        rt.block_on(host.shut());
+        settle();
+        went?;
+        if left.is_some() { Ok(None) } else { Err("가상 모니터가 남았다".into()) }
     }
 
     /// 모든 스레드가 어디에 있는지 남긴다

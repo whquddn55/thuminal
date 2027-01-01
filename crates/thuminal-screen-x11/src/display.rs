@@ -10,7 +10,7 @@ use thuminal_screen_core::{Capture, Monitor, Result, ScreenError, ScreenSource};
 use tracing::debug;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{ConnectionExt as _, Screen};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Screen};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 /// 우리가 만든 가상 화면의 열쇠 파일 이름. 시험용 Xvfb 와 이것으로 가른다
@@ -61,6 +61,18 @@ impl Display {
         c.query_extension(b"XWAYLAND").is_ok_and(|r| r.reply().is_ok_and(|r| r.present)) || named().unwrap_or(false)
     }
 
+    /// 창 관리자가 떠 있다 (EWMH 의 `_NET_SUPPORTING_WM_CHECK`. 가리키는 창이 살아 있어야 한다)
+    fn has_desktop(&self) -> bool {
+        let check = || {
+            let c = &self.conn;
+            let name = c.intern_atom(true, b"_NET_SUPPORTING_WM_CHECK").ok()?.reply().ok()?.atom;
+            let window = |on: u32| c.get_property(false, on, name, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?.value32()?.next();
+            let keeper = window(self.root())?;
+            (window(keeper)? == keeper).then_some(())
+        };
+        check().is_some()
+    }
+
     pub fn monitors(&self) -> Result<Vec<Monitor>> {
         let c = &self.conn;
         c.randr_query_version(1, 5).map_err(ScreenError::other)?.reply().map_err(ScreenError::other)?;
@@ -87,6 +99,7 @@ impl Display {
                 scale: 1.0,
                 refresh: refresh(m.outputs.first()).unwrap_or(0.0),
                 primary: m.primary,
+                extra: false,
             });
         }
         // X 서버는 주 모니터부터 준다. 사람이 보는 차례(왼쪽 위부터)로 바꾼다
@@ -183,6 +196,12 @@ impl X11 {
                     last = e;
                 }
             }
+        }
+        // 다른 프로그램이 시험하려고 띄운 빈 화면은 까맣기만 하다. 볼 것이 그것뿐이면 그대로 둔다
+        let empty: Vec<bool> = out.iter().map(|(d, _)| self.is_throwaway(d.number) && !d.has_desktop()).collect();
+        if empty.contains(&false) {
+            let mut empty = empty.into_iter();
+            out.retain(|_| empty.next() == Some(false));
         }
         if out.is_empty() { Err(last) } else { Ok(out) }
     }

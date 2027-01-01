@@ -1155,6 +1155,10 @@ pub enum Request {
     },
     /// 도우미가 지금 보고 있는 상대들을 알린다 (minor 28)
     ScreenWatchers { watchers: Vec<ScreenWatcher> },
+    /// 도우미가 지금 더해 둔 가상 모니터 수를 알린다 (minor 36)
+    ScreenMonitors { count: u32 },
+    /// 다른 컴퓨터가 이 컴퓨터에 더한 가상 모니터를 모두 지운다. 원격 연결에서는 받지 않는다 (minor 36)
+    RemoveScreenMonitors,
     /// 클립보드 공유 상태 (minor 29). 아래 클립보드 요청은 모두 같은 Tailscale 계정으로 확인한 상대에게만 답한다
     GetClipboard,
     /// 준 것만 바꾼다. `pause_minutes` 가 없이 `paused` 면 다시 켤 때까지 멈춘다 (minor 29)
@@ -1482,6 +1486,8 @@ pub enum Event {
     ClipboardPut { put: crate::clipboard::ClipPut },
     /// 도우미에게만: 보던 상대를 모두 닫고 꺼져라. 다음 것은 다른 권한으로 뜬다 (minor 31)
     ScreenQuit,
+    /// 도우미에게만: 더한 가상 모니터를 모두 지워라 (minor 36)
+    ScreenRemoveMonitors,
     /// 앱에게만 뜻이 있다: 지금 업데이트하라 (minor 33)
     AppUpdateWanted,
     /// 앱 업데이트가 나아갔거나 앱 버전이 바뀌었다 (minor 33)
@@ -1624,6 +1630,9 @@ pub struct ScreenStatus {
     /// 같은 계정의 다른 컴퓨터가 이 화면을 보고 조작해도 된다
     pub allowed: bool,
     pub watchers: Vec<ScreenWatcher>,
+    /// 다른 컴퓨터가 더해 둔 가상 모니터 수 (minor 36)
+    #[serde(default)]
+    pub monitors: u32,
 }
 
 /// 묻는 창을 띄울 수 있는 OS 권한 (`Request::ScreenAccess`)

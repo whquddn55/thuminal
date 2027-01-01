@@ -22,10 +22,12 @@ mod display;
 pub mod hotkeys;
 mod input;
 mod keys;
+mod menu;
 mod pointer;
 pub mod source;
 mod stream;
 mod surface;
+mod virtuals;
 
 pub use audio::Sounds;
 pub use codec::VideoToolbox;

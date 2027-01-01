@@ -155,6 +155,7 @@ impl Inner {
             scale: 1.0,
             refresh: 0.0,
             primary: i == 0,
+            extra: false,
         });
         let (watch, gone) = async_channel::bounded(1);
         let closed = session.closed(gone);

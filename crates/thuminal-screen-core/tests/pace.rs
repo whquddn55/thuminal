@@ -16,7 +16,7 @@ struct Busy(f32);
 
 impl ScreenSource for Busy {
     fn monitors(&self) -> Result<Vec<Monitor>> {
-        Ok(vec![Monitor { id: 1, name: "가짜".into(), x: 0, y: 0, width: 64, height: 64, scale: 1.0, refresh: self.0, primary: true }])
+        Ok(vec![Monitor { id: 1, name: "가짜".into(), x: 0, y: 0, width: 64, height: 64, scale: 1.0, refresh: self.0, primary: true, extra: false }])
     }
 
     fn open(&self, _: u32) -> Result<Box<dyn Capture>> {
