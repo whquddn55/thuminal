@@ -24,6 +24,7 @@ import { isWorktreeWorkspace, type Pane, type PaneNode, type Renderer, type Sess
 import { pageStore } from "./browser-state";
 import { BrowserPane } from "./BrowserPane";
 import { AgentIcon } from "./agent-icons";
+import { resumeLine } from "./agents";
 import { Button } from "./components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "./components/ui/context-menu";
 import { beginDrag, useDrag } from "./dnd";
@@ -492,6 +493,11 @@ function PaneView({ ws, tab, pane, header }: { ws: WorkspaceId; tab: Tab; pane: 
             <span>
               끝남{session.state.code !== null && ` (코드 ${session.state.code})`}
             </span>
+            {resumeLine(session) && (
+              <Button size="xs" onClick={() => void model.resumeEnded(session.id).catch(model.fail)}>
+                대화 이어 가기
+              </Button>
+            )}
             <Button size="xs" variant="outline" onClick={() => void model.op({ op: "close_pane", target: id })}>
               닫기
             </Button>

@@ -24,13 +24,14 @@ import { PhotoLightbox } from "../ImagePanel";
 import { matchFiles } from "../file-match";
 import { findLinks, type LinkTarget } from "../links";
 import { cn } from "../lib/utils";
-import { primaryMod } from "../platform";
+import { primaryMod, usesTouchKeyboard } from "../platform";
 import { BackgroundChip, StatusIndicator } from "../Sidebar";
 import { useApp, useModel } from "../store";
 import { toBase64 } from "../terminal-controller";
 import { type ChatDraft, chatFeed, type ChatFeed, chatViewStore, draftKey, useDraftSync, flatText as flat, loadDraft, type PendingSend, saveDraft, useAgentSessions, useChat, useClaudeCommands, useClaudeModels } from "./chat-state";
-import { claudeCommands, commandTags, effortChoices, modelLabel, needsArg, profileModelChoices, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashContext, tokenLabel, unknownCommand } from "./slash";
+import { claudeCommands, commandTags, currentModelChoice, effortChoices, modelLabel, needsArg, profileModelChoices, SEED_EFFORTS, SEED_MODELS, type SlashChoice, type SlashCommand, type SlashItem, slashContext, tokenLabel, unknownCommand } from "./slash";
 import { applySessionPick } from "./model-picker";
+import { type Changes, usePicks } from "./picks";
 import { ansiPieces, isPermissionMenu, parseTuiMenu, permissionLabel, rewindKeys, sameAsBox, type TuiMenu } from "./tui-menu";
 import { type Answer, answerKeys, answersInput, buildTimeline, dropAbandoned, duration, permissionDetail, type Question, questionsOf, questionsOfInput, type Row, rowsTokens, type ToolCall, toolSummary, turnParts, tuiInputBox } from "./timeline";
 
@@ -315,9 +316,6 @@ function normalizeMode(m?: string | null): ModeId | null {
   return MODES.find((x) => x.id === id)?.id ?? null;
 }
 
-/** 폰 화면이면서 손가락으로 쓰는지 (좁은 창의 마우스 · 키보드는 데스크톱과 같게 둔다) */
-const usesTouch = (compact?: boolean): boolean => !!compact && window.matchMedia("(pointer: coarse)").matches;
-
 const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 export function ChatView({
@@ -346,7 +344,7 @@ export function ChatView({
   const host = model.services.host;
   const feed = chatFeed(host, model.hostKey, session);
   const snap = useChat(feed);
-  const touch = usesTouch(compact);
+  const touch = usesTouchKeyboard();
   const sessionInfo = useApp((s) => s.sessions[session]);
   const agent = sessionInfo?.agent ?? null;
   /** claude 구조화 채팅 세션인지 (터미널 TUI 대신 stream-json 으로 돈다). claude 가 아닌 에이전트(agy)는 기존 대화 화면이다 */
@@ -457,6 +455,28 @@ export function ChatView({
     const extra: SlashCommand[] = skills.map((c) => ({ name: c.name, desc: c.description ?? "", ...commandTags(c), where: c.path || undefined }));
     return { models, efforts, commands: agy ? [] : claudeCommands(models, efforts, sessions, extra) };
   }, [profileModels, listed, past, skills, snap.status.model, agent?.model, agy]);
+
+  // 상태 줄에 보일 모델 · 강도 (claude 가 알린 값)와 지금 바꾸는 중인 것
+  const shownModel = agent?.usage?.model_name ?? snap.status.model ?? agent?.model ?? null;
+  const shown = {
+    model: shownModel && modelLabel(shownModel),
+    effort: agent?.usage?.effort ?? snap.status.effort ?? null,
+    mode: MODES.find((m) => m.id === mode)?.label ?? null,
+  };
+  const [changes, picks] = usePicks(draft, shown);
+  const report = (p: Promise<string | null>) => void p.then((why) => why && model.notice(why));
+  const pickModel = (command: "model" | "effort", c: SlashChoice) => {
+    const label = command === "effort" ? c.value : c.desc || modelLabel(c.value);
+    report(
+      picks.pick(command, label, () =>
+        structured
+          ? host.chatControl(session, command === "model" ? { op: "set_model", model: c.value } : { op: "set_effort", effort: c.value }).then(() => null)
+          : applySessionPick(host, session, command === "model" ? { model: { value: c.value, label: c.desc || undefined } } : { effort: c.value }),
+      ),
+    );
+  };
+  const pickMode = (target: ModeId) =>
+    report(picks.pick("mode", MODES.find((m) => m.id === target)!.label, () => setMode(target).then((ok) => (ok ? null : "이 세션에서는 그 권한 모드로 바꿀 수 없어요"))));
 
   const waiting = state === "needs_attention";
   const working = state === "working";
@@ -772,20 +792,16 @@ export function ChatView({
                 compact={compact}
                 status={snap.status}
                 agent={agent}
+                shown={shown}
+                changes={changes}
                 models={models}
                 efforts={efforts}
-                busy={working || waiting}
+                // 구조화 세션은 일하는 중에도 바꿀 수 있다 (claude 가 다음 요청부터 쓴다). 터미널 claude 는 일하는 중에 창을 띄우지 못한다
+                locked={!structured && (working || waiting)}
+                later={structured && working}
                 mode={mode}
-                onMode={(target) => void setMode(target).then((ok) => ok || model.notice("이 세션에서는 그 권한 모드로 바꿀 수 없어요"))}
-                onPick={(command, c) =>
-                  structured
-                    ? void host
-                        .chatControl(session, command === "model" ? { op: "set_model", model: c.value } : { op: "set_effort", effort: c.value })
-                        .catch(model.fail)
-                    : void applySessionPick(host, session, command === "model" ? { model: { value: c.value, label: c.desc || undefined } } : { effort: c.value })
-                        .then((why) => why && model.notice(why))
-                        .catch(model.fail)
-                }
+                onMode={pickMode}
+                onPick={pickModel}
               />
             ) : null
           }
@@ -1386,6 +1402,8 @@ function AskCard({ questions, onAnswer, onCancel, onTerminal }: { questions: Que
           onChange={(e) => setAnswers(patch(q.multi ? { other: e.target.value } : { other: e.target.value, picks: [] }))}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key !== "Enter") return;
+            // 화면 키보드의 Enter 로는 답을 보내지 않는다 (보내기는 단추로 한다)
+            if (usesTouchKeyboard()) return e.currentTarget.blur();
             if (!last) setAt(at + 1);
             else if (ready) submit(answers);
           }}
@@ -1793,7 +1811,7 @@ function Composer({
   onError: (e: unknown) => void;
 }) {
   // 다른 탭 · 워크트리에 다녀오면 이 입력창은 없어졌다 다시 생긴다. 쓰던 것은 밖(chat-state)에 두고 이어 쓴다
-  const touch = usesTouch(compact);
+  const touch = usesTouchKeyboard();
   const [text, setText] = useState(() => loadDraft(draft).text);
   const [images, setImages] = useState<Attached[]>(() => loadDraft(draft).images);
   // 입력창 썸네일을 눌러 크게 보는 그림
@@ -2162,7 +2180,7 @@ function Composer({
                   e.preventDefault();
                   return setClosedFor(text);
                 }
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !touch) {
                   e.preventDefault();
                   return choose(menu[pickAt]);
                 }
@@ -2223,7 +2241,7 @@ function Composer({
               "flex shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground/45 disabled:opacity-100",
               compact ? "-mr-1 size-10" : "size-7",
             )}
-            title="보내기 (Enter)"
+            title={touch ? "보내기" : "보내기 (Enter)"}
             aria-label="보내기"
             disabled={!text.trim() && !images.length}
             onClick={() => submit()}
@@ -2323,7 +2341,10 @@ function StatusLine({
   agent,
   models,
   efforts,
-  busy,
+  shown,
+  changes,
+  locked,
+  later,
   mode,
   onMode,
   onPick,
@@ -2334,14 +2355,19 @@ function StatusLine({
   agent: AgentInfo | null;
   models: SlashChoice[];
   efforts: SlashChoice[];
-  busy: boolean;
+  /** claude 가 알린 지금 값 */
+  shown: { model: string | null; effort: string | null };
+  /** 골라서 바꾸는 중인 것 (`picks.ts`) */
+  changes: Changes;
+  /** 일하는 중이라 바꿀 수 없다 */
+  locked: boolean;
+  /** 지금 바꾸면 다음 요청부터 쓴다 */
+  later: boolean;
   mode: ModeId | null;
   onMode: (target: ModeId) => void;
   onPick: (command: "model" | "effort", choice: SlashChoice) => void;
 }) {
   const u = agent?.usage ?? null;
-  const model = u?.model_name ?? status.model ?? agent?.model ?? null;
-  const effort = u?.effort ?? status.effort ?? null;
   const used = u?.context_tokens ?? status.context_tokens ?? null;
   const size = u?.context_size ?? status.context_window ?? null;
   // 비율은 데몬이 준 auto-compact 창 기준 값을 쓴다 (모델의 전체 창으로 다시 세면 실제보다 작게 보인다)
@@ -2353,25 +2379,44 @@ function StatusLine({
     compact ? "h-9 shrink-0 px-3 text-[12px]" : "h-[22px] px-2 text-[11px]",
   );
   const caret = <CaretRightIcon className="size-2.5 rotate-90 opacity-60" />;
-  const pick = (label: string, now: string | null, choices: SlashChoice[], command: "model" | "effort") => (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild disabled={busy}>
-        <button className={trigger} title={busy ? `${label} (작업이 끝나면 바꿀 수 있어요)` : `${label} 바꾸기`}>
-          {now ?? label}
-          {caret}
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" className="max-h-80 min-w-44 overflow-y-auto">
-        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">이 세션에만 적용돼요</DropdownMenuLabel>
-        {choices.map((c) => (
-          <DropdownMenuItem key={c.value} onSelect={() => onPick(command, c)} className="gap-3 text-xs">
-            <span className="font-mono">{c.value}</span>
-            {c.desc && <span className="ml-auto text-muted-foreground">{c.desc}</span>}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+  const face = (kind: keyof Changes, now: string) => {
+    const c = changes[kind];
+    return (
+      <>
+        {c?.busy && <StatusIndicator status="working" />}
+        <span className={cn(c?.busy && "text-foreground")}>{c?.label ?? now}</span>
+        {c?.busy && <span className="sr-only">바꾸는 중</span>}
+        {caret}
+      </>
+    );
+  };
+  const hint = (kind: keyof Changes, name: string) =>
+    changes[kind]?.busy ? `${name} 바꾸는 중` : locked ? `${name} (작업이 끝나면 바꿀 수 있어요)` : `${name} 바꾸기`;
+  const row = compact ? "min-h-10 gap-2.5 text-[13px]" : "gap-2.5 text-xs";
+  const mark = (on: boolean) => <CheckIcon weight="bold" className={cn("size-3 shrink-0", on ? "text-foreground" : "invisible")} />;
+  const pick = (name: string, command: "model" | "effort", choices: SlashChoice[]) => {
+    const now = changes[command]?.label ?? shown[command];
+    const at = command === "model" ? currentModelChoice(choices, now) : now;
+    return (
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild disabled={locked}>
+          <button className={trigger} title={hint(command, name)} aria-busy={changes[command]?.busy}>
+            {face(command, shown[command] ?? name)}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" side="top" className="max-h-80 min-w-44 overflow-y-auto">
+          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">{later ? "이 세션에만, 다음 요청부터 적용돼요" : "이 세션에만 적용돼요"}</DropdownMenuLabel>
+          {choices.map((c) => (
+            <DropdownMenuItem key={c.value} onSelect={() => onPick(command, c)} className={row} aria-current={c.value === at || undefined}>
+              {mark(c.value === at)}
+              <span className={cn("font-mono", c.value === at && "font-medium")}>{c.value}</span>
+              {c.desc && <span className="ml-auto text-muted-foreground">{c.desc}</span>}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  };
   const limit = (label: string, p: number | null | undefined, resets: number | null | undefined) =>
     p == null ? null : (
       <span className={cn("tabular-nums", tone(p))} title={resets ? `${label} 한도의 ${p}%를 썼어요. ${untilLabel(resets)} 뒤에 다시 차요` : `${label} 한도의 ${p}%를 썼어요`}>
@@ -2413,19 +2458,19 @@ function StatusLine({
   );
   const items = (
     <>
-      {pick("모델", model && modelLabel(model), models, "model")}
-      {pick("생각 강도", effort, efforts, "effort")}
+      {pick("모델", "model", models)}
+      {pick("생각 강도", "effort", efforts)}
       {now && (
         <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild disabled={busy}>
-            <button className={cn(trigger, mode === "bypassPermissions" && "text-agent-attention")} title={busy ? "권한 모드 (작업이 끝나면 바꿀 수 있어요)" : "권한 모드 바꾸기"}>
-              {now.label}
-              {caret}
+          <DropdownMenuTrigger asChild disabled={locked}>
+            <button className={cn(trigger, mode === "bypassPermissions" && "text-agent-attention")} title={hint("mode", "권한 모드")} aria-busy={changes.mode?.busy}>
+              {face("mode", now.label)}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" side="top" className="min-w-64">
             {MODES.map((m) => (
-              <DropdownMenuItem key={m.id} onSelect={() => m.id !== mode && onMode(m.id)} className="gap-4 text-xs">
+              <DropdownMenuItem key={m.id} onSelect={() => m.id !== mode && onMode(m.id)} className={row} aria-current={m.id === mode || undefined}>
+                {mark(m.id === mode)}
                 <span className={cn("font-mono", m.id === mode && "font-medium")}>{m.label}</span>
                 <span className="ml-auto text-muted-foreground">{m.desc}</span>
               </DropdownMenuItem>

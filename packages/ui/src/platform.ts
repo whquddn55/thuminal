@@ -44,6 +44,17 @@ export function appMods(e: KeyboardEvent): AppMods {
 }
 
 /** 링크 열기 같은 클릭에 쓰는 수정키 (macOS ⌘, 그 밖 Ctrl) */
+/**
+ * 화면 키보드로 글을 치는 기기(폰 · 태블릿)인지. 여기서는 Enter 가 줄바꿈이고 보내기는 단추로 한다.
+ * 접는 폰을 펴거나 태블릿이면 넓은 화면(데스크톱 배치)이 뜨고, 펜 · 마우스가 있으면 브라우저가 `pointer: fine` 이라고 하므로 기기로 가른다
+ */
+export function usesTouchKeyboard(agent = ua, points = navigator.maxTouchPoints, coarse = window.matchMedia("(pointer: coarse)").matches): boolean {
+  if (/Android|iPhone|iPad|iPod/.test(agent)) return true;
+  // iPadOS 는 Mac 이라고 알린다. 터치가 되는 Mac 은 없다
+  if (/Macintosh/.test(agent)) return points > 1;
+  return coarse;
+}
+
 export const primaryMod = (e: { metaKey: boolean; ctrlKey: boolean }) => (IS_MAC ? e.metaKey : e.ctrlKey);
 
 /** 수정키를 누른 것만으로 링크를 보여 줄 때 보는 키 이름 */

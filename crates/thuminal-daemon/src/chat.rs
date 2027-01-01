@@ -238,7 +238,9 @@ fn token_count(s: &str) -> Option<u64> {
 pub(crate) fn status_from_output(text: &str, st: &mut ChatStatus) {
     let quoted = |after: &str| text.split(after).nth(1).and_then(|r| r.split('`').nth(1)).map(str::to_string);
     if let Some(m) = quoted("Set model to").or_else(|| quoted("Kept model as")) {
-        st.model = Some(m);
+        // 제어 요청으로 바꾸면 `sonnet (claude-sonnet-5-6)` 처럼 별칭 뒤에 id 가 붙는다
+        let id = m.strip_suffix(')').and_then(|r| r.split_once(" (")).map(|(_, id)| id.to_string()).filter(|id| id.starts_with("claude-"));
+        st.model = Some(id.unwrap_or(m));
     }
     if let Some(e) = text.split("Set effort level to ").nth(1).and_then(|r| r.split([' ', ':', '(']).next()).filter(|e| !e.is_empty()) {
         st.effort = Some(e.to_string());

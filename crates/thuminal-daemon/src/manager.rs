@@ -355,7 +355,19 @@ fn resume_input(a: &AgentInfo, profiles: &[ClaudeProfile]) -> Option<Vec<u8>> {
         return None;
     }
     let sid = a.session_id.as_ref().filter(|sid| !sid.is_empty() && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))?;
-    Some(format!("{program} {sid}\r").into_bytes())
+    // claude 는 이어 붙이면 기본 모델 · 강도로 돌아간다. 그 대화가 쓰던 것을 이어 준다 (프로파일의 모델은 실행기가 환경으로 정한다)
+    let mut keep = String::new();
+    if let Some(u) = a.usage.as_ref().filter(|_| a.kind == "claude" && a.profile.is_none()) {
+        let word = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.[]".contains(c));
+        // `claude-opus-5-5[1m]` 의 괄호를 셸이 파일 이름 무늬로 읽지 않게 따옴표로 싼다
+        if let Some(m) = u.model_id.as_deref().filter(|m| m.starts_with("claude-") && word(m)) {
+            keep.push_str(&format!(" --model '{m}'"));
+        }
+        if let Some(e) = u.effort.as_deref().filter(|e| !e.is_empty() && word(e)) {
+            keep.push_str(&format!(" --effort {e}"));
+        }
+    }
+    Some(format!("{program} {sid}{keep}\r").into_bytes())
 }
 
 /// 셸 입력 한 줄을 낱말로 나눈다. 셸 문법(파이프 · 리다이렉트 · 치환 …)이 있으면 None (사용자가 원하는 것은 셸이다)
@@ -446,6 +458,80 @@ pub(crate) fn without_conversation_args(command: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// 명령에서 값 하나를 받는 인자를 바꾼다. None 이면 뺀다
+pub(crate) fn set_arg(command: &mut Vec<String>, name: &str, value: Option<&str>) {
+    let mut out = Vec::new();
+    let mut it = std::mem::take(command).into_iter();
+    while let Some(a) = it.next() {
+        if a == name {
+            it.next();
+        } else if !a.strip_prefix(name).is_some_and(|r| r.starts_with('=')) {
+            out.push(a);
+        }
+    }
+    if let Some(v) = value {
+        out.extend([name.to_string(), v.to_string()]);
+    }
+    *command = out;
+}
+
+/// 대화를 여는 명령이 아닌 claude 하위 명령 (`claude --help`, 2.1.358)
+const CLAUDE_SUBCOMMANDS: &[&str] = &[
+    "accept-program", "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "kill", "logs", "mcp", "plugin", "plugins", "purge", "respawn", "rm",
+    "setup-token", "stop", "ultrareview", "update", "upgrade",
+];
+/// 터미널에서만 뜻이 있는 인자: 한 번 찍고 끝나거나, 고르는 창 · 다른 화면을 띄운다
+const CLAUDE_TERMINAL_FLAGS: &[&str] = &[
+    "-p", "--print", "-h", "--help", "-v", "--version", "--bg", "--background", "--cloud", "--desktop", "--teleport", "--remote-control", "--tmux", "--ide", "--from-pr", "--input-format",
+    "--output-format",
+];
+/// 값을 받지 않는 인자. 이 뒤의 낱말은 시킨 말이다
+const CLAUDE_SWITCHES: &[&str] = &[
+    "-c", "--continue", "--fork-session", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--verbose", "--chrome", "--no-chrome", "--brief", "--bare", "--safe-mode",
+    "--restricted", "--strict-mcp-config", "--disable-slash-commands",
+];
+
+/// claude 인자(프로그램 이름 뒤)를 구조화 대화로 띄울 수 있으면 (시킨 말을 뺀 인자, 시킨 말). 터미널에서 띄워야 하면 None.
+/// stream-json 입력에서는 claude 가 인자로 준 시킨 말을 읽지 않으므로 떼어 내 첫 메시지로 보낸다
+fn structured_args(args: &[String]) -> Option<(Vec<String>, Option<String>)> {
+    if args.first().is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a.as_str())) {
+        return None;
+    }
+    for (i, a) in args.iter().enumerate() {
+        if CLAUDE_TERMINAL_FLAGS.contains(&a.split('=').next().unwrap_or(a)) {
+            return None;
+        }
+        // 값 없는 `-r` 은 지난 대화를 고르는 창이다
+        if matches!(a.as_str(), "-r" | "--resume") && args.get(i + 1).is_none_or(|v| v.starts_with('-')) {
+            return None;
+        }
+    }
+    let mut rest = args.to_vec();
+    let Some(last) = rest.last().filter(|l| !l.is_empty() && !l.starts_with('-')).cloned() else { return Some((rest, None)) };
+    let prev = rest.len().checked_sub(2).and_then(|i| rest.get(i));
+    // `--add-dir a b` 처럼 값을 여럿 받는 인자가 있어, 앞이 값인지 모르면 시킨 말로 보지 않는다
+    let values = rest.iter().any(|a| matches!(a.split('=').next(), Some("--add-dir" | "--allowedTools" | "--allowed-tools" | "--disallowedTools" | "--disallowed-tools" | "--mcp-config" | "--tools" | "--betas" | "--file")));
+    let is_prompt = match prev {
+        None => true,
+        Some(p) if p == "--" => true,
+        Some(p) if p.starts_with('-') => p.contains('=') || CLAUDE_SWITCHES.contains(&p.as_str()),
+        Some(_) => !values,
+    };
+    if !is_prompt {
+        return Some((rest, None));
+    }
+    rest.pop();
+    if rest.last().is_some_and(|a| a == "--") {
+        rest.pop();
+    }
+    Some((rest, Some(last)))
+}
+
+/// 구조화 세션의 claude 를 다시 띄울 때 이어 줄 인자: 세션 명령에서 프로그램 이름과 대화를 고르는 인자를 뺀 것
+pub(crate) fn session_args(command: &[String]) -> Vec<String> {
+    parse_claude_args(&without_conversation_args(command.get(1..).unwrap_or_default())).rest
 }
 
 fn parse_claude_args(args: &[String]) -> ExtraClaudeArgs {
@@ -720,6 +806,7 @@ impl Manager {
             && let Some(line) = input.as_deref().map(str::trim).filter(|l| !l.is_empty())
             && let Some(words) = claude_shell_words(line)
             && self.shell.claude_command(&words).is_some()
+            && structured_args(&words[1..]).is_some()
             && (req.structured == Some(true) || (req.structured != Some(false) && self.shell.settings().claude.structured))
         {
             let mut req = req;
@@ -766,13 +853,27 @@ impl Manager {
         let id = SessionId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let claude_cmd = self.shell.claude_command(&req.command);
         let forced_restore = restore.structured.is_some();
+        // 대화를 여는 명령만 구조화로 띄운다 (`claude mcp list` · `claude -p …` 는 터미널에서 돈다)
+        let chat_args = claude_cmd.as_ref().and_then(|_| structured_args(&req.command[1..]));
         let structured = match req.structured {
             Some(false) => false,
-            Some(true) => claude_cmd.is_some() || forced_restore,
-            None => forced_restore || (claude_cmd.is_some() && self.shell.settings().claude.structured),
+            Some(true) => chat_args.is_some() || forced_restore,
+            None => forced_restore || (chat_args.is_some() && self.shell.settings().claude.structured),
         };
         if structured {
-            return self.create_structured(id, req, restore, restored_from);
+            let mut req = req;
+            let mut prompt = None;
+            if let Some((args, p)) = chat_args {
+                req.command.truncate(1);
+                req.command.extend(args);
+                prompt = p;
+            }
+            let info = self.create_structured(id, req, restore, restored_from)?;
+            if let Some(text) = prompt {
+                let (reply, _) = oneshot::channel();
+                self.send(info.id, Cmd::StructuredSend { text, images: Vec::new(), uuid: None, priority: None, reply })?;
+            }
+            return Ok(info);
         }
         let mut req = req;
         let (mut env, mut env_remove) = self.child_env();
@@ -834,6 +935,7 @@ impl Manager {
             seen_at: 0,
             worked_at: 0,
             last_prompt: None,
+            resume_id: None,
         };
         let colors = self.colors.lock().unwrap().clone();
         let handle = session::start(id, info.clone(), spawned, self.engine.clone(), self.events.clone(), restore, colors);
@@ -997,6 +1099,7 @@ impl Manager {
             seen_at: if restored_from.is_none() { ended_at } else { 0 },
             worked_at: 0,
             last_prompt: None,
+            resume_id: None,
         };
         let config = crate::structured::StructuredConfig {
             common_args,
@@ -2002,6 +2105,10 @@ mod tests {
         let f = file.to_string_lossy();
         assert_eq!(resume_input(&with(AGY, "c1", &f), &[]).as_deref(), Some(&b"agy --conversation c1\r"[..]));
         assert_eq!(resume_input(&with("claude", "s-2", &f), &[]).as_deref(), Some(&b"claude --resume s-2\r"[..]));
+        // 쓰던 모델 · 강도를 이어 준다
+        let mut used = with("claude", "s-2", &f);
+        used.usage = Some(thuminal_protocol::AgentUsage { model_id: Some("claude-opus-5-5[1m]".into()), effort: Some("low".into()), ..Default::default() });
+        assert_eq!(resume_input(&used, &[]).as_deref(), Some(&b"claude --resume s-2 --model 'claude-opus-5-5[1m]' --effort low\r"[..]));
         // 프로파일로 띄운 claude 는 그 프로파일의 별칭 명령으로 이어 붙인다
         let profiles = vec![ClaudeProfile { name: "go".into(), alias: "qgo".into(), ..Default::default() }];
         let mut go = with("claude", "s-3", &f);
@@ -2032,6 +2139,34 @@ mod tests {
         assert!(fork.fork);
         assert_eq!(fork.session_id.as_deref(), Some("sid"));
         assert_eq!(fork.rest, vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn only_conversations_are_structured_and_prompt_is_split() {
+        let f = |line: &str| {
+            let w = claude_shell_words(line).unwrap();
+            structured_args(&w[1..]).map(|(a, p)| (a.join(" "), p))
+        };
+        let chat = |args: &str, prompt: Option<&str>| Some((args.to_string(), prompt.map(str::to_string)));
+        assert_eq!(f("claude"), chat("", None));
+        assert_eq!(f("claude 'fix the bug'"), chat("", Some("fix the bug")));
+        assert_eq!(f("claude --model sonnet"), chat("--model sonnet", None));
+        assert_eq!(f("claude --model sonnet 'do it'"), chat("--model sonnet", Some("do it")));
+        assert_eq!(f("claude -c go"), chat("-c", Some("go")));
+        assert_eq!(f("claude --resume s-1"), chat("--resume s-1", None));
+        assert_eq!(f("claude --add-dir a b"), chat("--add-dir a b", None));
+        for line in ["claude mcp list", "claude doctor", "claude -r", "claude --resume", "claude -p hi", "claude --version", "claude --output-format=json x"] {
+            assert_eq!(f(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn picks_stay_in_session_command() {
+        let mut c: Vec<String> = ["claude", "--model=opus", "--resume", "s", "--effort", "low"].map(Into::into).to_vec();
+        set_arg(&mut c, "--model", Some("claude-sonnet-5-6"));
+        set_arg(&mut c, "--effort", None);
+        assert_eq!(c.join(" "), "claude --resume s --model claude-sonnet-5-6");
+        assert_eq!(session_args(&c).join(" "), "--model claude-sonnet-5-6");
     }
 
     #[test]

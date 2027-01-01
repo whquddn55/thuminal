@@ -104,7 +104,7 @@ export function claudeCommands(
     { name: "context", desc: "컨텍스트 사용량 보기" },
     { name: "init", desc: "CLAUDE.md 만들기" },
     { name: "review", desc: "지금 변경을 리뷰" },
-    { name: "exit", desc: "claude 를 끝내고 터미널로" },
+    { name: "exit", desc: "claude 끝내기" },
   ];
   const own = builtin.map((c) => ({ ...c, group: "내장" }));
   return [...own, ...skills.filter((s) => !own.some((c) => c.name === s.name))];
@@ -201,6 +201,15 @@ export function modelLabel(model: string): string {
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(model);
   if (!m) return model;
   return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
+}
+
+/** 고르기 목록에서 지금 모델(`modelLabel` 로 바꾼 이름)의 줄. `default` 도 같은 모델이면 이름이 있는 줄을 고른다 */
+export function currentModelChoice(models: SlashChoice[], label: string | null): string | null {
+  if (!label) return null;
+  let hit = models.filter((m) => modelLabel(m.value) === label || m.desc === label || m.value === label);
+  // 목록을 claude 에게서 받기 전에는 별칭뿐이다 (`haiku` 는 `Haiku 5.5`)
+  if (!hit.length) hit = models.filter((m) => label.toLowerCase().startsWith(`${m.value} `));
+  return (hit.find((m) => m.value !== "default") ?? hit[0])?.value ?? null;
 }
 
 /** 토큰 수를 `43K` · `1M` 로 */

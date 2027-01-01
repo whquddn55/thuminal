@@ -304,8 +304,10 @@ class Page:
     def cdp(self, method: str, params: dict | None = None):
         return self._call("cdp", method, params or {})
 
-    def set_viewport(self, width: int, height: int, dpr: float = 1):
-        self.cdp("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": dpr, "mobile": False})
+    def set_viewport(self, width: int, height: int, dpr: float = 1, mobile: bool = False):
+        """mobile=True 면 폰처럼: viewport meta 를 따르고 손가락 (touch) 으로 누르는 기기로 보인다."""
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": dpr, "mobile": mobile})
+        self.cdp("Emulation.setTouchEmulationEnabled", {"enabled": mobile, "maxTouchPoints": 5 if mobile else 1})
         self.viewport_size = {"width": width, "height": height}
 
     # -- 이동

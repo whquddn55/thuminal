@@ -415,10 +415,12 @@ impl ShellIntegration {
             "--verbose",
             "--permission-prompt-tool=stdio",
             "--replay-user-messages",
-            "--permission-mode",
-            if settings.claude.skip_permissions { "bypassPermissions" } else { "manual" },
         ] {
             out.args.push(a.into());
+        }
+        // 권한을 건너뛰지 않으면 모드를 정하지 않는다: 터미널에서 친 claude 처럼 사용자 설정의 `permissions.defaultMode` 를 따른다
+        if settings.claude.skip_permissions {
+            out.args.extend(["--permission-mode".to_string(), "bypassPermissions".to_string()]);
         }
         // 파일 되감기(`rewind_files`) 제어 요청을 켠다
         out.env.insert("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".into(), "1".into());

@@ -4,17 +4,19 @@
     python3 selftest.py [안건폴더] [--shots /tmp/agenda-shots]
 
 안건폴더(기본 references/example) 를 임시 폴더에 복사해 serve (독립 프로세스) + wait 를 띄우고, 대화에서 정한 안 미리 고르기 ·
-라이트/다크 전환 · 바닥 카드에서 바로 고르기 · 안건 보기(머리 한 줄 · 반반 · 그림 높이 맞춤 · 그림 짝 · 설명 띠 + 펼치기 · 양쪽 같이 확대) · 고르기 · 메모 · 새로고침 유지 ·
+라이트/다크 전환 · 목록에서 바로 고르기 · 안건 보기(지금 | 안 · 그림 높이 맞춤 · 그림 짝 · 설명 · 메모 · 양쪽 같이 확대 · 그림 없는 안건은 나란히) ·
+폰 크기(지금 · 안을 한 자리에서 바꾸기 · 크게 보기 · 벌려 키우기 · 가로 넘침 없음) · 안 고른 안건 확인 창 · 새로고침 유지 ·
 보내기 · wait 출력 · 보안 검사(토큰 · Host) · 정적 사본 · 영상 그림(Range · 재생 · 확대) · 안건 변경 배너 · check 경고를 확인한다. 이어서 가짜 thuminal 로
 thuminal 안 동작 (브라우저 탭 열기 · 칸 번호 기록 · 다시 열면 focus · 에이전트인지 확인 · 한 줄 넣기 · 넣은 뒤 칸 닫기 · 셸이면 넣지 않음 ·
 데몬이 다시 떠 바뀐 세션 번호 따라가기), 가짜 소켓으로 인박스 전달, 요청 없을 때 서버가 스스로 끝나는 것을 본다.
---shots 를 주면 바닥 · 안건 보기 · 확대 · 펼친 띠 · 영상 확대를 PNG 로 남긴다 (Read 로 열어 본다).
+--shots 를 주면 목록 · 안건 보기 · 확대 · 폰 화면 · 영상 확대를 PNG 로 남긴다 (Read 로 열어 본다).
 exit 0 = 전부 통과. 브라우저는 parallel-browser (사용자 Chrome · Edge 의 에이전트 창, 포커스를 가져가지 않는다) 로 몰고,
-화면은 1360×900 · 라이트 테마로 고정한다. 끝나면 띄운 탭 · 세션을 닫는다.
+화면은 1360×900 (폰은 390×740 · 터치) · 라이트 테마로 고정한다. 끝나면 띄운 탭 · 세션을 닫는다.
 """
 import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -125,6 +127,131 @@ def serve(d, env=None, *extra):
     return url, pid, time.time() - t0, r
 
 
+def send(pg, wait=True):
+    """[Claude 로 보내기]. 안 고른 안건이 있어 확인 창이 뜨면 [이대로 보내기] 까지 누른다."""
+    if wait:
+        pg.click("#send")
+    else:
+        pg.evaluate("document.getElementById('send').click()")
+    pg.evaluate("document.getElementById('ask').open && document.querySelector('[data-ask=yes]').click()")
+
+
+def check_phone(b, url, spec, shots):
+    """폰 크기 (390x740 · 손가락): 지금 · 안을 한 자리에서 바꿔 보기, 크게 보기 · 벌려 키우기, 그림 없는 안건, 확인 창."""
+    ag = next((a for a in spec["agendas"] if a.get("current") and (a["current"].get("shots")) and a["options"][0].get("shots")), None)
+    pg = b.new_page()
+    pg.set_viewport(390, 740, mobile=True)
+    pg.goto(url)
+    pg.wait_for_timeout(300)
+
+    def finger(kind, *pts):
+        pg.cdp("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y, "id": i} for i, (x, y) in enumerate(pts)]})
+
+    def tap(sel, nth=0):
+        x, y = pg._el(sel, "(e.scrollIntoView({block: 'nearest'}), (r => [r.x + r.width / 2, r.y + r.height / 2])(e.getBoundingClientRect()))", nth)
+        finger("touchStart", (x, y)); finger("touchEnd")
+        pg.wait_for_timeout(250)
+
+    def swipe(x0, y0, x1, y1):
+        finger("touchStart", (x0, y0))
+        for i in range(1, 7):
+            finger("touchMove", (x0 + (x1 - x0) * i / 6, y0 + (y1 - y0) * i / 6))
+        finger("touchEnd")
+        pg.wait_for_timeout(300)
+
+    wide = lambda: pg.evaluate("Math.max(document.documentElement.scrollWidth - innerWidth, (e => e.scrollWidth - e.clientWidth)(document.getElementById('cmp-scroll')))")
+    small = lambda: pg.evaluate("""[...document.querySelectorAll('button, textarea, .card-go')].filter(e => e.checkVisibility() && e.offsetWidth && e.closest('dialog[open], body:not(:has(dialog[open]))'))
+        .filter(e => e.offsetHeight < 36 || e.offsetWidth < 36).map(e => e.id || e.className)""")
+    check(wide() <= 0, f"[폰] 목록이 옆으로 넘치지 않는다 ({wide()}px)")
+    check(not small(), f"[폰] 목록 단추가 손가락으로 누를 만하다 {small()}")
+    if shots:
+        pg.screenshot(path=str(shots / "8-phone-list.png"))
+    if ag:
+        pg.evaluate(f"location.hash = '#{ag['id']}'")
+        pg.wait_for_timeout(400)
+        shown = lambda: pg.evaluate("[...document.querySelectorAll('#cmp-stage .pane')].filter(p => p.offsetWidth).map(p => p.id)")
+        top = lambda: pg.evaluate("(e => e.getBoundingClientRect().top)([...document.querySelectorAll('#cmp-stage .pane')].find(p => p.offsetWidth))")
+        check(wide() <= 0 and not small(), f"[폰] 안건 보기도 넘치지 않고 단추가 크다 ({wide()}px {small()})")
+        tap("#cmp-tabs [data-now]")
+        t0 = top()
+        check(shown() == ["cmp-left"] and "보기" in pg.inner_text("#cmp-pickbtn"), "[폰] 지금을 누르면 지금만 보인다")
+        tap('#cmp-tabs [data-opt="0"]')
+        check(shown() == ["cmp-right"] and abs(top() - t0) < 1, "[폰] 안을 누르면 같은 자리에서 그 안으로 바뀐다")
+        if shots:
+            pg.screenshot(path=str(shots / "8-phone-view.png"))
+        tap("#cmp-right .pane-shot")
+        vopen = lambda: pg.evaluate("document.getElementById('view').open")
+        check(vopen(), "[폰] 그림을 누르면 크게 보기")
+        tf = lambda: pg.evaluate("document.querySelector('#view-stage .media').style.transform")
+        scale = lambda: float((re.search(r"scale\(([\d.]+)", tf()) or [0, 0])[1])
+        pg.wait_for_timeout(200)
+        tap("#view-stage")
+        check(scale() >= 2, f"[폰] 누르면 글자가 읽히게 커진다 ({scale():.1f}배)")
+        z = tf()
+        tap("#view-tabs [data-now]")
+        pg.wait_for_timeout(200)
+        check(vopen() and abs(scale() - float(re.search(r"scale\(([\d.]+)", z)[1])) < 0.01, "[폰] 키운 채 지금 · 안을 바꿔도 배율이 그대로다")
+        if shots:
+            pg.screenshot(path=str(shots / "8-phone-zoom.png"))
+        tap("#view-stage")
+        check(abs(scale() - 1) < 0.01, "[폰] 다시 누르면 원래대로")
+        finger("touchStart", (150, 350), (240, 350))
+        for i in range(1, 7):
+            finger("touchMove", (150 - 15 * i, 350), (240 + 15 * i, 350))
+        finger("touchEnd")
+        pg.wait_for_timeout(200)
+        check(scale() > 1.5, f"[폰] 두 손가락으로 벌려 키운다 ({scale():.1f}배)")
+        tap("[data-vclose]")
+        check(not vopen() and pg.evaluate("document.getElementById('cmp').open"), "[폰] 크게 보기를 닫으면 보던 안건이다")
+        if len(steps_of(ag, ag["options"][0])) > 1:
+            tap('#cmp-tabs [data-opt="0"]')
+            x, y, w, h = pg.evaluate("(r => [r.x, r.y, r.width, r.height])(document.querySelector('#cmp-right .pane-shot').getBoundingClientRect())")
+            swipe(x + w * .8, y + 60, x + w * .2, y + 60)
+            check(pg.get_attribute('#cmp-steps [data-step="1"]', "aria-pressed") == "true", "[폰] 그림을 옆으로 밀면 다음 그림")
+        pg.evaluate("document.getElementById('cmp').close()")
+        pg.wait_for_timeout(200)
+    errs = pg.errors()
+    check(not errs, f"[폰] JS 오류 없음 {errs}")
+    pg.close()
+
+
+def check_text_only(b, pd, shots):
+    """그림이 하나도 없는 안건: 안을 나란히 늘어놓고 칸마다 고른다. 안 고른 안건이 있으면 보내기 전에 페이지 안 창으로 묻는다."""
+    pd.mkdir()
+    (pd / "agenda.json").write_text(json.dumps({"title": "글만 있는 안건", "agendas": [
+        {"id": "ring", "title": "어떻게 알리나", "current": {"title": "알리지 않는다"}, "options": [
+            {"id": "A", "title": "한 번 울린다", "body": "<ul><li><b>장점</b> 조용하다.</li><li><b>단점</b> 놓칠 수 있다.</li></ul>"},
+            {"id": "B", "title": "끌 때까지 울린다", "body": "<p>계속 울린다.</p>"}]},
+        {"id": "name", "title": "이름", "options": [{"id": "A", "title": "가"}, {"id": "B", "title": "나"}]}]}, ensure_ascii=False))
+    url, _, _, _ = serve(pd)
+    pg = b.new_page(viewport=(1360, 900))
+    pg.goto(url + "#ring")
+    pg.wait_for_timeout(300)
+    tops = pg.evaluate("[...document.querySelectorAll('#cmp-all .ocard')].map(c => Math.round(c.getBoundingClientRect().top))")
+    check(len(tops) == 3 and len(set(tops)) == 1, f"그림 없는 안건은 지금과 모든 안을 나란히 보인다 ({tops})")
+    check(not pg.is_visible("#cmp-pickbtn") and not pg.is_visible("#picker"), "안 단추 · 아래 고르기 단추는 없다 (칸마다 있다)")
+    pg.click('#cmp-all [data-pick="B"]')
+    ok = wait_for(lambda: (pd / "selections.json").exists() and json.loads((pd / "selections.json").read_text())["picks"].get("ring") == "B")
+    check(bool(ok) and "picked" in pg.get_attribute('#cmp-all [data-key="B"]', "class"), "칸의 단추로 고른다")
+    if shots:
+        pg.screenshot(path=str(shots / "9-text-only.png"))
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(200)
+    pg.click("#send")
+    pg.wait_for_timeout(100)
+    check(pg.evaluate("document.getElementById('ask').open") and "1개" in pg.inner_text("#ask-title") and "이름" in pg.inner_text("#ask-list"),
+          "안 고른 안건이 있으면 어느 안건인지 페이지 안에서 묻는다")
+    pg.click('[data-ask="no"]')
+    pg.wait_for_timeout(200)
+    check(not (pd / "submissions").exists(), "[더 고르기] 는 보내지 않는다")
+    send(pg)
+    ok = wait_for(lambda: (pd / "submissions" / "0001.json").exists())
+    check(bool(ok), "[이대로 보내기] 는 미정으로 보낸다")
+    errs = pg.errors()
+    check(not errs, f"글만 있는 안건 JS 오류 없음 {errs}")
+    pg.close()
+
+
 def static_server(d):
     """정적 사본(index.html) 을 picker 서버 없이 여는 서버. 확장은 file:// 을 못 열 수 있어 http 로 연다."""
     class Quiet(SimpleHTTPRequestHandler):
@@ -176,7 +303,7 @@ def make_clip(path, negate=False):
 
 
 def check_video(b, vd, shots):
-    """영상 그림: 서버의 Range 응답, 바닥 카드는 첫 장면만, 안건 보기는 소리 없이 반복 재생 · 테마 따라 바뀜 · 양쪽 같이 확대."""
+    """영상 그림: 서버의 Range 응답, 안건 보기는 소리 없이 반복 재생 · 테마 따라 바뀜 · 양쪽 같이 확대."""
     (vd / "shots").mkdir(parents=True)
     if not shutil.which("ffmpeg"):
         print("  -- ffmpeg 가 없어 영상 검사를 건너뛴다 (brew install ffmpeg)")
@@ -212,7 +339,7 @@ def check_video(b, vd, shots):
     pg.wait_for_timeout(600)
     vstate = lambda sel_: pg.evaluate(f"""(v => v && v.tagName === 'VIDEO' ? {{ paused: v.paused, t: v.currentTime, muted: v.muted, loop: v.loop,
         ready: v.readyState, w: v.videoWidth, src: v.getAttribute('src'), l: v.dataset.l, d: v.dataset.d }} : null)(document.querySelector({json.dumps(sel_)}))""")
-    check(pg.locator(".card video, .card img").count() == 0, "바닥 카드에는 그림 · 영상이 없다 (안 목록만)")
+    check(pg.locator(".card video, .card img").count() == 0, "목록에는 그림 · 영상이 없다 (안 목록만)")
     pg.locator(".card .card-head").first.click()
     pg.wait_for_timeout(1200)
     r1 = vstate("#cmp-right .pane-shot .media")
@@ -288,7 +415,7 @@ def main():
     url2, spid2, _, r2 = serve(d)
     check(url2 == url and spid2 == spid and "이미 떠 있다" in r2.stdout, "다시 serve 하면 떠 있는 서버를 그대로 쓴다")
     waiter = subprocess.Popen([PY, str(PICKER), "wait", str(d)], stdout=subprocess.PIPE, text=True, env=BASE_ENV)
-    od = vd = None
+    od = vd = pd = None
 
     errs = []
     grab = lambda page, tag="": errs.extend(f"{tag}{e}" for e in page.errors())   # 새로 읽기 전에 페이지 JS 오류를 모은다
@@ -300,8 +427,8 @@ def main():
 
             n = len(spec["agendas"])
             sel = d / "selections.json"
-            check(pg.locator(".card").count() == n, f"바닥에 안건 카드 {n}개")
-            check(pg.inner_text("#progress").startswith(f"결정 {len(pre)} / {n}"), f"진행 표시 {len(pre)} (대화에서 정한 안은 미리 골라져 있다)")
+            check(pg.locator(".card").count() == n, f"목록에 안건 카드 {n}개")
+            check(pg.inner_text("#progress") == (f"{n}개 모두 골랐어요" if len(pre) == n else f"{n}개 중 {len(pre)}개 골랐어요"), f"진행 표시 {len(pre)} (대화에서 정한 안은 미리 골라져 있다)")
             if pre:
                 aid, oid = next(iter(pre.items()))
                 card = pg.locator(f'.card[data-ag="{aid}"]').inner_text()
@@ -316,7 +443,7 @@ def main():
             # 라이트 / 다크 전환: 페이지와 그림이 같이 바뀐다
             theme = lambda: pg.evaluate("document.documentElement.dataset.theme")
             check(theme() == "light", "처음 테마는 시스템 설정 (검사는 라이트로 고정)")
-            pg.locator('.bar [data-set-theme="dark"]').click()
+            pg.locator('.top [data-set-theme="dark"]').click()
             pg.wait_for_timeout(100)
             check(theme() == "dark", "다크로 바꾸면 페이지가 다크로")
             grab(pg)
@@ -325,12 +452,12 @@ def main():
             check(theme() == "dark", "고른 테마는 새로고침해도 남는다")
             if shots:
                 pg.screenshot(path=str(shots / "1b-base-dark.png"), full_page=True)
-            pg.locator('.bar [data-set-theme="light"]').click()
+            pg.locator('.top [data-set-theme="light"]').click()
 
-            # 바닥 카드: 안마다 한 줄, 누르면 그 자리에서 고르고 다시 누르면 푼다. 줄 끝 링크는 그 안을 연 안건 보기로
+            # 목록 카드: 안마다 한 줄, 누르면 그 자리에서 고르고 다시 누르면 푼다. 아래 링크는 안건 보기로
             c0 = f'.card[data-ag="{ag1["id"]}"]'
-            check(pg.locator(f"{c0} .hopt").count() == len(ag1["options"]), f"바닥 카드에 안 {len(ag1['options'])}줄")
-            check(all(o["title"][:6] in pg.inner_text(c0) for o in ag1["options"]), "바닥 카드에 안 제목이 다 보인다")
+            check(pg.locator(f"{c0} .hopt").count() == len(ag1["options"]), f"목록 카드에 안 {len(ag1['options'])}줄")
+            check(all(o["title"][:6] in pg.inner_text(c0) for o in ag1["options"]), "목록 카드에 안 제목이 다 보인다")
             was = pre.get(ag1["id"])
             last = ag1["options"][-1]["id"]
             hp = f'{c0} [data-hpick="{last}"]'
@@ -338,8 +465,8 @@ def main():
                 pg.click(hp); pg.wait_for_timeout(80)
             pg.click(hp)
             ok = wait_for(lambda: sel.exists() and json.loads(sel.read_text())["picks"].get(ag1["id"]) == last)
-            check(bool(ok) and pg.get_attribute(hp, "aria-pressed") == "true" and "picked" in pg.get_attribute(f"{c0} .hopt:has({hp.split(' ', 1)[1]})", "class"),
-                  "바닥 카드에서 안 줄을 누르면 고르고 selections.json 에 써진다")
+            check(bool(ok) and pg.get_attribute(hp, "aria-pressed") == "true" and "picked" in pg.get_attribute(hp, "class"),
+                  "목록 카드에서 안 줄을 누르면 고르고 selections.json 에 써진다")
             check(pg.evaluate("document.activeElement && document.activeElement.dataset.hpick") == last, "고른 뒤에도 포커스가 그 줄에 남는다")
             pg.click(hp)
             ok = wait_for(lambda: last not in (json.loads(sel.read_text())["picks"].get(ag1["id"]) or ""))
@@ -347,51 +474,48 @@ def main():
             if was:
                 pg.click(f'{c0} [data-hpick="{was}"]')
                 wait_for(lambda: json.loads(sel.read_text())["picks"].get(ag1["id"]) == was)
-            if len(ag1["options"]) > 1:
-                pg.click(f'{c0} .hopt-view[data-view="1"]')
-                pg.wait_for_timeout(250)
-                check(pg.evaluate("document.getElementById('cmp').open") and pg.get_attribute("#cell-opt", "data-key") == ag1["options"][1]["id"],
-                      "줄 끝 링크는 그 안을 연 안건 보기로")
-                pg.keyboard.press("Escape")
-                pg.wait_for_timeout(200)
+            check(pg.evaluate("(r => r.bottom <= innerHeight + 1 && r.top > 0)(document.getElementById('send').getBoundingClientRect())"),
+                  "스크롤하지 않아도 [Claude 로 보내기] 가 보인다")
+            pg.click(f"{c0} .card-go")
+            pg.wait_for_timeout(250)
+            check(pg.evaluate("document.getElementById('cmp').open"), "카드 아래 링크로 안건 보기에 들어간다")
+            pg.click("#cmp-back")
+            pg.wait_for_timeout(200)
+            check(not pg.evaluate("document.getElementById('cmp').open"), "[목록] 으로 돌아온다")
 
-            # 안건 보기: 카드를 누르면 팝업 없이 바로 반반 보기 (왼쪽 지금, 오른쪽 안)
+            # 안건 보기: 카드 제목을 누르면 왼쪽 지금 · 오른쪽 안
             cmp_open = lambda: pg.evaluate("document.getElementById('cmp').open")
-            viewing = lambda: pg.get_attribute("#cell-opt", "data-key")
+            viewing = lambda: pg.get_attribute("#cmp-right", "data-key")
             oidx = lambda ag, oid: [o["id"] for o in ag["options"]].index(oid)
             tab = lambda ag, oid: pg.click(f'#cmp-tabs .otab[data-opt="{oidx(ag, oid)}"]')
             box = lambda sel_: pg.evaluate(f"(e => e ? (r => [r.x, r.y, r.width, r.height])(e.getBoundingClientRect()) : null)(document.querySelector({json.dumps(sel_)}))")
             op1b = ag1["options"][1]
             pg.locator(".card .card-head").first.click()
             pg.wait_for_timeout(250)
-            check(cmp_open() and pg.evaluate("document.getElementById('pop') === null"), "카드 제목을 누르면 바로 반반 보기 (팝업은 없다)")
+            check(cmp_open(), "카드 제목을 누르면 안건 보기")
             check(pg.evaluate("location.hash") == "#" + ag1["id"], "주소에 #안건id")
             check(pg.evaluate("getComputedStyle(document.documentElement).overflow") == "hidden", "보는 동안 배경 스크롤 잠김")
-            check(pg.locator("#cmp-tabs .otab").count() == len(ag1["options"]), f"머리에 안 바꾸기 버튼 {len(ag1['options'])}개")
+            check(pg.locator("#cmp-tabs .otab[data-opt]").count() == len(ag1["options"]), f"안 단추 {len(ag1['options'])}개")
             first = pre.get(ag1["id"]) or next((o["id"] for o in ag1["options"] if o.get("recommended")), ag1["options"][0]["id"])
             check(viewing() == first, "처음에는 고른 안 → 권장안 → 첫 안 순으로 보인다")
             check(("no-left" not in pg.get_attribute("#cmp-stage", "class")) == bool(ag1.get("current")), "지금 상태가 있으면 왼쪽 칸")
 
-            # 머리 한 줄 · 배경 줄과 바닥 줄 없음 · 그림 칸은 그림 높이에 맞는다 · 설명은 접지 않는다
-            head = box(".cmp-head")
-            check(head[3] <= 56, f"머리는 한 줄이다 ({head[3]:.0f}px)")
-            check(all(box(x)[1] < head[1] + head[3] for x in ("#cmp-title", "#cmp-tabs", "#cmp-pos", "#cmp .seg", "#cmp .x")),
-                  "머리 한 줄에 제목 · 안 버튼 · 안건 n/m · 테마 · × 가 있다")
-            check(pg.locator("#cmp-ctx, .cmp-foot, #cmp-full").count() == 0, "배경 설명 줄 · 바닥 줄 · 전체 화면은 없다")
-            # 보이는 그림 중 가장 세로로 긴 것은 칸을 꽉 채운다 (아래가 비지 않는다). 그림이 없으면 건너뛴다
+            # 안건을 설명하는 글 · 메모를 감추지 않는다 · 그림 칸은 그림 높이에 맞는다 · 본문 안에 따로 스크롤하는 칸이 없다
+            check(all(pg.is_visible(x) for x in ("#cmp-back", "#cmp-pos", "#cmp .seg", "#cmp-title", "#cmp-pickbtn", "#cmp-next", "#memo")),
+                  "목록 · 안건 n/m · 테마 · 제목 · 메모 · 이 안으로 · 다음 안건이 처음부터 있다")
+            if ag1.get("context"):
+                check(pg.is_visible("#cmp-ctx"), "안건 배경은 접지 않고 제목 아래에 보인다")
             pg.wait_for_timeout(300)
             gaps = pg.evaluate("""[...document.querySelectorAll('#cmp-stage .pane-shot')].filter(p => p.offsetWidth).map(p => {
                 const m = p.querySelector('.media'); return m ? p.clientHeight - m.getBoundingClientRect().height : null; }).filter(g => g !== null)""")
             if gaps:
                 check(min(gaps) <= 3, f"그림 칸 높이가 그림에 맞는다 (남는 세로 {min(gaps):.0f}px)")
-            check(pg.locator("#cmp-left .pane-label").count() == 0 or box("#cmp-left .pane-label")[1] + box("#cmp-left .pane-label")[3] <= box("#cmp-left .pane-shot, #cmp-left .noimg")[1] + 1,
-                  "지금 · 안 표는 그림 위 머리 줄이라 그림을 가리지 않는다")
-            rich_h = pg.evaluate("(e => e ? e.clientHeight : 0)(document.querySelector('#band-right .rich'))")
-            clipped = pg.evaluate("(e => e ? e.scrollHeight - e.clientHeight : 0)(document.querySelector('#band-right .rich'))")
-            check(rich_h > 0 and clipped <= 1, f"안 설명은 접지 않고 다 보인다 ({rich_h}px)")
-            check(pg.locator("#cmp-pickbtn").is_visible() and pg.locator("#cmp-next").is_visible()
-                  and box("#cmp-pickbtn")[0] > box("#band-right")[0], "[이 안으로] · [다음 안건] 은 안 칸 오른쪽")
-            check(not pg.locator("#memo").is_visible(), "접혀 있으면 메모 칸은 숨어 있다")
+            inner = pg.evaluate("[...document.querySelectorAll('.cmp-body *')].filter(e => e.tagName !== 'TEXTAREA' && /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1).map(e => e.className)")
+            check(not inner, f"글 칸 안에 따로 스크롤이 생기지 않는다 {inner}")
+            check(box("#act")[1] + box("#act")[3] <= 901 and box("#cmp-pickbtn")[3] >= 44, "고르기 · 다음 단추는 아래에 늘 붙어 있다")
+            pros = pg.evaluate("[document.querySelectorAll('#cmp-right li.pro').length, document.querySelectorAll('#cmp-right li.con').length]")
+            want = [sum(ag1["options"][oidx(ag1, first)].get("body", "").count(f"<li><b>{w}") for w in ws) for ws in (("장점",), ("단점",))]
+            check(pros == want, f"장점 · 단점 줄에 + · − 표 {pros}")
 
             # 그림 짝: caption 이 모두 있으면 이름으로, 아니면 순서로. 짝이 없는 칸은 비우고 사유를 적는다
             for o in ag1["options"]:
@@ -404,7 +528,7 @@ def main():
                         pg.wait_for_timeout(80)
                     where = f"[{o['id']} 그림 {i + 1}/{len(steps)}]"
                     if len(steps) > 1:
-                        check(f"그림 {i + 1} / {len(steps)}" in pg.inner_text("#cmp-right .pane-label"), f"{where} 그림 번호")
+                        check(pg.evaluate("[...document.querySelectorAll('#cmp-steps .step')].findIndex(b => b.getAttribute('aria-pressed') === 'true')") == i, f"{where} 그림 단추")
                     if ag1.get("current"):
                         check(pg.locator("#cmp-left .noimg").count() == (0 if has_l else 1), f"{where} 왼쪽: {'지금 그림' if has_l else '짝 없음 안내'}")
                     check(pg.locator("#cmp-right .noimg").count() == (0 if has_r else 1), f"{where} 오른쪽: {'안 그림' if has_r else '짝 없음 안내'}")
@@ -422,32 +546,22 @@ def main():
             if pg.get_attribute("#cmp-pickbtn", "aria-pressed") != "true":
                 pg.click("#cmp-pickbtn")
             pg.wait_for_timeout(100)
-            check(pg.inner_text("#cmp-pickbtn") == "✓ 선택됨"
+            check(pg.inner_text("#cmp-pickbtn") == f"✓ {op1['id']} 안 선택됨"
                   and "picked" in pg.get_attribute(f'#cmp-tabs .otab[data-opt="{oidx(ag1, op1["id"])}"]', "class")
-                  and "picked" in pg.get_attribute("#cmp-right", "class") and "picked" in pg.get_attribute("#cell-opt", "class"),
-                  "[이 안으로] 를 누르면 버튼 · 안 버튼 · 그림 칸 · 설명 칸에 반영")
+                  and "picked" in pg.get_attribute("#cmp-right", "class") and op1["id"] in pg.inner_text("#act-state"),
+                  "[A 안으로 고르기] 를 누르면 단추 · 안 단추 · 안 칸 · 아래 줄에 반영")
 
-            # 펼치기: 설명 전체 + 안건 배경 + 메모
-            more = pg.locator("#cell-opt [data-more]")
-            check("메모" in more.inner_text(), f"오른쪽 펼치기는 메모도 있다고 알린다 ({more.inner_text()})")
-            more.click()
-            pg.wait_for_timeout(150)
-            check("open" in pg.get_attribute("#band", "class") and pg.locator("#memo").is_visible(), "[펼치기] 로 열면 메모 칸이 보인다")
-            if ag1.get("context"):
-                check("안건 배경" in pg.inner_text("#band-ctx"), "펼치면 안건 배경이 나온다")
-            full_h = pg.evaluate("document.querySelector('#band-right .rich').clientHeight")
-            check(full_h >= rich_h, f"펼치면 설명이 다 보인다 ({rich_h}px → {full_h}px)")
+            # 메모
             pg.fill("#memo", "칩 글자도 조금 키워 줘\n두 번째 줄")
             ok = wait_for(lambda: sel.exists() and json.loads(sel.read_text())["picks"].get(ag1["id"]) == op1["id"]
                           and "두 번째 줄" in json.loads(sel.read_text())["memos"].get(ag1["id"], ""))
             check(bool(ok), "selections.json 에 선택 · 메모가 써진다")
+            pg.evaluate("document.getElementById('cmp-scroll').scrollTop = 99999")
             if shots:
-                pg.screenshot(path=str(shots / "3b-band-open.png"))
-            pg.locator("#cell-opt [data-more]").click()
-            pg.wait_for_timeout(100)
-            check("open" not in pg.get_attribute("#band", "class") and "메모 있음" in more.inner_text(), "접으면 '메모 있음' 으로 알린다")
+                pg.screenshot(path=str(shots / "3b-memo.png"))
+            pg.evaluate("document.getElementById('cmp-scroll').scrollTop = 0")
 
-            pg.locator("#cmp-stage").focus()
+            pg.locator("#cmp-scroll").focus()
             pg.locator('#cmp [data-set-theme="dark"]').click()
             pg.wait_for_timeout(100)
             if pg.locator("#cmp-right img").count():
@@ -470,6 +584,16 @@ def main():
                 scale = lambda: pg.evaluate("(m => m ? +m[1] : 1)(/matrix\\(([\\d.]+)/.exec(getComputedStyle(document.querySelector('#cmp-right .pane-shot img')).transform))")
                 ib = box("#cmp-right .pane-shot img")
                 cx, cy = ib[0] + ib[2] * 0.7, ib[1] + ib[3] * 0.4
+                pg.mouse.move(cx, cy)
+                pg.mouse.wheel(0, 120)
+                # 휠은 화면을 그리는 쪽이 늦게 반영한다. 다 움직인 뒤에 되돌려야 다음 검사 자리가 밀리지 않는다
+                for _ in range(30):
+                    pg.wait_for_timeout(100)
+                    if pg.evaluate("document.getElementById('cmp-scroll').scrollTop") >= 119:
+                        break
+                check(set(zs()) == {"none"} and pg.evaluate("document.getElementById('cmp-scroll').scrollTop") > 0, "확대 전 휠은 그림 위에서도 본문을 스크롤한다")
+                pg.evaluate("document.getElementById('cmp-scroll').scrollTop = 0")
+                pg.wait_for_timeout(100)
                 before = where("right", 0.7, 0.4)
                 pg.mouse.click(cx, cy)
                 pg.wait_for_timeout(150)
@@ -518,23 +642,29 @@ def main():
             if nxt:
                 check(cmp_open() and pg.evaluate("location.hash") == "#" + nxt["id"] and nxt["title"][:6] in pg.inner_text("#cmp-title"),
                       "Enter 는 지금 안을 고르고 다음 안건으로")
-                check(not pg.locator("#memo").is_visible(), "다음 안건은 띠가 접힌 채로 열린다")
+                check(pg.evaluate("document.getElementById('cmp-scroll').scrollTop") == 0 and pg.evaluate("document.getElementById('memo').value") == "", "다음 안건은 맨 위부터, 그 안건의 메모로 열린다")
             ok = wait_for(lambda: json.loads(sel.read_text())["picks"].get(ag1["id"]) == op1["id"])
             check(bool(ok), "Enter 로 고른 안이 저장된다")
             for _ in range(n - 1):   # 남은 안건을 [다음 안건 →] 으로 훑는다
                 cur = spec["agendas"][[a["id"] for a in spec["agendas"]].index(pg.evaluate("location.hash")[1:])]
                 has_left = "no-left" not in pg.get_attribute("#cmp-stage", "class")
-                check(has_left == bool(cur.get("current")), f"[{cur['id']}] 지금 상태가 있으면 반반, 없으면 안만 넓게")
-                check(("no-left" not in pg.get_attribute("#band", "class")) == bool(cur.get("current")), f"[{cur['id']}] 설명 띠도 같이")
+                if pg.evaluate("document.getElementById('cmp-stage').hidden"):   # 그림 없는 안건
+                    check(pg.locator("#cmp-all .ocard[data-key]").count() == len(cur["options"]), f"[{cur['id']}] 그림이 없으면 안을 나란히 늘어놓는다")
+                    if cur is spec["agendas"][-1]:
+                        break
+                    pg.click("#cmp-next")
+                    pg.wait_for_timeout(250)
+                    continue
+                check(has_left == bool(cur.get("current")), f"[{cur['id']}] 지금 상태가 있으면 양쪽, 없으면 안만 넓게")
                 if cur.get("decided"):
-                    check(viewing() == cur["decided"] and "대화에서 정함" in pg.inner_text("#band-right")
-                          and "대화에서 정한 안" in pg.evaluate("document.getElementById('band-ctx').textContent"),
+                    check(viewing() == cur["decided"] and "대화에서 정함" in pg.inner_text("#cmp-right")
+                          and f"대화에서 정한 {cur['decided']} 안" in pg.inner_text("#cmp-intro"),
                           f"[{cur['id']}] 대화에서 정한 안부터, '대화에서 정함' 표시")
                 for o in cur["options"]:
                     if not o.get("shots"):
                         tab(cur, o["id"])
                         pg.wait_for_timeout(100)
-                        check("그림이 없다" in pg.inner_text("#cmp-right .noimg"), f"[{cur['id']}] 그림 없는 안 {o['id']} 는 빈 칸 안내")
+                        check("그림이 없어요" in pg.inner_text("#cmp-right .noimg"), f"[{cur['id']}] 그림 없는 안 {o['id']} 는 안내 줄")
                 if shots:
                     pg.screenshot(path=str(shots / f"4-view-{cur['id']}.png"))
                 if cur is spec["agendas"][-1]:
@@ -544,12 +674,12 @@ def main():
             if n > 1:
                 pg.click("#cmp-prev")
                 pg.wait_for_timeout(200)
-                check(pg.evaluate("location.hash") == "#" + spec["agendas"][-2]["id"], "머리의 ‹ 로 이전 안건")
+                check(pg.evaluate("location.hash") == "#" + spec["agendas"][-2]["id"], "위 줄의 ‹ 로 이전 안건")
             pg.keyboard.press("Escape")
             pg.wait_for_timeout(200)
             check(not cmp_open(), "Esc 로 목록으로")
-            check(pg.evaluate("location.hash") == "", "닫으면 주소의 # 가 지워진다")
-            check(op1["title"][:6] in pg.locator(".card").first.inner_text(), "바닥 카드에 고른 안이 보인다")
+            check(bool(wait_for(lambda: pg.evaluate("location.hash") == "")), "닫으면 주소의 # 가 지워진다")
+            check(op1["title"][:6] in pg.locator(".card").first.inner_text(), "목록 카드에 고른 안이 보인다")
 
             # 새로고침해도 남는다
             grab(pg)
@@ -578,7 +708,7 @@ def main():
             # HTML 개념 그림: iframe 으로 칸 너비에 바로 그린다 (글자 원래 크기), 칸 높이는 내용 높이, 테마를 문서에 넘긴다
             html_src = next((x if isinstance(x, str) else (x.get("src") or x.get("light") or "") for x in op2.get("shots") or []), "")
             if html_src.lower().endswith((".html", ".htm")):
-                ok = wait_for(lambda: pg.evaluate("(f => !!(f && f.contentDocument && f.contentDocument.body && f.contentDocument.body.children.length))(document.querySelector('#cmp-right .media.frame iframe'))"), 4)
+                ok = wait_for(lambda: pg.evaluate("(f => !!(f && f.contentDocument && f.contentDocument.body && f.contentDocument.body.children.length && f.contentDocument.documentElement.dataset.theme))(document.querySelector('#cmp-right .media.frame iframe'))"), 4)
                 check(bool(ok), "HTML 그림은 안건 보기 칸에 iframe 으로 그려진다")
                 fr = pg.evaluate("""(() => { const f = document.querySelector('#cmp-right .media.frame iframe'), ps = f.closest('.pane-shot');
                     const doc = f.contentDocument; return { sandbox: f.getAttribute('sandbox'), w: f.clientWidth, psw: ps.clientWidth, tf: f.style.transform,
@@ -603,12 +733,12 @@ def main():
             check(not cmp_open(), "마지막 안건의 [목록으로]")
             pg.fill("#note", "전체적으로 좋다")
             pg.wait_for_timeout(700)
-            check(pg.inner_text("#progress") == f"결정 2 / {n}" if n == 2 else True, "진행 표시 갱신")
+            check(pg.inner_text("#progress") == "2개 모두 골랐어요" if n == 2 else True, "진행 표시 갱신")
             if shots:
                 pg.screenshot(path=str(shots / "5-base-picked.png"), full_page=True)
 
-            # 보내기 → wait 가 찍고 끝난다 (thuminal 밖)
-            pg.click("#send")
+            # 보내기 → wait 가 찍고 끝난다 (thuminal 밖). 안 고른 안건이 있으면 먼저 묻는다
+            send(pg)
             try:
                 out, _ = waiter.communicate(timeout=8)
             except subprocess.TimeoutExpired:
@@ -622,12 +752,12 @@ def main():
             check("전체 메모: 전체적으로 좋다" in out, "wait 출력에 전체 메모")
             sub1 = json.loads((d / "submissions" / "0001.json").read_text())
             check(sub1.get("via") == "wait" and "선택:" in sub1.get("message", ""), "submissions/0001.json 에 전달 경로 · 읽을 메시지")
-            ok = wait_for(lambda: "전달됐다" in pg.inner_text("#send-info"), 6)
-            check(bool(ok), "페이지에 'Claude 에 전달됐다'")
+            ok = wait_for(lambda: "전달됐어요" in pg.inner_text("#send-info"), 6)
+            check(bool(ok), "페이지에 'Claude 에 전달됐어요'")
             print("\n--- wait 출력 ---\n" + out + "---")
 
             # 기다리는 wait 가 없을 때 보낸 것은 다음 wait 가 바로 받는다
-            pg.click("#send")
+            send(pg)
             wait_for(lambda: (d / "submissions" / "0002.json").exists())
             late = subprocess.run([PY, str(PICKER), "wait", str(d)], capture_output=True, text=True, timeout=8, env=BASE_ENV)
             check("(#2," in late.stdout, "밀린 보내기를 다음 wait 가 바로 받는다")
@@ -659,6 +789,11 @@ def main():
 
             # 영상 그림 (ffmpeg 로 만든 시험 영상)
             vd = check_video(b, tmp / "video", shots)
+
+            # 폰 크기, 그림 없는 안건
+            check_phone(b, url, spec, shots)
+            pd = tmp / "text-only"
+            check_text_only(b, pd, shots)
 
             # ---- thuminal 안: 브라우저 탭을 이 세션 워크스페이스에 열고, 서버가 Claude 입력창에 한 줄을 넣는다 (가짜 thuminal 로)
             od = tmp / "thuminal"
@@ -695,12 +830,12 @@ def main():
             pg3 = b.new_page(viewport=(1360, 900))
             pg3.goto(ourl)
             pg3.wait_for_timeout(400)
-            check("받을 준비가 안 돼" not in pg3.inner_text("#send-info"), "wait 없이도 받을 준비가 돼 있다 (thuminal 세션)")
+            check("받을 준비가 안 됐" not in pg3.inner_text("#send-info"), "wait 없이도 받을 준비가 돼 있다 (thuminal 세션)")
             tm_set(delay=2)
             n0 = len(calls())
-            pg3.evaluate("document.getElementById('send').click()")   # 응답을 기다리지 않고 누른다
+            send(pg3, wait=False)   # 응답을 기다리지 않고 누른다
             ok = wait_for(lambda: "넣는 중" in pg3.inner_text("#send-info"), 3)
-            check(bool(ok) and "전달됐다" not in pg3.inner_text("#send-info"), "넣는 동안은 '넣는 중' (먼저 '전달됐다' 로 보이지 않는다)")
+            check(bool(ok) and "전달됐어요" not in pg3.inner_text("#send-info"), "넣는 동안은 '넣는 중' (먼저 '전달됐다' 로 보이지 않는다)")
             ok = wait_for(lambda: any(a[:2] == ["term", "send"] for a in argv()), 6)
             tm_set(delay=0)
             cs = calls()[n0:]
@@ -714,10 +849,10 @@ def main():
             check("\n" not in text and "\r" not in text and str(od / "submissions" / "0001.json") in text and "결정" in text,
                   f"넣는 글은 한 줄 (요약 + submissions 경로): {text}")
             check("칩 글자" not in text, "사용자가 쓴 메모는 입력창에 넣지 않는다 (파일에서 읽는다)")
-            ok = wait_for(lambda: ["pane", "close", "p7"] in argv(), 5)
-            check(bool(ok) and not tabf.exists(), "넣은 뒤 그 브라우저 칸을 pane close 로 닫고 tab.json 을 지운다")
-            ok = wait_for(lambda: "입력창에 넣었다" in pg3.inner_text("#send-info"), 6)
-            check(bool(ok), "페이지에 'Claude 입력창에 넣었다'")
+            ok = wait_for(lambda: ["pane", "close", "p7"] in argv() and not tabf.exists(), 5)   # tab.json 은 칸을 닫은 바로 뒤에 지운다
+            check(bool(ok), "넣은 뒤 그 브라우저 칸을 pane close 로 닫고 tab.json 을 지운다")
+            ok = wait_for(lambda: "입력창에 넣었어요" in pg3.inner_text("#send-info"), 6)
+            check(bool(ok), "페이지에 'Claude 입력창에 넣었어요'")
             osub = json.loads((od / "submissions" / "0001.json").read_text())
             check(osub.get("via") == "thuminal" and "이 세션에 다시 들어온다" in osub.get("message", ""), "submission 메시지는 thuminal 전달에 맞는 안내")
             late = subprocess.run([PY, str(PICKER), "wait", str(od), "--timeout", "1.5"], capture_output=True, text=True, timeout=8, env=BASE_ENV)
@@ -728,9 +863,9 @@ def main():
             subprocess.run([PY, str(PICKER), "open", str(od)], capture_output=True, text=True, timeout=20, env=tenv)
             check(json.loads(tabf.read_text()).get("pane") == "p8" if tabf.exists() else False, "칸을 닫은 뒤 다시 open 하면 새 칸을 연다")
             n_send = sum(1 for a in argv() if a[:2] == ["term", "send"])
-            pg3.click("#send")
-            ok = wait_for(lambda: "넣지 못했다" in pg3.inner_text("#send-info"), 6)
-            check(bool(ok), "셸이면 페이지에 '넣지 못했다'")
+            send(pg3)
+            ok = wait_for(lambda: "넣지 못했어요" in pg3.inner_text("#send-info"), 6)
+            check(bool(ok), "셸이면 페이지에 '넣지 못했어요'")
             check(sum(1 for a in argv() if a[:2] == ["term", "send"]) == n_send, "셸이면 term send 를 하지 않는다")
             pg3.wait_for_timeout(1800)
             check(["pane", "close", "p8"] not in argv() and tabf.exists(), "못 넣었으면 칸을 닫지 않는다")
@@ -742,7 +877,7 @@ def main():
 
             # 데몬이 다시 떠 세션 번호가 바뀌었으면 옛 번호를 restored_from 에 든 세션에 넣는다
             tm_set(agent="claude", restored=True)
-            pg3.click("#send")
+            send(pg3)
             ok = wait_for(lambda: any(a[:4] == ["term", "send", "--enter", "12"] for a in argv()), 6)
             check(bool(ok) and not any(a[:4] == ["term", "send", "--enter", "7"] for a in argv()[-3:]),
                   "데몬이 다시 떠 번호가 바뀌면 restored_from 으로 찾은 새 세션(s12)에 넣는다")
@@ -788,7 +923,7 @@ def main():
                 pg4.goto(iurl2)
                 pg4.wait_for_timeout(400)
                 pg4.evaluate("document.querySelector('#note') && (document.querySelector('#note').value = '인박스 메모 글')")
-                pg4.evaluate("document.getElementById('send').click()")
+                send(pg4, wait=False)
                 ok = wait_for(lambda: len(got_lines) >= 2, 5)
                 check(bool(ok) and got_lines[0] == {"type": "auth", "token": "tok-selftest"} and got_lines[1].get("type") == "user",
                       f"소켓에 auth(토큰) + user 메시지 두 줄 {json.dumps(got_lines, ensure_ascii=False)[:200]}")
@@ -796,14 +931,14 @@ def main():
                 check(content.startswith("[agenda-picker] 사용자가 안건 선택을 보냈다") and "\n" in content and "결정" in content,
                       "보낸 내용 전체가 여러 줄 그대로 들어간다")
                 check(not any(a[:2] == ["term", "send"] for a in argv()), "인박스로 넣었으면 thuminal 입력창에 타이핑하지 않는다")
-                ok = wait_for(lambda: "세션에 바로 넣었다" in pg4.inner_text("#send-info"), 6)
-                check(bool(ok), "페이지에 'Claude 세션에 바로 넣었다'")
+                ok = wait_for(lambda: "세션에 바로 넣었어요" in pg4.inner_text("#send-info"), 6)
+                check(bool(ok), "페이지에 'Claude 세션에 바로 넣었어요'")
                 dl = json.loads((ibd / ".picker" / "delivery.json").read_text())
                 check(dl.get("via") == "inbox" and dl.get("ok") and dl.get("tookSec", 9) < 2, f"인박스 전달은 빠르다 ({dl.get('tookSec')}초)")
                 # 세션이 끝나 소켓이 사라지면 thuminal 세션 입력창으로 넘어간다
                 srv.close()
                 sock_path.unlink()
-                pg4.click("#send")
+                send(pg4)
                 ok = wait_for(lambda: any(a[:2] == ["term", "send"] for a in argv()), 8)
                 check(bool(ok), "소켓이 없으면 thuminal 세션 입력창으로 넘어간다")
                 pg4.close()
@@ -812,7 +947,7 @@ def main():
             check(not errs, f"페이지 JS 오류 없음 {errs}")
     finally:
         subprocess.run([PY, str(PICKER), "stop", str(d)], capture_output=True, env=BASE_ENV)
-        for x in (od, vd):
+        for x in (od, vd, pd):
             if x:
                 subprocess.run([PY, str(PICKER), "stop", str(x)], capture_output=True, env=BASE_ENV)
         if waiter.poll() is None:

@@ -76,6 +76,9 @@ plugins/claude-code/thuminal  ← claude 훅 → `thuminal agent report` → 데
 
 - **프로토콜 타입은 두 벌이다.** 원본은 `crates/thuminal-protocol/src/{message,layout}.rs`, TS 쪽은 `packages/term-core/src/protocol.ts`. 와이어 모양을 바꾸면 둘을 같이 바꾼다. enum 은 serde `tag = "type"`(op 는 `tag = "op"`), snake_case 다. 새 필드는 `#[serde(default)]` 로 옛 데몬·앱과 맞춘다.
 - **새 요청을 만들면 `PROTOCOL_MINOR` 를 올리고, 화면은 데몬 부 버전을 보고 옛 데몬에는 보내지 않는다.** 부 버전 12 까지의 데몬은 모르는 요청을 받으면 연결을 끊는다 (화면이 다시 붙어 같은 요청을 또 보내며 맴돈다). 원격 컴퓨터의 데몬은 앱보다 옛 버전일 수 있다.
+- 상태 줄의 모델 · 강도는 claude 가 알린 실제 값만 믿는다: 구조화 세션은 `get_settings` 의 `applied`, 터미널 claude 는 상태 줄 JSON. 답 프레임의 모델이나 요청이 성공했다는 것만으로 표시를 바꾸지 않는다. 고르는 동작은 `chat/picks.ts` 로 차례를 세운다.
+- 폰 · 태블릿인지는 화면 폭이 아니라 `usesTouchKeyboard()` 로 가른다. 글을 쓰는 입력칸은 거기서 Enter 로 보내지 않는다.
+- 시험하며 터미널 claude 에 `/model` · `/effort` 를 치지 않는다. 사용자의 `~/.claude/settings.json` 기본값이 바뀐다.
 - 껍데기의 `input`(Input 프레임)은 그 연결에서 터미널로 붙은(attach) 세션에만 들어간다. 터미널에 붙지 않고 키를 넣는 화면(대화 보기)은 `sendText`(`send_text` 요청)를 쓴다. 키를 틈을 두고 여러 번 넣을 때는 화면에서 기다리지 말고 `sendKeys`(`send_keys`)로 한 번에 맡긴다 (보내고 바로 화면을 닫으면 반만 들어간다).
 - 앱의 데몬 요청은 대부분 generic `daemon_request` Tauri 명령으로 그대로 넘어간다 (`tauri-host.ts` 의 `req()`). 새 요청에 Tauri 명령을 늘릴 필요는 보통 없다.
 - 데몬은 바깥 환경의 `THUMINAL_*`, `ORCA_*`, `CLAUDE_CODE_*` 를 세션에 물려주지 않는다 (`SCRUBBED_ENV_PREFIXES`). 세션 안 CLI 가 써야 하는 값은 데몬이 다시 넣는다.
