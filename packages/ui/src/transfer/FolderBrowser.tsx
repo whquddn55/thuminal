@@ -9,7 +9,7 @@ import { bytes, clipWhen } from "../clipboard/clips";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { cn } from "../lib/utils";
-import { sortEntries } from "./transfers";
+import { sortEntries } from "./text";
 
 const RECENT_KEY = "thuminal.files-recent";
 

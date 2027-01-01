@@ -30,7 +30,7 @@ import { cn } from "../lib/utils";
 import { Header } from "../mobile-parts";
 import { useApp, useModel } from "../store";
 import { FolderBrowser } from "./FolderBrowser";
-import { ended, incoming, joinPath, type Pace, pace, transferNote, transferPercent, transferTitle } from "./transfers";
+import { ended, incoming, joinPath, type Pace, pace, transferNote, transferPercent, transferTitle } from "./text";
 
 /** 사이드바 맨 아래 단추. 옮기는 중이면 그 수를 단다 */
 export function TransferButton() {

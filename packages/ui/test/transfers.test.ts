@@ -2,7 +2,7 @@ import type { Transfer } from "@thuminal/term-core";
 import { expect, test } from "vitest";
 
 import { entriesOf, WebTransferWire } from "../../../apps/web/src/transfer-wire";
-import { joinPath, pace, timeLeft, transferNote, transferNotice, transferPercent, transferTitle } from "../src/transfer/transfers";
+import { joinPath, pace, timeLeft, transferNote, transferNotice, transferPercent, transferTitle } from "../src/transfer/text";
 
 const base: Transfer = { id: "a", outgoing: false, peer: "n1", peer_name: "mac1", names: ["사진.png"], tops: 1, files: 1, size: 1000, done: 0, state: "moving", folder: "/home/me/Downloads", at: 1, ended_at: 0 };
 

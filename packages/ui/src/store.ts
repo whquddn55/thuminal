@@ -89,7 +89,7 @@ import {
 import { applyTheme, loadThemeSettings, saveThemeSettings, type ThemeSettings } from "./theme";
 import { effectiveGroup, repoGroups, shiftWorktreeGroup } from "./worktree-groups";
 import { IS_MAC, IS_WINDOWS } from "./platform";
-import { transferNotice } from "./transfer/transfers";
+import { transferNotice } from "./transfer/text";
 
 export { FLOATING_WORKSPACE, OTHER_WORKSPACE };
 
