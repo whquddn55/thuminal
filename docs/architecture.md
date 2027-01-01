@@ -277,6 +277,25 @@ plugins/claude-code/thuminal  (Claude Code 플러그인: 훅 → `thuminal agent
   - 앱을 열 때는 폰과 PC 가운데 더 최근 것 쪽으로 맞춘다. 우리가 넣은 것과 비밀로 표시된 것(`IS_SENSITIVE`)은 보내지 않는다. 폰 설정에서 끄면 저절로 주고받지 않고, 직접 보내는 것은 그대로 된다.
 - **시험**: `cargo test -p thuminal-screen --test clipboard` 가 데몬과 Xvfb 를 여럿 띄워 끝에서 끝까지 본다. macOS 는 `--test clipboard_macos` 와 `-p thuminal-clipboard-macos` 이고, 진짜 클립보드를 덮어쓰므로 CI 나 `THUMINAL_LIVE=1` 에서만 돈다. 데몬을 띄우는 뼈대는 `tests/computer/mod.rs` 를 함께 쓴다.
 
+### 파일 보내기 (컴퓨터 · 폰끼리)
+
+```
+보내는 데몬 ── POST /api/transfer (목록) ──→ 받는 데몬 ── GET …/data (Range) ──→ 보내는 데몬
+폰 · 브라우저 ── POST 목록, PUT …/data?at= ──→ 데몬            데몬 ── FCM "받을 것이 있다" ──→ 폰 ── GET …/data
+```
+
+- **보낸 쪽과 받는 쪽 데몬이 같은 id 의 일을 하나씩 든다** (`daemon/src/transfer/`, `transfers/<id>.json`). 상대가 꺼져 있으면 켜질 때까지 기다리고, 도중에 끊기거나 어느 쪽 데몬이 다시 떠도 받은 데서 잇는다. 보낸 쪽은 20초마다 같은 목록을 다시 알리고 답에 실린 상태로 맞춘다 (도중의 소식을 놓쳐도 둘이 같아진다).
+- **파일을 모두 이은 바이트 줄 하나를 옮긴다.** 작은 파일이 많아도 파일마다 왕복하지 않고, 이어받는 자리가 숫자 하나다. 데몬끼리는 받는 쪽이 당긴다. 데몬이 없는 기기(폰, thuminal 이 없는 노트북의 브라우저)는 당겨 올 수 없으므로 그쪽이 올린다. 데몬이 거는 요청인지는 `x-thuminal-client: daemon` 으로 가른다.
+- **가져오기**는 그 컴퓨터 데몬에 "나에게 보내 달라"고 하는 것이다 (`send_files` 의 `to` 를 비운다). 길이 하나라 이어받기 · 취소 · 기록이 똑같이 된다.
+- **받는 곳**은 다운로드 폴더이고 보내는 쪽이 다른 폴더를 고를 수 있다. 숨은 폴더 `.thuminal-receive-<id>` 에 받아 다 되면 옮긴다. 있는 파일은 덮지 않고 ` (1)` 을 붙인다. 받고도 200MB 가 남지 않으면 시작하지 않는다. 한 번에 5만 개까지다.
+- **안전**: 같은 Tailscale 계정으로 확인한 상대하고만 주고받는다 (옛 토큰으로 붙은 상대는 요청 · 이벤트 · `/api/transfer` 모두 거절). 같은 계정이어도 그 전송의 상대 기기가 아니면 없는 전송으로 답한다. 받은 이름은 조각마다 고쳐 폴더를 빠져나가지 못하고, 보내는 폴더 안의 심볼릭 링크는 건너뛴다. 보내는 동안 파일이 바뀌면 섞지 않고 실패로 끝낸다. 폴더 둘러보기(`browse_folder`)는 범위를 가두지 않는다: 그 상대는 이미 터미널을 쓸 수 있어 가둬도 막는 것이 없다.
+- **저절로 받는다.** 내 기기끼리라 받을 때마다 묻지 않는다. 폰만 모바일 데이터에서 200MB 가 넘으면 알림으로 묻는다.
+- **폰(안드로이드 앱)**: FCM 에는 "받을 것이 있다"(`kind: "files"`)만 싣고 파일 이름은 싣지 않는다. `FilesService`(포그라운드 서비스)가 진행을 알림에 보이며 옮기고, 받은 것은 다 받은 뒤에 다운로드 폴더에 보인다(MediaStore). 신호를 놓쳤으면 앱을 열 때 묻는다(`Files.lookAll`). 보내기는 공유 → [PC로 파일 보내기] 나 [파일 보내기] 화면이다. 안드로이드 15 는 뒤에서 옮기는 것을 하루 여섯 시간까지만 허락한다.
+- **브라우저 · 아이폰**: 페이지가 8MB 씩 올리고(`apps/web/src/transfer-wire.ts`), 받을 때는 파일마다 내려받는 주소(`…/file/<번호>`)를 연다. 모두 끝까지 내려받으면 다 보낸 것으로 친다.
+- **화면** (`ui/src/transfer/`): 사이드바 맨 아래 단추로 여는 창(기기 고르기 · 끌어 놓기 · 다른 컴퓨터 폴더에서 가져오기 · 진행과 기록), 폰 메뉴의 [파일 보내기]. 원격 컴퓨터의 터미널 칸에 파일을 끌어 놓아도 그 컴퓨터로 간다. 상태는 root 모델의 `transfers` 이고, 데몬이 부 버전 37 아래이거나 토큰으로 붙은 화면이면 null 이라 모두 감춘다.
+- 끝난 것은 30일, 실패한 것의 받다 만 내용은 7일 둔다.
+- **시험**: `cargo test -p thuminal-client --test transfer` 가 데몬 둘과 폰인 척하는 HTTP 로 끝에서 끝까지 본다. 손으로 볼 때는 `THUMINAL_DOWNLOADS=<임시 폴더>` 로 띄워 진짜 다운로드 폴더를 건드리지 않게 한다.
+
 ## 데이터 폴더
 
 `~/Library/Application Support/thuminal/` (환경 변수 `THUMINAL_HOME` 으로 바꿀 수 있다. 시험은 임시 폴더를 쓴다).
@@ -288,6 +307,7 @@ logs/daemon.log     JSON 한 줄 로그
 logs/screen.log     원격 제어 도우미 로그 (`screen-view.log` 는 보는 창)
 logs/clipboard.log  클립보드 도우미 로그
 clipboard.sqlite    클립보드 기록 (0600). 내용은 clipboard/ (0700): blobs/ 해시 이름 파일, part/ 받는 중, files/ 붙여 넣게 펼친 것, in/ 도우미가 넘기는 그림
+transfers/          주고받은 파일의 기록과 하던 일 (0700, 하나에 JSON 하나. 내용은 받는 폴더에 바로 쓴다)
 wake.json           깨울 때 쓸 다른 컴퓨터들의 랜카드 주소
 screen-view.json    원격 제어 창에서 고른 화질 · 소리 · 단축키 설정
 workspace.json      등록한 저장소, 워크트리 이름·고정·부모·그룹, 사이드바 워크스페이스(groups), 워크트리 그룹(worktree_groups)
@@ -320,6 +340,7 @@ shell/              셸 통합 파일, claude 실행기(claude-launch), 프로�
 - `remote status|on|off|url|rotate|rm <id>`: 원격 접속 켜기·끄기, 접속 주소 보기(`pair` 도 같다), 토큰 바꾸기, 예전 기기 토큰 지우기
 - `--host <컴퓨터> screen`: 그 컴퓨터의 화면을 보고 조작하는 창을 연다. `screen [on|off|kick]` 은 이 컴퓨터를 누가 보고 있는지, 허용 여부, 끊기
 - `clip ls|show|copy|fetch|pin|rm`: 컴퓨터끼리 함께 쓰는 클립보드 기록 보기 · 다시 복사 · 받기 · 고정 · 지우기. `clip pause [분]|resume|on|off|status` 는 이 컴퓨터의 공유 설정. 기록 번호는 데몬마다 다르다
+- `file send|get|peers|ls|cancel|retry|rm`: 컴퓨터 · 폰끼리 파일 보내기. `file send <파일…> --to <기기>` 로 보내고(`--wait` 면 다 갈 때까지), 다른 컴퓨터의 것은 `--host <컴퓨터> file get '<경로…>'` 로 가져온다. 전송 번호는 앞부분만 적어도 된다
 - `repo …`, `wt …`: 저장소 등록, 워크트리 만들기·지우기·상태. `wt rm --force` 는 워크트리만, `--delete-branch` 는 합친 브랜치만 지우고, 합치지 않은 브랜치는 `--force-branch` 를 줘야 지운다. `wt new --name` · `wt set --name/--pin/--unpin` 은 사이드바 이름·고정을 바꾼다 (`update_worktree`)
 
 ## 화면 (`packages/ui`)

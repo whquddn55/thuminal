@@ -19,6 +19,8 @@ import java.util.Map;
 public class PushService extends FirebaseMessagingService {
     static final String CHANNEL_AGENT = "agent";
     static final String CHANNEL_BELL = "bell";
+    static final String CHANNEL_FILES = "files";
+    static final String CHANNEL_MOVING = "files-moving";
     static final String ACTION_OPEN = "dev.thuminal.app.OPEN";
     static final String EXTRA_HOST = "host";
     static final String EXTRA_SESSION = "session";
@@ -37,6 +39,12 @@ public class PushService extends FirebaseMessagingService {
         // 클립보드에 새것이 있다는 신호. 내용은 그 컴퓨터에서 바로 받는다
         if ("clip".equals(d.get("kind"))) {
             Clips.pull(this, origin);
+            return;
+        }
+        // 그 컴퓨터가 이 폰으로 파일을 보냈다
+        if ("files".equals(d.get("kind"))) {
+            Hosts.Host from = Hosts.find(this, origin);
+            if (from != null) Files.look(this, from);
             return;
         }
         Hosts.Host host = Hosts.find(this, origin);
@@ -83,6 +91,12 @@ public class PushService extends FirebaseMessagingService {
         agent.setDescription("에이전트가 묻거나 일을 마쳤을 때");
         NotificationChannel bell = new NotificationChannel(CHANNEL_BELL, "터미널 벨", NotificationManager.IMPORTANCE_DEFAULT);
         bell.setDescription("터미널 벨이나 터미널 프로그램이 보낸 알림");
+        NotificationChannel files = new NotificationChannel(CHANNEL_FILES, "파일", NotificationManager.IMPORTANCE_DEFAULT);
+        files.setDescription("파일을 받았거나 보냈을 때");
+        NotificationChannel moving = new NotificationChannel(CHANNEL_MOVING, "파일 진행", NotificationManager.IMPORTANCE_LOW);
+        moving.setDescription("파일을 옮기는 동안의 진행");
+        nm.createNotificationChannel(files);
+        nm.createNotificationChannel(moving);
         nm.createNotificationChannel(agent);
         nm.createNotificationChannel(bell);
     }

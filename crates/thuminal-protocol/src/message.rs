@@ -1213,6 +1213,26 @@ pub enum Request {
     ClipboardTouched,
     /// 도우미가 읽은 것. `ClipboardRead` 의 `read` 는 기록에 남겼는지다 (minor 29)
     ClipboardCaptured { capture: crate::clipboard::ClipCapture },
+    /// 주고받은 파일과 보낼 수 있는 기기 (minor 37). 아래 파일 보내기 요청은 모두 같은 Tailscale 계정으로 확인한 상대에게만 답한다
+    ListTransfers,
+    /// 이 데몬 컴퓨터의 파일 · 폴더(절대 경로)를 기기 `to` 로 보낸다 (minor 37). `to` 가 없으면 부탁한 기기에게 보낸다
+    /// (다른 컴퓨터에서 가져오기). `folder` 는 받는 컴퓨터의 절대 경로이고, 없으면 다운로드다
+    SendFiles {
+        paths: Vec<String>,
+        #[serde(default)]
+        to: Option<String>,
+        #[serde(default)]
+        folder: Option<String>,
+    },
+    /// minor 37
+    ControlTransfer { id: String, action: crate::transfer::TransferAction },
+    /// 이 데몬 컴퓨터의 폴더를 본다 (minor 37). `path` 가 없으면 홈. `hidden` 이면 숨은 파일도
+    BrowseFolder {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        hidden: bool,
+    },
     /// 다른 데몬이 자기에게 없는 변화를 달라고 한다. `have` 는 기기마다 몇 번까지 보았는지 (minor 29)
     SyncClips {
         me: String,
@@ -1426,6 +1446,15 @@ pub enum Response {
     Clips { clips: Vec<crate::clipboard::Clip>, more: bool },
     ClipboardRead { read: bool },
     ClipSync { sync: crate::clipboard::ClipSync },
+    /// `me` 는 물어본 기기의 id (이 컴퓨터의 화면이면 없다)
+    Transfers {
+        transfers: Vec<crate::transfer::Transfer>,
+        peers: Vec<crate::transfer::TransferPeer>,
+        #[serde(default)]
+        me: Option<String>,
+    },
+    Transfer { transfer: crate::transfer::Transfer },
+    Folder { folder: crate::transfer::FolderView },
     ScreenAccess { access: ScreenAccess },
     ScreenLock { lock: ScreenLock },
     VirtualScreen { screen: VirtualScreen },
@@ -1480,6 +1509,9 @@ pub enum Event {
     ClipProgress { id: u64, received: u64, size: u64 },
     /// 클립보드 도우미에게만: 이것을 클립보드에 넣어라 (minor 29)
     ClipboardPut { put: crate::clipboard::ClipPut },
+    /// 파일 보내기가 생겼거나 나아갔다. 나아가는 동안은 초에 몇 번만 보낸다 (minor 37)
+    TransferChanged { transfer: crate::transfer::Transfer },
+    TransferRemoved { id: String },
     /// 도우미에게만: 보던 상대를 모두 닫고 꺼져라. 다음 것은 다른 권한으로 뜬다 (minor 31)
     ScreenQuit,
     /// 앱에게만 뜻이 있다: 지금 업데이트하라 (minor 33)

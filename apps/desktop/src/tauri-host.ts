@@ -12,7 +12,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { ACCESS_PROTOCOL_MINOR, APP_UPDATE_PROTOCOL_MINOR, FileConflictError, agentSettingsState, clipboardApi } from "@thuminal/term-core";
+import { ACCESS_PROTOCOL_MINOR, APP_UPDATE_PROTOCOL_MINOR, FileConflictError, agentSettingsState, clipboardApi, transfersApi } from "@thuminal/term-core";
 import type {
   AgentChat,
   AgentSession,
@@ -256,6 +256,7 @@ export class TauriHostApi implements HostApi {
   };
 
   readonly clipboard = clipboardApi((request, pick) => this.req(request, pick));
+  readonly transfers = transfersApi((request, pick) => this.req(request, pick));
 
   readonly appUpdate: AppUpdateApi = {
     status: () => this.req<AppUpdateStatus>({ type: "get_app_update" }, (r) => r.update),
@@ -656,6 +657,11 @@ export class TauriHostApi implements HostApi {
     if (this.isRemote) return remoteOnly("폴더 고르기");
     const r = await openDialog({ directory: true, multiple: false, title: "프로젝트 폴더 고르기" });
     return typeof r === "string" ? r : null;
+  }
+
+  async pickPaths(folders: boolean): Promise<string[]> {
+    if (this.isRemote) return remoteOnly("파일 고르기");
+    return (await openDialog({ directory: folders, multiple: true, title: folders ? "보낼 폴더 고르기" : "보낼 파일 고르기" })) ?? [];
   }
 
   reveal(path: string): Promise<void> {

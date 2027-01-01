@@ -35,6 +35,7 @@ pub mod sys;
 pub mod tailnet;
 pub mod teams;
 pub mod tickets;
+pub mod transfer;
 pub mod wake;
 pub mod worktree_watch;
 
@@ -102,8 +103,9 @@ impl Daemon {
         let remote = remote::Remote::load(&paths.home, config.web_root, config.tailnet);
         let clipboard = clipboard::Clipboard::new(paths.home.clone(), config.screen_helper.clone(), workspace.computer_name(), manager.events.clone());
         let app = app_update::AppUpdates::new(&paths.home, manager.events.clone());
+        let transfers = transfer::Transfers::load(&paths.home, manager.events.clone());
         let screens = screen::Screens::new(paths.home.clone(), config.screen_helper, manager.events.clone());
-        Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote, screens, clipboard, app), listener, paths, _lock: lock })
+        Ok(Self { server: server::Server::new(manager, workspace, layouts, teams, remote, screens, clipboard, transfers, app), listener, paths, _lock: lock })
     }
 
     pub async fn run(self) {
@@ -119,6 +121,7 @@ impl Daemon {
         let push = tokio::spawn(push::watch(server.clone()));
         let push_clips = tokio::spawn(push::watch_clips(server.clone()));
         let clipboard = tokio::spawn(clipboard::watch(server.clone()));
+        let transfers = tokio::spawn(transfer::watch(server.clone()));
         let worktrees = tokio::spawn(worktree_watch::watch(server.clone()));
         let chats = tokio::spawn(chat_loop(server.manager.clone()));
         let saver = tokio::spawn(save_loop(server.manager.clone(), server.layouts.clone(), persist.clone()));
@@ -132,6 +135,7 @@ impl Daemon {
         tailnet.abort();
         push.abort();
         clipboard.abort();
+        transfers.abort();
         worktrees.abort();
         // 저장 작업이 다른 스레드에서 쓰는 중일 수 있다. 끝난 뒤에 지우거나 남긴다
         let _ = saver.await;
@@ -165,7 +169,7 @@ async fn save_loop(manager: Arc<manager::Manager>, layouts: Arc<layout::Layouts>
         tokio::select! {
             e = events.recv() => match e {
                 // 대화 기록이 자란 것은 남길 세션 정보가 아니다
-                Ok(e) if clipboard::is_event(&e) => {}
+                Ok(e) if clipboard::is_event(&e) || transfer::is_event(&e) => {}
                 Ok(thuminal_protocol::Event::AgentChatChanged { .. } | thuminal_protocol::Event::AgentChatPatch { .. } | thuminal_protocol::Event::ChatDraftChanged { .. }) => {}
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => dirty = true,
                 Err(_) => return,

@@ -44,6 +44,10 @@ import type {
   SessionInfo,
   SnapshotFormat,
   TerminalColors,
+  Transfer,
+  TransferEntry,
+  TransferPeer,
+  FolderView,
   TicketBoard,
   TicketDetail,
   TicketOp,
@@ -278,6 +282,52 @@ export function clipboardApi(req: <T>(request: Record<string, unknown>, pick?: (
   };
 }
 
+/** 파일 보내기의 지금 모습. me 는 이 화면이 떠 있는 기기의 Tailscale 기기 id (데몬과 같은 컴퓨터면 null) */
+export interface Transfers {
+  transfers: Transfer[];
+  peers: TransferPeer[];
+  me?: string | null;
+}
+
+/**
+ * 컴퓨터 · 폰끼리 파일 보내기 (데몬 부 버전 `TRANSFER_PROTOCOL_MINOR` 부터). 같은 Tailscale 계정으로 확인된 연결만 된다.
+ * 바뀌면 `transfer_changed` · `transfer_removed` 가 온다
+ */
+export interface TransfersApi {
+  list(): Promise<Transfers>;
+  /** 이 데몬 컴퓨터의 파일 · 폴더(절대 경로)를 보낸다. to 가 null 이면 이 화면이 떠 있는 기기가 받는다 (가져오기). folder 는 받는 컴퓨터의 폴더 */
+  send(paths: string[], to: string | null, folder?: string | null): Promise<Transfer>;
+  cancel(id: string): Promise<void>;
+  /** 실패했거나 취소한 것을 다시 보낸다. 받은 데까지는 이어 간다 */
+  retry(id: string): Promise<void>;
+  /** 끝난 것을 목록에서 지운다. 받은 파일은 그대로다 */
+  remove(id: string): Promise<void>;
+  /** 이 데몬 컴퓨터의 폴더. path 가 null 이면 홈 */
+  browse(path: string | null, hidden: boolean): Promise<FolderView>;
+}
+
+/** 데몬이 없는 기기(폰 · 브라우저)가 데몬 컴퓨터와 내용을 직접 주고받는다 (웹 껍데기만) */
+export interface TransferWire {
+  /** 고른 파일을 올린다. 끊기면 이어 올린다. 다 올라가면 끝난다 */
+  upload(files: { file: File; path: string[] }[], folder: string | null): Promise<void>;
+  /** 나에게 온 것의 파일들 */
+  entries(id: string): Promise<TransferEntry[]>;
+  /** 파일 하나를 내려받는 주소 (index 는 entries 의 자리) */
+  url(id: string, index: number): string;
+}
+
+export function transfersApi(req: <T>(request: Record<string, unknown>, pick?: (r: Record<string, unknown>) => unknown) => Promise<T>): TransfersApi {
+  const control = (action: string) => (id: string) => req<void>({ type: "control_transfer", id, action });
+  return {
+    list: () => req({ type: "list_transfers" }, (r) => ({ transfers: r.transfers, peers: r.peers, me: r.me })),
+    send: (paths, to, folder = null) => req({ type: "send_files", paths, to, folder }, (r) => r.transfer),
+    cancel: control("cancel"),
+    retry: control("retry"),
+    remove: control("remove"),
+    browse: (path, hidden) => req({ type: "browse_folder", path, hidden }, (r) => r.folder),
+  };
+}
+
 /** 원격 호스트 연결 상태 */
 export type RemoteHostState = "connecting" | "connected" | "disconnected" | "unauthorized" | "version_mismatch";
 
@@ -402,6 +452,8 @@ export interface HostApi {
   readonly files: FilesApi;
   /** 운영체제 폴더 고르기 창. 고르지 않으면 null */
   pickFolder(): Promise<string | null>;
+  /** 보낼 파일(folders 면 폴더)을 고르는 운영체제 창. 고르지 않으면 빈 배열 (데스크톱의 로컬 HostApi 만) */
+  pickPaths?(folders: boolean): Promise<string[]>;
   /** Finder 에서 보기 */
   reveal(path: string): Promise<void>;
   /** 시스템 브라우저로 열기 */
@@ -545,6 +597,9 @@ export interface HostApi {
   readonly autostart?: AutostartApi;
   /** 컴퓨터끼리 클립보드 공유 */
   readonly clipboard?: ClipboardApi;
+  /** 컴퓨터 · 폰끼리 파일 보내기 */
+  readonly transfers?: TransfersApi;
+  readonly transferWire?: TransferWire;
   /** 원격 호스트 관리 (데스크톱 껍데기의 로컬 HostApi 만) */
   readonly hosts?: RemoteHostsApi;
   /** 원격으로 붙은 껍데기(웹)나 원격 호스트 HostApi 인지. 화면이 운영체제 기능(폴더 고르기 등)을 대신할 때 본다 */

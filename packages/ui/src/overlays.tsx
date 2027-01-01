@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { type BranchList, isWorktreeWorkspace, type OrcaScan, type OrcaSession, type WorktreeGroup, type WorktreeInfo } from "@thuminal/term-core";
 
 import { ClipboardDialog } from "./clipboard/ClipboardHistory";
+import { TransferDialog } from "./transfer/Transfers";
 import { Button } from "./components/ui/button";
 import { Checkbox } from "./components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
@@ -59,6 +60,8 @@ function HostDialogs() {
       return <JumpPalette onClose={close} />;
     case "clipboard":
       return <ClipboardDialog onClose={close} />;
+    case "transfers":
+      return <TransferDialog peer={dialog.peer} onClose={close} />;
     case "open-markdown":
       return <MarkdownPalette onClose={close} />;
     case "import-orca":

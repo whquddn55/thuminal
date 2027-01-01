@@ -7,6 +7,7 @@
 mod agy;
 mod attach;
 mod clip;
+mod file;
 mod guard;
 mod layout;
 mod profile;
@@ -71,6 +72,9 @@ enum Command {
     /// 컴퓨터끼리 함께 쓰는 클립보드 기록 (예: thuminal clip ls, thuminal clip copy 12)
     #[command(subcommand)]
     Clip(clip::ClipCmd),
+    /// 컴퓨터 · 폰끼리 파일 보내기 (예: thuminal file send 보고서.pdf --to mac1)
+    #[command(subcommand)]
+    File(file::FileCmd),
     /// 앱에 등록한 다른 컴퓨터 (`--host` 로 고른다)
     #[command(subcommand)]
     Host(HostCmd),
@@ -1102,6 +1106,7 @@ async fn run(cli: Cli) -> Res<ExitCode> {
         Command::Remote(cmd) => remote_cmd(&connect().await?, cmd).await?,
         Command::Screen { action } => screen_cmd(action).await?,
         Command::Clip(cmd) => clip::run(&connect().await?, cmd).await?,
+        Command::File(cmd) => file::run(&connect().await?, cmd).await?,
         Command::Host(HostCmd::Ls { json }) => host_ls(json).await?,
         Command::Host(HostCmd::Wake { name }) => host_wake(&name).await?,
         Command::Update => update::run().await?,

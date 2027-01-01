@@ -13,12 +13,14 @@ pub mod message;
 pub mod paths;
 pub mod screen_service;
 pub mod tickets;
+pub mod transfer;
 
 pub use clipboard::*;
 pub use frame::{Frame, FrameError, FrameKind};
 pub use layout::*;
 pub use message::*;
 pub use tickets::*;
+pub use transfer::*;
 
 /// 주 버전이 다르면 서로 붙지 않는다. 소켓 이름에도 들어간다.
 pub const PROTOCOL_MAJOR: u32 = 1;
@@ -52,7 +54,12 @@ pub const DAEMON_BUILD: &str = env!("THUMINAL_DAEMON_BUILD");
 /// 34: 백그라운드 작업의 종류(`AgentInfo.background`: 서브에이전트 · 명령), 묻는 서브에이전트(`AgentInfo.asking_agent`),
 ///     훅 알림에 서브에이전트 id · claude 프로세스 번호 · 백그라운드 작업 목록 (`ReportAgent.agent_id` · `pid` · `background`, `Launch`)
 /// 35: 모니터가 없을 때 쓸 가상 화면 (`GetVirtualScreen` · `SetVirtualScreen` 요청)
-pub const PROTOCOL_MINOR: u32 = 35;
+/// 36: (다른 브랜치가 쓰는 번호)
+/// 37: 컴퓨터 · 폰끼리 파일 보내기 ([`transfer`]. `ListTransfers` · `SendFiles` · `ControlTransfer` · `BrowseFolder` 요청,
+///     `TransferChanged` · `TransferRemoved` 이벤트, `/api/transfer`)
+pub const PROTOCOL_MINOR: u32 = 37;
+/// 파일 보내기(`send_files` 요청, `/api/transfer`) 부터
+pub const TRANSFER_PROTOCOL_MINOR: u32 = 37;
 /// 가상 화면(`get_virtual_screen` · `set_virtual_screen` 요청) 부터
 pub const VIRTUAL_SCREEN_PROTOCOL_MINOR: u32 = 35;
 /// 앱 업데이트 부탁하기(`update_app` 요청)와 방화벽 허용 묻기 부터

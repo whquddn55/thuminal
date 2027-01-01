@@ -19,6 +19,9 @@ import {
   type ClaudeProfile,
   type ClipboardApi,
   type ClipboardStatus,
+  type Transfer,
+  type Transfers,
+  TRANSFER_PROTOCOL_MINOR,
   CLIPBOARD_PROTOCOL_MINOR,
   type DaemonEvent,
   DEFAULT_GROUP,
@@ -86,6 +89,7 @@ import {
 import { applyTheme, loadThemeSettings, saveThemeSettings, type ThemeSettings } from "./theme";
 import { effectiveGroup, repoGroups, shiftWorktreeGroup } from "./worktree-groups";
 import { IS_MAC, IS_WINDOWS } from "./platform";
+import { transferNotice } from "./transfer/transfers";
 
 export { FLOATING_WORKSPACE, OTHER_WORKSPACE };
 
@@ -137,6 +141,8 @@ export type Dialog =
   | { kind: "jump" }
   /** 클립보드 기록 */
   | { kind: "clipboard" }
+  /** 컴퓨터 · 폰끼리 파일 보내기. peer 를 주면 그 기기를 골라 둔다 */
+  | { kind: "transfers"; peer?: string }
   /** section 이 있으면 그 칸을 펴서 연다 */
   | { kind: "settings"; section?: SettingsSection }
   /** ⌘⇧O: 지금 워크트리의 Markdown 파일을 골라 연다 */
@@ -237,6 +243,8 @@ export interface AppState {
   clipsChanged: number;
   /** 받는 중인 클립보드 기록마다 받은 바이트 */
   clipProgress: Record<number, number>;
+  /** 컴퓨터 · 폰끼리 파일 보내기. 데몬이 옛 버전이거나 토큰으로 붙어 쓸 수 없으면 null. 창 전체 상태 (root 의 데몬 것) */
+  transfers: Transfers | null;
   /** 데몬에 다시 붙을 때마다 는다 (세션 번호가 같아도 다시 붙게 한다) */
   generation: number;
   /** 오른쪽 아래에 쌓아 띄우는 오류 · 알릴 것 (뒤가 가장 최근). 창 전체 상태 */
@@ -327,6 +335,7 @@ export const WINDOW_KEYS = [
   "clipboard",
   "clipsChanged",
   "clipProgress",
+  "transfers",
   "toasts",
   "update",
   "updating",
@@ -340,6 +349,7 @@ export interface Toast {
   id: number;
   kind: "error" | "notice";
   text: string;
+  action?: { label: string; run: () => void };
 }
 const MAX_TOASTS = 4;
 let nextToast = 1;
@@ -447,6 +457,7 @@ export class AppModel {
       screenWatchers: [],
       wakeable: [],
       clipboard: null,
+      transfers: null,
       clipsChanged: 0,
       clipProgress: {},
       generation: 0,
@@ -700,6 +711,7 @@ export class AppModel {
     void this.readWakeable();
     if (this.isRoot) void this.readScreenWatchers();
     if (this.isRoot) void this.readClipboard();
+    if (this.isRoot) void this.readTransfers();
     if (this.isRoot && host.updates) {
       // 새 앱 버전: 시작하고 조금 뒤 한 번, 그 뒤로 6시간마다
       this.timers.push(window.setTimeout(() => void this.checkUpdate(), 5000));
@@ -1083,6 +1095,53 @@ export class AppModel {
     }
   };
 
+  private transfersTurn = 0;
+
+  private async readTransfers() {
+    const { host } = this.services;
+    const turn = ++this.transfersTurn;
+    let transfers: Transfers | null = null;
+    try {
+      const minor = (await host.daemon()).protocol?.[1] ?? 0;
+      if (host.transfers && minor >= TRANSFER_PROTOCOL_MINOR) transfers = await host.transfers.list();
+    } catch {
+      // 토큰으로 붙은 화면은 데몬이 거절한다
+    }
+    if (turn === this.transfersTurn) this.set({ transfers });
+  }
+
+  private noteTransfer(t: Transfer) {
+    const cur = this.get().transfers;
+    // 아직 목록을 읽는 중이면 읽은 것에 들어 있다
+    if (!cur) return;
+    // 읽고 있던 목록이 이것보다 옛것일 수 있다
+    if (!cur.transfers.some((x) => x.id === t.id)) void this.readTransfers();
+    const prev = cur.transfers.find((x) => x.id === t.id);
+    this.set({ transfers: { ...cur, transfers: prev ? cur.transfers.map((x) => (x.id === t.id ? t : x)) : [t, ...cur.transfers] } });
+    const { host } = this.services;
+    const n = prev && transferNotice(prev, t, host.isRemote ? { me: cur.me ?? "" } : null);
+    if (!n) return;
+    const open = n.reveal;
+    this.toast(n.kind, n.text, open ? { label: "폴더 열기", run: () => void host.reveal(open).catch(this.fail) } : undefined);
+    const { notify } = this.get();
+    if (!host.isRemote && notify.enabled && !(this.windowFocused || document.hasFocus())) {
+      void host.notify?.({ title: "파일 보내기", body: n.text, session: 0, sound: notify.sound }).catch(() => undefined);
+    }
+  }
+
+  /** 이 컴퓨터의 파일 · 폴더를 그 기기로 보낸다 */
+  sendFiles = async (paths: string[], to: string, folder: string | null = null) => {
+    const { transfers } = this.root.services.host;
+    const peer = this.root.get().transfers?.peers.find((p) => p.node === to);
+    if (!transfers || !peer || !paths.length) return;
+    try {
+      await transfers.send(paths, to, folder);
+      if (!peer.online) this.notice(peer.phone ? `${peer.name} 폰이 Tailscale에 연결되면 보내요` : `${peer.name} 컴퓨터가 켜지면 보내요`);
+    } catch (e) {
+      this.fail(e);
+    }
+  };
+
   private onEvent(e: DaemonEvent) {
     for (const missed of this.reading) missed.push(e);
     switch (e.type) {
@@ -1123,6 +1182,7 @@ export class AppModel {
         void this.readWakeable();
         // 상대가 켜지거나 업데이트되면 클립보드를 나눌 컴퓨터도 바뀐다
         if (this.isRoot && this.get().clipboard) void this.readClipboard();
+        if (this.isRoot) void this.readTransfers();
         return;
       case "app_update_changed":
         this.noteAppUpdate(e.update);
@@ -1134,6 +1194,12 @@ export class AppModel {
         return;
       case "clip_progress":
         if (this.isRoot) this.set((s) => ({ clipProgress: { ...s.clipProgress, [e.id]: e.received } }));
+        return;
+      case "transfer_changed":
+        if (this.isRoot) this.noteTransfer(e.transfer);
+        return;
+      case "transfer_removed":
+        if (this.isRoot) this.set((s) => ({ transfers: s.transfers && { ...s.transfers, transfers: s.transfers.transfers.filter((t) => t.id !== e.id) } }));
         return;
       case "screen_watchers_changed":
         // 원격 컴퓨터 것은 그 컴퓨터가 알린다
@@ -1194,6 +1260,7 @@ export class AppModel {
         if (this.isRoot) {
           this.set((s) => ({ clipsChanged: s.clipsChanged + 1, clipProgress: {} }));
           void this.readClipboard();
+          void this.readTransfers();
         }
         void this.reload();
         return;
@@ -1236,8 +1303,8 @@ export class AppModel {
   };
 
   /** 카드를 쌓는다. 같은 글이 이미 떠 있으면 그것을 맨 뒤로 옮긴다 */
-  private toast(kind: Toast["kind"], text: string) {
-    this.set((s) => ({ toasts: [...s.toasts.filter((t) => t.kind !== kind || t.text !== text), { id: nextToast++, kind, text }].slice(-MAX_TOASTS) }));
+  private toast(kind: Toast["kind"], text: string, action?: Toast["action"]) {
+    this.set((s) => ({ toasts: [...s.toasts.filter((t) => t.kind !== kind || t.text !== text), { id: nextToast++, kind, text, action }].slice(-MAX_TOASTS) }));
   }
 
   dismissToast = (id: number) => this.set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));

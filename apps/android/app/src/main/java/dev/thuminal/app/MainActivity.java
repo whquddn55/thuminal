@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
     private static final String HOME = "file:///android_asset/home.html";
     private static final int REQ_NOTIFY = 1;
     private static final int REQ_FILES = 2;
+    private static final int REQ_SEND = 3;
     /** 웹 화면의 `<input type=file>` 이 고른 파일을 돌려줄 곳 */
     private ValueCallback<Uri[]> fileCallback;
 
@@ -93,6 +94,8 @@ public class MainActivity extends Activity {
         // 켜 둔 사이에 켜지거나 업데이트된 컴퓨터에도 맡긴다 (이미 맡긴 곳은 건너뛴다)
         String t = fcm;
         if (t != null) new Thread(() -> Hosts.registerAll(this, t, false)).start();
+        // 알림을 놓쳤어도 기다리는 파일을 받는다
+        Files.lookAll(this);
         if (web != null) {
             web.onResume();
             if (current == null) web.evaluateJavascript("window.thuminalRefresh && thuminalRefresh()", null);
@@ -211,9 +214,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static ArrayList<Uri> picked(Intent data) {
+        ArrayList<Uri> uris = new ArrayList<>();
+        ClipData clip = data == null ? null : data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) uris.add(clip.getItemAt(i).getUri());
+        } else if (data != null && data.getData() != null) {
+            uris.add(data.getData());
+        }
+        return uris;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SEND) {
+            if (resultCode == RESULT_OK && current != null) FilesService.send(this, current, picked(data));
+            return;
+        }
         if (requestCode != REQ_FILES) return;
         ValueCallback<Uri[]> callback = fileCallback;
         fileCallback = null;
@@ -222,13 +240,7 @@ public class MainActivity extends Activity {
             callback.onReceiveValue(null);
             return;
         }
-        ArrayList<Uri> uris = new ArrayList<>();
-        ClipData clip = data.getClipData();
-        if (clip != null) {
-            for (int i = 0; i < clip.getItemCount(); i++) uris.add(clip.getItemAt(i).getUri());
-        } else if (data.getData() != null) {
-            uris.add(data.getData());
-        }
+        ArrayList<Uri> uris = picked(data);
         callback.onReceiveValue(uris.isEmpty() ? null : uris.toArray(new Uri[0]));
     }
 
@@ -578,6 +590,27 @@ public class MainActivity extends Activity {
         public void remoteControl() {
             runOnUiThread(() -> {
                 if (current != null) openScreen(current);
+            });
+        }
+
+        /** 보낼 파일을 골라 지금 컴퓨터로 보낸다 */
+        @JavascriptInterface
+        public void sendFiles() {
+            runOnUiThread(() -> {
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try {
+                    startActivityForResult(pick, REQ_SEND);
+                } catch (android.content.ActivityNotFoundException e) {
+                    Clips.toast(MainActivity.this, "파일을 고를 앱이 없어요");
+                }
+            });
+        }
+
+        /** 지금 컴퓨터가 이 폰으로 보낸 것을 받는다 */
+        @JavascriptInterface
+        public void takeFiles(String id) {
+            runOnUiThread(() -> {
+                if (current != null) FilesService.take(MainActivity.this, current, id);
             });
         }
 

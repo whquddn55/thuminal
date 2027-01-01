@@ -417,12 +417,12 @@ final class Clips {
         if (files != null) for (File f : files) f.delete();
     }
 
-    private static String phoneName(Context c) {
+    static String phoneName(Context c) {
         String n = Settings.Global.getString(c.getContentResolver(), Settings.Global.DEVICE_NAME);
         return n == null || n.trim().isEmpty() ? Build.MODEL : n;
     }
 
-    private static String nameOf(Context c, Uri u) {
+    static String nameOf(Context c, Uri u) {
         String name = null;
         try (Cursor q = c.getContentResolver().query(u, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (q != null && q.moveToFirst()) name = q.getString(0);

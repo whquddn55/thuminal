@@ -332,11 +332,13 @@ final class Hosts {
         if (fcm == null || origin == null) return;
         String key = KEY_PUSHED + origin;
         // 클립보드 신호를 받을지도 함께 맡긴다. 그것을 모르는 옛 데몬이면 다르게 적어 두어 다음에 다시 맡긴다
+        // 파일 신호도 마찬가지다. 적어 두는 글이 바뀌므로 새 앱은 한 번 다시 맡긴다
         boolean clip = Clips.on(c);
-        if (!force && (fcm + "|" + clip).equals(prefs(c).getString(key, null))) return;
+        String told = fcm + "|" + clip + "|files";
+        if (!force && told.equals(prefs(c).getString(key, null))) return;
         String body;
         try {
-            body = new JSONObject().put("fcm", fcm).put("host", origin).put("on", true).put("clip", clip).toString();
+            body = new JSONObject().put("fcm", fcm).put("host", origin).put("on", true).put("clip", clip).put("files", true).toString();
         } catch (JSONException e) {
             return;
         }
@@ -344,10 +346,10 @@ final class Hosts {
         if (r.code != 200) return;
         boolean known = false;
         try {
-            known = new JSONObject(r.body).has("clip");
+            known = new JSONObject(r.body).has("files");
         } catch (JSONException ignored) {
         }
-        prefs(c).edit().putString(key, known ? fcm + "|" + clip : fcm).apply();
+        prefs(c).edit().putString(key, known ? told : fcm).apply();
     }
 
     static void registerAll(Context c, String fcm, boolean force) {

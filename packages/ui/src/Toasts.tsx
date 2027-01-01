@@ -3,6 +3,7 @@
 import { CheckIcon, CopyIcon, XIcon } from "@phosphor-icons/react";
 import { type ReactNode, useEffect, useState } from "react";
 
+import { Button } from "./components/ui/button";
 import { cn } from "./lib/utils";
 import { type Toast, useApp, useModel } from "./store";
 
@@ -60,6 +61,18 @@ function ToastCard({ toast }: { toast: Toast }) {
       ) : (
         <div className="flex items-start gap-1.5">
           <div className={cn(body, "min-w-0 flex-1 py-0.5")}>{toast.text}</div>
+          {toast.action && (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                toast.action?.run();
+                close();
+              }}
+            >
+              {toast.action.label}
+            </Button>
+          )}
           <button className={icon} aria-label="닫기" onClick={close}>
             <XIcon className="size-4" />
           </button>

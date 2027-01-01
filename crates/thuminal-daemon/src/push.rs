@@ -53,6 +53,9 @@ struct Phone {
     /// 클립보드 신호도 받는다. 그것을 모르는 옛 앱은 빈 알림을 띄우므로 앱이 받겠다고 할 때만 보낸다
     #[serde(default)]
     clip: bool,
+    /// 보낸 파일 신호를 받는 폰이면 그 Tailscale 기기 id
+    #[serde(default)]
+    node: String,
 }
 
 #[derive(Deserialize)]
@@ -120,7 +123,7 @@ impl Push {
     }
 
     /// 폰을 등록하거나(`on`) 뺀다. 같은 토큰이면 열쇠만 바꾼다
-    pub fn register(&self, token: &str, host: &str, on: bool, clip: bool) {
+    pub fn register(&self, token: &str, host: &str, on: bool, clip: bool, node: &str) {
         let mut phones = self.phones.lock().unwrap();
         phones.retain(|p| p.token != token);
         if on {
@@ -129,6 +132,7 @@ impl Push {
                 host: host.into(),
                 added_at: now_ms(),
                 clip,
+                node: node.into(),
             });
         }
         self.save(&phones);
@@ -214,6 +218,12 @@ impl Push {
         self.post(&phones, "clip", clip_message).await
     }
 
+    /// 그 폰에 보낸 파일이 있다고 알린다 (transfer). 파일 이름은 싣지 않고, 폰이 Tailscale 로 와서 묻는다
+    pub async fn send_files(&self, node: &str) {
+        let phones: Vec<Phone> = self.phones.lock().unwrap().iter().filter(|p| !p.node.is_empty() && p.node == node).cloned().collect();
+        self.post(&phones, "files", files_message).await;
+    }
+
     /// 폰마다 하나씩 보낸다. 앱을 지운 폰은 목록에서 뺀다. 보낸 수를 돌려준다
     async fn post(&self, phones: &[Phone], kind: &str, message: impl Fn(&Phone) -> serde_json::Value) -> usize {
         if phones.is_empty() {
@@ -255,7 +265,7 @@ impl Push {
                         || text.contains("UNREGISTERED")
                         || text.contains("not a valid FCM registration token")
                     {
-                        self.register(&p.token, "", false, false);
+                        self.register(&p.token, "", false, false, "");
                     }
                 }
                 Err(e) => warn!(event = "push_failed", error = %e),
@@ -305,6 +315,17 @@ fn clip_message(p: &Phone) -> serde_json::Value {
             "token": p.token,
             "data": { "host": p.host, "kind": "clip" },
             "android": { "priority": "normal", "ttl": "3600s" },
+        }
+    })
+}
+
+/// 받자마자 알림을 띄우므로 높은 우선순위로 보낸다. 그래야 잠든 폰도 바로 받기 시작한다
+fn files_message(p: &Phone) -> serde_json::Value {
+    serde_json::json!({
+        "message": {
+            "token": p.token,
+            "data": { "host": p.host, "kind": "files" },
+            "android": { "priority": "high", "ttl": "86400s" },
         }
     })
 }
@@ -832,8 +853,8 @@ mod tests {
     fn clip_signals_carry_no_content_and_skip_old_apps() {
         let dir = tempfile::tempdir().unwrap();
         let push = Push::load(dir.path());
-        push.register("old", "http://a", true, false);
-        push.register("new", "http://a", true, true);
+        push.register("old", "http://a", true, false, "");
+        push.register("new", "http://a", true, true, "");
         // 다시 떠도 남는다. 옛 파일에는 없는 값이라 끈 것으로 읽는다
         let again = Push::load(dir.path());
         let phones = again.phones.lock().unwrap().clone();

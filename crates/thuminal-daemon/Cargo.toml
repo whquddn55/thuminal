@@ -10,6 +10,8 @@ rust-version.workspace = true
 # 원격 접속 토큰 · 호스트 id 난수 (OS 난수 API. Windows 에는 /dev/urandom 이 없다)
 getrandom = "0.3"
 dunce.workspace = true
+# 받은 파일을 두는 다운로드 폴더 (transfer)
+dirs = "7"
 thuminal-protocol.workspace = true
 thuminal-ipc.workspace = true
 # 다른 컴퓨터 데몬과 클립보드 기록을 맞춘다 (clipboard/sync.rs)
