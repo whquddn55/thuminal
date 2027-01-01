@@ -54,7 +54,7 @@ import {
 
 import type { AppUpdate, RemoteApi, UpdateProgress } from "@thuminal/term-core";
 import { waitsForAgents } from "./agent-status";
-import { AGENTS } from "./agents";
+import { AGENTS, resumeLine } from "./agents";
 import { bootFinish, bootTrack } from "./boot";
 import { pageKey, pageStore, setPage } from "./browser-state";
 import { DEFAULT_GROUP_NAME, moveRepo, NEW_GROUP_NAME, normalizeGroups, removeGroup, shiftGroup } from "./groups";
@@ -2084,6 +2084,24 @@ export class AppModel {
   newTab = async (ws: WorkspaceId = this.currentWorkspace(), input?: string, prompt?: string) => {
     const spawn: Spawn = { input: input ?? null, ...(prompt && { prompt }), cwd: isWorktreeWorkspace(ws) ? ws : null };
     await this.op({ op: "new_tab", workspace: ws, spawn });
+  };
+
+  /**
+   * 끝난 구조화 claude 칸을 같은 자리에서 이어 간다. 이 세션에는 돌아갈 셸이 없어 새 세션으로 바꿔 끼운다.
+   * 새 세션 번호를 돌려준다
+   */
+  resumeEnded = async (session: SessionId): Promise<SessionId | null> => {
+    const s = this.get();
+    const info = s.sessions[session];
+    const place = paneOfSession(Object.values(s.layouts), session);
+    const input = info && resumeLine(info);
+    if (!place || !input) return null;
+    const ids = () => new Set(Object.values(this.get().layouts).flatMap((l) => l.tabs.flatMap((t) => panesOf(t.root).flatMap((p) => (p.type === "terminal" ? [p.session] : [])))));
+    const before = ids();
+    await this.op({ op: "split", target: byId(place.pane.id), side: "right", spawn: { input, cwd: info.agent?.cwd || info.cwd } });
+    const made = [...ids()].find((id) => !before.has(id)) ?? null;
+    await this.op({ op: "close_pane", target: byId(place.pane.id) });
+    return made;
   };
 
   split = async (side: Side, target: PaneRef | null = this.currentPane()) => {

@@ -35,6 +35,8 @@ export interface SessionInfo {
   worked_at?: number;
   /** 에이전트에게 마지막으로 시킨 말. 데몬을 다시 시작해 대화를 이어 붙여도 남는다 (부 버전 26) */
   last_prompt?: string | null;
+  /** 끝난 구조화 세션에서 이어 갈 수 있는 대화 번호. 이어 갈 수 없거나 옛 데몬이면 없다 */
+  resume_id?: string | null;
 }
 
 export type AgentState = "idle" | "working" | "needs_attention" | "failed";

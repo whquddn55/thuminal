@@ -158,6 +158,9 @@ pub struct ChatState {
     interrupt_requested: bool,
     account: Option<String>,
     profile_models: Vec<ClaudeProfileModel>,
+    /// claude 에게 실제 적용값(`get_settings` 의 `applied`)을 받았다. 그 뒤로는 답 프레임의 모델로 상태를 덮지 않는다:
+    /// 답하는 중에 모델을 바꾸면 그 턴의 남은 프레임은 끝까지 옛 모델로 온다
+    applied: bool,
 }
 
 impl Default for ChatState {
@@ -192,6 +195,7 @@ impl ChatState {
             interrupt_requested: false,
             account: None,
             profile_models: Vec::new(),
+            applied: false,
         }
     }
 
@@ -234,10 +238,10 @@ impl ChatState {
         };
         if !chat.items.is_empty() {
             self.items = chat.items;
-            if chat.status.model.is_some() {
+            if chat.status.model.is_some() && !self.applied {
                 self.status.model = chat.status.model;
             }
-            if chat.status.effort.is_some() {
+            if chat.status.effort.is_some() && !self.applied {
                 self.status.effort = chat.status.effort;
             }
             if chat.status.context_tokens.is_some() {
@@ -499,8 +503,27 @@ impl ChatState {
             }
             self.models = models;
         }
+        out.controls.push(("get_settings".into(), json!({})));
         out.controls.push(("get_context_usage".into(), json!({})));
         out.controls.push(("get_usage".into(), usage_request_params()));
+    }
+
+    /// `get_settings` 응답의 `applied`: claude 가 지금 실제로 쓰는 모델 · 생각 강도. 스트림에는 강도가 실리지 않아 여기서만 안다.
+    /// 강도를 받지 않는 모델이면 `effort` 가 null 이다. `applied` 가 없는 옛 claude 면 None
+    pub fn apply_settings(&mut self, body: &Value, out: &mut Outcome) -> Option<(String, Option<String>)> {
+        let applied = body.get("applied")?;
+        let model = applied.get("model").and_then(Value::as_str).filter(|m| !m.is_empty())?.to_string();
+        let effort = applied.get("effort").and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_string);
+        self.applied = true;
+        self.set_model_status(model.clone(), out);
+        if self.status.effort != effort || self.usage.effort != effort {
+            let before = self.status.clone();
+            self.status.effort = effort.clone();
+            self.usage.effort = effort.clone();
+            self.push_status(out, before);
+            out.agent.usage = Some(self.usage.clone());
+        }
+        Some((model, effort))
     }
 
     /// `set_model` 응답 · slash 명령 글이 알린 모델을 상태 · 사용량에 반영한다
@@ -511,6 +534,7 @@ impl ChatState {
             let name = self.model_name(&model).or_else(|| Some(model.clone()));
             self.usage.model_id = Some(model.clone());
             self.usage.model_name = name;
+            out.agent.usage = Some(self.usage.clone());
         }
         self.push_status(out, before);
         out.agent.model = Some(model);
@@ -520,6 +544,7 @@ impl ChatState {
         let before = self.status.clone();
         self.status.effort = Some(effort.clone());
         self.usage.effort = Some(effort);
+        out.agent.usage = Some(self.usage.clone());
         self.push_status(out, before);
     }
 
@@ -771,6 +796,11 @@ impl ChatState {
                 out.controls.push(("get_usage".into(), usage_request_params()));
             }
             "status" => {
+                // 계획 승인처럼 claude 가 스스로 권한 모드를 바꾸면 여기로만 알린다
+                if let Some(mode) = v.get("permissionMode").and_then(Value::as_str).filter(|m| !m.is_empty()) {
+                    self.capabilities.permission_mode = Some(mode.to_string());
+                    out.agent.permission_mode = Some(mode.to_string());
+                }
                 match v.get("status").and_then(Value::as_str) {
                     Some("compacting") => out.agent.compacting = Some(true),
                     status if status.is_none() && v.get("compact_result").is_some() => out.agent.compacting = Some(false),
@@ -854,7 +884,7 @@ impl ChatState {
                 let model = msg.get("model").and_then(Value::as_str).filter(|m| !m.is_empty() && !m.starts_with('<'));
                 let usage = TokenUsage::from_usage(msg.get("usage"));
                 let before = self.status.clone();
-                if let Some(model) = model {
+                if let Some(model) = model.filter(|_| !self.applied) {
                     self.status.model = Some(model.to_string());
                     out.agent.model = Some(model.to_string());
                 }
@@ -1028,7 +1058,7 @@ impl ChatState {
             return;
         }
         let valid_model = !model.is_empty() && !model.starts_with('<');
-        if valid_model {
+        if valid_model && !self.applied {
             let before = self.status.clone();
             if self.status.model.as_deref() != Some(model) {
                 self.status.model = Some(model.to_string());
@@ -1268,6 +1298,8 @@ impl ChatState {
         self.streamed.clear();
         self.turn_first_item = None;
         self.turn_tokens_attached = false;
+        // 입력창에 친 `/model` · `/effort` 도 턴 하나로 끝난다. 실제 적용값을 다시 묻는다
+        out.controls.push(("get_settings".into(), json!({})));
         if !failed {
             out.controls.push(("get_context_usage".into(), json!({})));
             out.controls.push(("get_usage".into(), usage_request_params()));
@@ -1600,6 +1632,8 @@ struct Actor {
     /// 제목 요약을 이미 요청했거나 지난 기록에서 읽은 대화의 버전 (`ChatState.epoch`)
     title_requested_epoch: Option<u64>,
     exited: bool,
+    /// claude 가 마지막으로 알린 실제 모델 · 강도 (프로세스를 띄울 때마다 비운다)
+    last_applied: Option<(String, Option<String>)>,
 }
 
 /// 구조화 claude 세션을 시작한다. `process` 는 이미 띄운 claude(초기 인자로 띄운 것)다
@@ -1661,6 +1695,7 @@ pub fn start(
                 // 이어 가는 대화가 기록에서 제목을 읽어 왔으면 첫 글에서 다시 요약하지 않는다
                 title_requested_epoch: has_title.then_some(0),
                 exited: false,
+                last_applied: None,
             };
             actor.log_text("── claude 구조화 대화 세션 ──\n");
             actor.start_readers();
@@ -2111,6 +2146,19 @@ impl Actor {
                     self.title_requested_epoch = None;
                 }
             }
+            // 적용값을 알려 주지 않는 옛 claude: 강도는 바꿔 달라고 한 값을 믿는다
+            if pc.kind == "get_settings" {
+                if let Some(want) = pc.extra {
+                    let mut out = Outcome::default();
+                    self.state.lock().unwrap().set_effort_status(want.clone(), &mut out);
+                    self.keep_pick(None, Some(Some(&want)));
+                    self.finish(out);
+                }
+                if let Some(r) = pc.reply {
+                    let _ = r.send(Ok(Value::Null));
+                }
+                return;
+            }
             if let Some(r) = pc.reply {
                 let _ = r.send(Err(error.clone()));
             }
@@ -2129,13 +2177,24 @@ impl Actor {
                 let plugin_dir = self.config.plugin_dir.clone();
                 let mut st = self.state.lock().unwrap();
                 st.apply_initialize(&v, &cwd, plugin_dir.as_deref(), &mut out);
+                // 프로파일은 공급자가 달라 목록도 다르다
+                if self.config.profile.is_none() {
+                    claude_models::remember(&st.models);
+                }
             }
             "set_model" => {
                 let model = body.get("model").and_then(Value::as_str).map(str::to_string).or(pc.extra.clone());
                 if let Some(model) = model {
+                    self.keep_pick(Some((pc.extra.as_deref() != Some("default")).then_some(model.as_str())), None);
+                    if let Some((m, _)) = self.last_applied.as_mut() {
+                        *m = model.clone();
+                    }
                     let mut st = self.state.lock().unwrap();
                     st.set_model_status(model, &mut out);
                 }
+                // 모델마다 받는 강도와 컨텍스트 창이 다르다
+                out.controls.push(("get_settings".into(), json!({})));
+                out.controls.push(("get_context_usage".into(), json!({})));
             }
             "set_permission_mode" => {
                 let mode = body.get("mode").and_then(Value::as_str).map(str::to_string).or(pc.extra.clone());
@@ -2145,9 +2204,34 @@ impl Actor {
                 }
             }
             "apply_flag_settings" => {
-                if let Some(effort) = pc.extra.clone() {
-                    let mut st = self.state.lock().unwrap();
-                    st.set_effort_status(effort, &mut out);
+                // claude 는 모르는 강도나 그 모델이 받지 않는 강도에도 성공이라고 답한다. 실제 적용값을 물어 견준 뒤에 답을 돌려준다
+                self.send_control_now("get_settings", json!({}), pc.reply, "get_settings", pc.extra);
+                return;
+            }
+            "get_settings" => {
+                // 뒤이어 바꾸는 요청이 남아 있으면 이 값은 곧 낡는다 (그 요청이 끝나며 다시 묻는다)
+                let stale = self.pending_controls.values().any(|p| matches!(p.kind.as_str(), "set_model" | "apply_flag_settings"));
+                if !stale {
+                    let applied = self.state.lock().unwrap().apply_settings(&body, &mut out);
+                    if let Some(now) = applied {
+                        // 띄운 뒤 처음 받은 값은 기본값이다. 그 뒤에 바뀐 것만 고른 것으로 남긴다
+                        if let Some(old) = self.last_applied.replace(now.clone()) {
+                            let model = (old.0 != now.0).then_some(Some(now.0.as_str()));
+                            let effort = (old.1 != now.1 && (old.0 == now.0 || pc.extra.is_some())).then_some(now.1.as_deref());
+                            self.keep_pick(model, effort);
+                        }
+                        if let Some(want) = pc.extra.as_deref()
+                            && now.1.as_deref() != Some(want)
+                        {
+                            self.finish(out);
+                            if let Some(r) = pc.reply {
+                                let _ = r.send(Err(format!("이 모델은 생각 강도 {want} 를 쓸 수 없어요")));
+                            }
+                            return;
+                        }
+                    } else if let Some(want) = pc.extra.clone() {
+                        self.state.lock().unwrap().set_effort_status(want, &mut out);
+                    }
                 }
             }
             "get_context_usage" => {
@@ -2174,6 +2258,18 @@ impl Actor {
             let _ = r.send(Ok(body));
         }
         self.finish(out);
+    }
+
+    /// 이 세션에서 고른 모델 · 강도를 세션 명령(`--model` · `--effort`)에 남긴다. 되감기 · `/resume` · 데몬 재시작으로 claude 를
+    /// 다시 띄워도 이어진다. 바깥 Option 이 None 이면 그대로 두고, 안쪽이 None 이면 뺀다 (기본값으로 돌아간다)
+    fn keep_pick(&self, model: Option<Option<&str>>, effort: Option<Option<&str>>) {
+        let mut i = self.info.lock().unwrap();
+        if let Some(v) = model {
+            crate::manager::set_arg(&mut i.command, "--model", v);
+        }
+        if let Some(v) = effort {
+            crate::manager::set_arg(&mut i.command, "--effort", v);
+        }
     }
 
     fn on_process_end(&mut self) {
@@ -2206,15 +2302,19 @@ impl Actor {
     }
 
     fn mark_exited(&mut self, code: Option<i32>) {
+        // 글을 한 번도 보내지 않은 대화는 기록 파일이 없어 이어 갈 수 없다
+        let sid = self.state.lock().unwrap().session_id.clone();
+        let resume_id = sid.filter(|s| valid_session_arg(s) && find_structured_transcript(&self.config.env, s).is_some());
         let session = {
             let mut i = self.info.lock().unwrap();
             i.state = SessionState::Exited { code };
+            i.resume_id = resume_id;
             i.clone()
         };
         self.exited = true;
         info!(event = "session_exited", session = self.id.0, code, structured = true);
+        let _ = self.events.send(Event::SessionUpdated { session });
         let _ = self.events.send(Event::SessionExited { session: self.id, code });
-        let _ = session;
         self.log_text(&format!("\n── claude 가 끝났어요 ({}) ──\n", code.map_or("알 수 없음".into(), |c| c.to_string())));
     }
 
@@ -2244,7 +2344,10 @@ impl Actor {
                 let _ = r.send(Err("claude 세션이 다시 시작됐어요".into()));
             }
         }
+        self.last_applied = None;
         let mut args = self.config.common_args.clone();
+        // 처음 띄울 때 받은 인자와 그 뒤에 고른 모델 · 강도도 이어 준다
+        args.extend(crate::manager::session_args(&self.info.lock().unwrap().command));
         if let Some(sid) = resume {
             args.push("--resume".into());
             args.push(sid.to_string());
@@ -2262,6 +2365,7 @@ impl Actor {
         {
             let mut i = self.info.lock().unwrap();
             i.state = SessionState::Running;
+            i.resume_id = None;
         }
         self.process = Some(new);
         self.start_readers();
@@ -2898,6 +3002,33 @@ mod tests {
         feed(&mut st, json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Set model to `Opus 5.5`"}}}));
         feed(&mut st, json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}}));
         assert_ne!(st.status.model.as_deref(), Some("Opus 5.5"));
+    }
+
+    #[test]
+    fn applied_settings_win_over_frames_of_running_turn() {
+        let mut st = ChatState::new();
+        let mut out = Outcome::default();
+        st.apply_settings(&json!({"applied":{"model":"claude-haiku-5-5","effort":"medium"}}), &mut out);
+        assert_eq!((st.status.model.as_deref(), st.status.effort.as_deref()), (Some("claude-haiku-5-5"), Some("medium")), "첫 글을 보내기 전에도 안다");
+        assert_eq!(out.agent.usage.as_ref().and_then(|u| u.effort.as_deref()), Some("medium"));
+        // 답하는 중에 바꿨다: 안내 글의 `별칭 (id)` 는 id 로 읽고, 그 턴의 남은 프레임(옛 모델)은 상태를 되돌리지 않는다
+        feed(&mut st, json!({"type":"system","subtype":"local_command_output","uuid":"o","content":"Set model to `sonnet (claude-sonnet-5-6)`"}));
+        assert_eq!(st.status.model.as_deref(), Some("claude-sonnet-5-6"));
+        st.set_model_status("claude-sonnet-5-6".into(), &mut Outcome::default());
+        feed(&mut st, json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m","model":"claude-haiku-5-5","usage":{}}}}));
+        feed(&mut st, json!({"type":"assistant","uuid":"a","parent_tool_use_id":null,"message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"text","text":"hi"}]}}));
+        assert_eq!((st.status.model.as_deref(), st.usage.model_id.as_deref()), (Some("claude-sonnet-5-6"), Some("claude-sonnet-5-6")));
+        // 강도를 받지 않는 모델
+        st.apply_settings(&json!({"applied":{"model":"m-x","effort":null}}), &mut Outcome::default());
+        assert_eq!((st.status.effort.as_deref(), st.usage.effort.as_deref()), (None, None));
+        assert!(st.apply_settings(&json!({}), &mut Outcome::default()).is_none());
+    }
+
+    #[test]
+    fn status_frame_reports_permission_mode() {
+        let mut st = ChatState::new();
+        let out = feed(&mut st, json!({"type":"system","subtype":"status","status":null,"permissionMode":"plan"}));
+        assert_eq!(out.agent.permission_mode.as_deref(), Some("plan"));
     }
 
     #[test]

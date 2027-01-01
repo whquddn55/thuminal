@@ -43,6 +43,8 @@ import { FramePane } from "./BrowserPane";
 import { AGENTS } from "./agents";
 import { setAgentView, useAgentView } from "./chat/chat-state";
 import { ChatView } from "./chat/ChatView";
+import { usesTouchKeyboard } from "./platform";
+import { resumeLine } from "./agents";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select";
 import { useDaemonSupports } from "./file-features";
@@ -1411,9 +1413,15 @@ function RawTerminalScreen({ ws, session, go, swap, back, canChat, onForget }: T
 
   const siblings = terminalsOf(layout);
   const key = (k: string, mods?: { ctrl?: boolean }) => c.sendKey(k, mods);
+  // 에이전트에게는 메시지를 쓰는 칸이라 대화 입력창처럼 Enter 가 줄바꿈이다. 셸에서는 명령 한 줄이라 Enter 로 실행한다
+  const multi = !!s?.agent && usesTouchKeyboard();
   const sendLine = () => {
-    c.sendText(line + "\r");
     setLine("");
+    if (!s?.agent) return c.sendText(line + "\r");
+    // 글과 Enter 를 한 번에 보내면 에이전트가 Enter 까지 붙여 넣은 글로 읽는다. 여러 줄은 붙여넣기로 감싸고, 받아 그린 뒤에 Enter 를 친다
+    const many = line.includes("\n");
+    c.sendText(many ? `\x1b[200~${line}\x1b[201~` : line);
+    window.setTimeout(() => c.sendText("\r"), many ? 500 : 80);
   };
   const paste = async () => {
     // 안드로이드 앱 WebView 는 navigator.clipboard 를 막는다. 앱이 이어 준다
@@ -1503,6 +1511,19 @@ function RawTerminalScreen({ ws, session, go, swap, back, canChat, onForget }: T
           </div>
         )}
       </div>
+      {s?.state.state === "exited" && (
+        <div className="flex shrink-0 items-center gap-2 border-t bg-card px-3 py-2 text-[13px]">
+          <span className="min-w-0 flex-1 text-muted-foreground">끝남</span>
+          {resumeLine(s) && (
+            <button
+              className="h-10 rounded-lg bg-primary px-4 font-medium text-primary-foreground active:opacity-80"
+              onClick={() => void model.resumeEnded(session).then((id) => id !== null && swap({ kind: "term", ws, session: id }), model.fail)}
+            >
+              대화 이어 가기
+            </button>
+          )}
+        </div>
+      )}
       {/* 덮여 있는 동안은 키 줄 · 입력 줄도 막는다 (터미널은 입력을 받지 않는다) */}
       <div className={cn("shrink-0 border-t bg-card pb-[var(--thm-safe-bottom)]", taken && "pointer-events-none opacity-40")} aria-disabled={taken}>
         {ctrl && (
@@ -1547,19 +1568,30 @@ function RawTerminalScreen({ ws, session, go, swap, back, canChat, onForget }: T
           </Key>
         </KeyRow>
         <form
-          className="flex items-center gap-1.5 px-2 pb-2"
+          className="flex items-end gap-1.5 px-2 pb-2"
           onSubmit={(e) => {
             e.preventDefault();
             sendLine();
           }}
         >
-          <input
-            className="h-10 min-w-0 flex-1 rounded-lg border bg-background px-3 text-[15px] outline-none focus:border-ring"
-            placeholder="명령이나 메시지 입력"
-            value={line}
-            enterKeyHint="send"
-            onChange={(e) => setLine(e.target.value)}
-          />
+          {multi ? (
+            <textarea
+              rows={1}
+              className="field-sizing-content max-h-32 min-h-10 min-w-0 flex-1 resize-none rounded-lg border bg-background px-3 py-2 text-[16px] leading-[22px] outline-none focus:border-ring"
+              placeholder="메시지 입력"
+              value={line}
+              enterKeyHint="enter"
+              onChange={(e) => setLine(e.target.value)}
+            />
+          ) : (
+            <input
+              className="h-10 min-w-0 flex-1 rounded-lg border bg-background px-3 text-[16px] outline-none focus:border-ring"
+              placeholder="명령이나 메시지 입력"
+              value={line}
+              enterKeyHint="send"
+              onChange={(e) => setLine(e.target.value)}
+            />
+          )}
           <button type="submit" className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground active:opacity-80" aria-label="보내기">
             <PaperPlaneRightIcon weight="fill" className="size-4" />
           </button>

@@ -31,6 +31,13 @@ static COMMANDS: Mutex<Vec<(String, Instant, Vec<ClaudeCommand>)>> = Mutex::new(
 
 static CACHE: Mutex<Option<(Instant, Vec<ClaudeModel>)>> = Mutex::new(None);
 
+/// 구조화 세션이 뜨며 받은 목록을 기억한다. 화면이 물을 때 claude 를 따로 한 번 더 실행하지 않는다
+pub fn remember(models: &[ClaudeModel]) {
+    if !models.is_empty() {
+        *CACHE.lock().unwrap() = Some((Instant::now(), models.to_vec()));
+    }
+}
+
 /// 모델 목록. 못 얻으면 빈 목록 (블로킹 스레드에서 부른다)
 pub fn list() -> Vec<ClaudeModel> {
     if let Some((at, models)) = CACHE.lock().unwrap().as_ref()

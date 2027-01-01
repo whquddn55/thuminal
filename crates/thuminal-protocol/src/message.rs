@@ -113,6 +113,9 @@ pub struct SessionInfo {
     /// 새 대화를 시작하면 비운다 (minor 26)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt: Option<String>,
+    /// 끝난 구조화 세션에서 이어 갈 수 있는 대화 번호 (기록 파일이 있을 때만). 끝나면 훅이 `agent` 를 비우므로 따로 든다. 옛 데몬은 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_id: Option<String>,
 }
 
 impl SessionInfo {
