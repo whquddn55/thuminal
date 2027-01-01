@@ -201,6 +201,8 @@ export interface RemoteApi {
   screen(): Promise<ScreenStatus>;
   /** 끄면 보고 있던 상대도 끊긴다 */
   allowScreen(allowed: boolean): Promise<ScreenStatus>;
+  /** 다른 컴퓨터가 이 컴퓨터에 더한 가상 모니터를 모두 지운다 (데몬 부 버전 `SCREEN_MONITORS_PROTOCOL_MINOR` 부터) */
+  removeScreenMonitors(): Promise<ScreenStatus>;
   /** 잠금 화면 · 관리자 승인 창까지 제어하기 (데몬 부 버전 `SCREEN_LOCK_PROTOCOL_MINOR` 부터) */
   screenLock(): Promise<ScreenLock>;
   /** 이 컴퓨터에 관리자 승인 창이 뜨고, 답할 때까지 기다린다 */

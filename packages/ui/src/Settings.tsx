@@ -903,9 +903,14 @@ export function useRemote(remote: RemoteApi) {
       if (minor >= SCREEN_LOCK_PROTOCOL_MINOR) remote.screenLock().then(setLock, () => undefined);
     }, () => undefined);
   }, [remote, model]);
+  const canScreen = screen !== null;
   useEffect(() => {
     let alive = true;
-    const load = () => void remote.status().then((r) => alive && setSt(r), model.fail);
+    const load = () => {
+      void remote.status().then((r) => alive && setSt(r), model.fail);
+      // 보고 있는 컴퓨터가 모니터를 더하거나 지우기도 한다
+      if (canScreen) void remote.screen().then((s) => alive && setScreen(s), () => undefined);
+    };
     load();
     // 붙어 있는 기기 수가 바뀌는 것을 보인다
     const t = window.setInterval(load, 3000);
@@ -913,7 +918,7 @@ export function useRemote(remote: RemoteApi) {
       alive = false;
       window.clearInterval(t);
     };
-  }, [remote, model]);
+  }, [remote, model, canScreen]);
   const change = (c: { enabled?: boolean; port?: number; lan?: boolean }) => void remote.set(c).then(setSt, model.fail);
   return { st, setSt, change, screen, setScreen, lock, setLock };
 }
@@ -962,6 +967,13 @@ function RemoteSection({ remote }: { remote: RemoteApi }) {
           <Toggle checked={screen.allowed} onChange={(v) => void remote.allowScreen(v).then(setScreen, model.fail)} title="원격 제어 허용">
             같은 Tailscale 계정으로 로그인한 다른 컴퓨터에서 이 컴퓨터의 화면을 보고 마우스와 키보드를 써요. 보고 있는 동안 앱 위에 띠로 알려요.
           </Toggle>
+        )}
+        {!!screen?.monitors && (
+          <Row title={`가상 모니터 ${screen.monitors}개`} desc="다른 컴퓨터에서 더한 모니터라 이 컴퓨터에서는 보이지 않아요. 지우면 그 위의 창이 남은 모니터로 옮겨져요. 메뉴 막대의 모니터 아이콘에서도 지울 수 있어요.">
+            <button className={cn(button, "text-destructive hover:bg-destructive/10")} onClick={() => void remote.removeScreenMonitors().then(setScreen, model.fail)}>
+              모두 지우기
+            </button>
+          </Row>
         )}
         {screen?.available && lock && lock.state !== "unsupported" && <LockScreenRow remote={remote} lock={lock} setLock={setLock} allowed={screen.allowed} />}
         <StartupRows remote={remote} />

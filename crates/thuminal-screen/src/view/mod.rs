@@ -27,6 +27,7 @@ mod gpu;
 mod grab;
 mod hangul;
 mod keys;
+mod layout;
 mod link;
 mod pointer;
 mod prefs;
@@ -38,6 +39,7 @@ use gpu::{Area, Canvas, Gpu, Overlay};
 use grab::Grabber;
 use hangul::Hangul;
 pub use link::Target;
+use layout::Size;
 use link::{Link, Wake};
 use prefs::{Prefs, Quality, Store};
 use sound::Speaker;
@@ -56,6 +58,8 @@ const REGRAB: Duration = Duration::from_millis(200);
 const QUIET: Duration = Duration::from_secs(2);
 /// 이만큼 새 그림이 없으면 멈춘 화면이다
 const STILL: Duration = Duration::from_secs(2);
+/// 모니터를 바꿔 달라고 한 뒤 답을 기다리는 시간. 여러 개를 다시 만들면 10초를 넘기도 한다
+const RIGGING: Duration = Duration::from_secs(40);
 /// 알림이 떠 있는 시간
 const TOAST: Duration = Duration::from_secs(4);
 
@@ -111,6 +115,7 @@ pub fn run(target: Target, paths: Paths) -> Result<(), String> {
         down: HashSet::new(),
         held: HashSet::new(),
         hangul: Hangul::default(),
+        rigging: None,
         quiet: false,
         failed: None,
     };
@@ -158,6 +163,8 @@ struct App {
     /// 상대에게 눌렀다고 보낸 키와, 이 컴퓨터에서 눌린 키 (맞바꾸기 전 번호 → 보낸 번호)
     down: HashSet<u16>,
     held: HashSet<u16>,
+    /// 모니터를 바꿔 달라고 했다. 답이 오지 않으면 이때까지만 기다린다
+    rigging: Option<Instant>,
     quiet: bool,
     failed: Option<String>,
 }
@@ -305,6 +312,12 @@ impl Pane {
         self.window.current_monitor().map_or(window, |m| (m.size().width, m.size().height))
     }
 
+    /// 이 창이 있는 모니터에 꼭 맞는 가상 모니터
+    fn mine_as_size(&self) -> Size {
+        let (width, height) = self.mine();
+        Size { width, height, retina: self.window.scale_factor() >= 1.5 }
+    }
+
     /// 지금 받는 화면을 한 줄로
     fn stats(&self) -> String {
         let mut out = Vec::new();
@@ -388,6 +401,20 @@ impl Pane {
 impl App {
     fn pane(&mut self, id: WindowId) -> Option<usize> {
         self.panes.iter().position(|p| p.window.id() == id)
+    }
+
+    /// 창이 없는 내 모니터. 더한 모니터를 여기에 연다
+    fn spare(&self, events: &ActiveEventLoop) -> Option<MonitorHandle> {
+        let used: Vec<_> = self.panes.iter().filter_map(|p| p.window.current_monitor()).collect();
+        events.available_monitors().find(|m| !used.contains(m))
+    }
+
+    /// 모니터를 바꿔 달라고 한다. 답이 올 때까지 단추를 막는다
+    fn rig(&mut self, ask: impl FnOnce(&Viewer)) {
+        if let Some(v) = &self.viewer {
+            ask(v);
+            self.rigging = Some(Instant::now() + RIGGING);
+        }
     }
 
     fn title(&self, monitor: Option<u32>) -> String {
@@ -497,6 +524,7 @@ impl App {
             self.speaker.stop();
             self.path = Path::Unknown;
             self.viewer = None;
+            self.rigging = None;
             self.asked.clear();
             self.down.clear();
         }
@@ -612,6 +640,23 @@ impl App {
                     v.unfit(id);
                     self.fitted.remove(&id);
                 }
+            }
+            Action::AddMonitor(s) => self.rig(|v| v.add_monitor(s.width, s.height, s.scale())),
+            Action::ResizeMonitor(id, s) => {
+                for p in self.panes.iter_mut().filter(|p| p.monitor == Some(id)) {
+                    p.follow_size = true;
+                }
+                self.rig(|v| v.resize_monitor(id, s.width, s.height, s.scale()));
+            }
+            Action::RemoveMonitor(id) => self.rig(|v| v.remove_monitor(id)),
+            Action::Arrange(spots) => {
+                // 답이 올 때까지 놓은 자리에 둔다
+                for m in &mut self.monitors {
+                    if let Some(s) = spots.iter().find(|s| s.monitor == m.id) {
+                        (m.x, m.y) = (s.x, s.y);
+                    }
+                }
+                self.rig(|v| v.arrange_monitors(spots));
             }
             Action::SecureAttention => {
                 if let Some(v) = &self.viewer {
@@ -772,6 +817,13 @@ impl App {
             }
             Event::Monitors(monitors) => {
                 let first = self.monitors.is_empty();
+                // 지운 가상 모니터의 창은 닫는다. 다른 모니터로 바꿔 보이면 창이 저절로 늘어난 것처럼 보인다
+                let gone: Vec<u32> = self.monitors.iter().filter(|m| m.extra && !monitors.iter().any(|n| n.id == m.id)).map(|m| m.id).collect();
+                while self.panes.len() > 1
+                    && let Some(i) = self.panes.iter().position(|p| p.monitor.is_some_and(|m| gone.contains(&m)))
+                {
+                    self.panes.remove(i);
+                }
                 self.monitors = monitors;
                 self.no_monitors = None;
                 if self.monitors.is_empty() {
@@ -827,6 +879,20 @@ impl App {
                 self.fitted.remove(&monitor);
                 self.say(message);
             }
+            Event::MonitorsDone { added } => {
+                self.rigging = None;
+                if let Some(id) = added {
+                    self.show_added(events, id);
+                }
+                self.redraw_all();
+            }
+            Event::MonitorsFailed(message) => {
+                self.rigging = None;
+                for p in &mut self.panes {
+                    p.follow_size = false;
+                }
+                self.say(message);
+            }
             Event::Files { id, progress } => {
                 self.files.progress(id, progress);
                 self.redraw_all();
@@ -835,7 +901,37 @@ impl App {
         }
     }
 
-    fn draw(&mut self, i: usize) -> Vec<Action> {
+    /// 더한 모니터를 새 창으로 연다. 비어 있는 내 모니터가 있으면 거기에, 전체 화면으로 보던 중이면 전체 화면으로
+    fn show_added(&mut self, events: &ActiveEventLoop, id: u32) {
+        if self.panes.iter().any(|p| p.monitor == Some(id)) || !self.monitors.iter().any(|m| m.id == id) {
+            return;
+        }
+        let (spare, full) = (self.spare(events), self.panes.iter().position(Pane::fullscreen));
+        // 전체 화면 하나뿐이면 새 창이 그 위를 덮는다. 번호를 눌러 바꿔 보게 둔다
+        if full.is_some() && spare.is_none() {
+            self.say("모니터를 더했어요. 위 막대의 번호를 누르면 볼 수 있어요");
+            return;
+        }
+        if let Err(e) = self.open_window(events, Some(id)) {
+            self.say(e);
+            return;
+        }
+        if let (Some(m), Some(p)) = (spare, self.panes.last()) {
+            let (at, room, size) = (m.position(), m.size(), p.window.outer_size());
+            let middle = |from: i32, room: u32, size: u32| from + (room.saturating_sub(size) / 2) as i32;
+            p.window.set_outer_position(PhysicalPosition::new(middle(at.x, room.width, size.width), middle(at.y, room.height, size.height)));
+        }
+        self.arrange();
+        if let Some(i) = full {
+            self.spread(events, i);
+        }
+    }
+
+    fn draw(&mut self, events: &ActiveEventLoop, i: usize) -> Vec<Action> {
+        let here = self.panes[i].mine_as_size();
+        let spare = self.spare(events).map_or(here, |m| Size { width: m.size().width, height: m.size().height, retina: m.scale_factor() >= 1.5 });
+        let watched = |id: u32| self.panes.iter().find(|p| p.monitor == Some(id)).map_or(here, Pane::mine_as_size);
+        let sizes: Vec<(u32, Size)> = self.monitors.iter().filter(|m| m.extra).map(|m| (m.id, watched(m.id))).collect();
         let Some(gpu) = &self.gpu else { return Vec::new() };
         let elsewhere: Vec<u32> = self.panes.iter().enumerate().filter(|(n, _)| *n != i).filter_map(|(_, p)| p.monitor).collect();
         let p = &mut self.panes[i];
@@ -863,6 +959,9 @@ impl App {
             can: self.can,
             fitted: p.monitor.and_then(|m| self.fitted.get(&m)).copied(),
             mine: p.mine(),
+            spare,
+            sizes: &sizes,
+            rigging: self.rigging.is_some(),
             path: &self.path,
             stats: &stats,
             toast: self.toast.as_ref().map(|(t, _)| t.as_str()),
@@ -1057,7 +1156,7 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::RedrawRequested => {
                 let over = self.panes[i].over_ui();
-                for a in self.draw(i) {
+                for a in self.draw(events, i) {
                     self.act(events, i, a);
                 }
                 if let Some(p) = self.panes.get(i) {
@@ -1082,6 +1181,10 @@ impl ApplicationHandler<Wake> for App {
         }
         if self.toast.as_ref().is_some_and(|(_, until)| *until <= now) {
             self.toast = None;
+            self.redraw_all();
+        }
+        if self.rigging.is_some_and(|until| until <= now) {
+            self.rigging = None;
             self.redraw_all();
         }
         if self.hangul.changed() {

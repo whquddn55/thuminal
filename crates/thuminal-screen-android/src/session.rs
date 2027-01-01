@@ -266,7 +266,7 @@ impl Keep {
                         shown.open = None;
                         self.tell(Tell::Notice { message });
                     }
-                    Some(Event::NoMonitors { message, .. } | Event::Notice(message) | Event::FitFailed { message, .. }) => self.tell(Tell::Notice { message }),
+                    Some(Event::NoMonitors { message, .. } | Event::Notice(message) | Event::MonitorsFailed(message) | Event::FitFailed { message, .. }) => self.tell(Tell::Notice { message }),
                     Some(_) => {}
                 },
             }

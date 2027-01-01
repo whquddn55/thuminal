@@ -383,3 +383,31 @@ fn wakes_the_screen_and_keeps_it_awake_while_held() {
     drop(awake);
     assert!(blanks_within(Duration::from_secs(5)), "놓은 뒤에도 타이머가 멈춰 있다");
 }
+
+/// 창 관리자가 떠 있다고 적는다 (EWMH)
+fn announce_desktop(d: &Desk) {
+    let name = d.conn.intern_atom(false, b"_NET_SUPPORTING_WM_CHECK").unwrap().reply().unwrap().atom;
+    for on in [d.root, d.window] {
+        d.conn.change_property32(xproto::PropMode::REPLACE, on, name, xproto::AtomEnum::WINDOW, &[d.window]).unwrap().check().unwrap();
+    }
+}
+
+/// 다른 프로그램이 시험하려고 띄운 빈 Xvfb 는, 데스크톱이 있는 화면이 함께 있으면 보이지 않는다
+#[test]
+fn hides_empty_test_screens_next_to_a_desktop() {
+    let (Some(empty), Some(used)) = (xvfb(), xvfb()) else { return };
+    let _bare = Desk::new(empty.number);
+    let desk = Desk::new(used.number);
+    let seen = |x: &X11| {
+        let names: Vec<String> = x.monitors().unwrap().into_iter().map(|m| m.name).collect();
+        [empty.number, used.number].map(|n| names.iter().any(|m| m.ends_with(&format!(" (:{n})"))))
+    };
+    announce_desktop(&desk);
+    assert_eq!(seen(&X11::all()), [false, true]);
+    // 볼 서버를 정했으면 모두 보인다
+    assert_eq!(seen(&X11::only(vec![empty.number, used.number])), [true, true]);
+    // 창 관리자가 죽어 적어 둔 것만 남으면 둘은 다를 것이 없다
+    desk.conn.destroy_window(desk.window).unwrap().check().unwrap();
+    let [a, b] = seen(&X11::all());
+    assert_eq!(a, b);
+}

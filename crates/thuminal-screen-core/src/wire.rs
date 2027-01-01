@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::{Codec, Cursor, Monitor, MouseButton};
+use crate::{Codec, Cursor, Monitor, MouseButton, Spot};
 
 /// 원격 제어 와이어 버전. 옛것과 말이 통하지 않게 바뀔 때만 올린다
 pub const VERSION: u32 = 1;
@@ -59,6 +59,11 @@ pub enum ToHost {
     Audio { on: bool },
     /// Ctrl+Alt+Del
     SecureAttention,
+    /// 가상 모니터를 더한다 (크기는 화소). 아래 넷은 [`Can::monitors`] 일 때만 보내고, 답은 [`ToViewer::MonitorsDone`] · [`ToViewer::MonitorsFailed`] 다
+    AddMonitor { width: u32, height: u32, scale: f32 },
+    ResizeMonitor { monitor: u32, width: u32, height: u32, scale: f32 },
+    RemoveMonitor { monitor: u32 },
+    ArrangeMonitors { spots: Vec<Spot> },
     #[serde(other)]
     Unknown,
 }
@@ -90,6 +95,12 @@ pub enum ToViewer {
     Notice { message: String },
     /// 해상도를 맞추지 못했다. 화면은 그대로 온다
     FitFailed { monitor: u32, message: String },
+    /// 모니터를 더하거나 지우거나 옮겼다. 바뀐 목록을 먼저 보낸다. `added` 는 새로 더한 모니터
+    MonitorsDone {
+        #[serde(default)]
+        added: Option<u32>,
+    },
+    MonitorsFailed { message: String },
     /// `t` 는 받은 그대로, `now_us` 는 내는 쪽 시계 (화면 스트림 머리의 `at_us` 와 같은 시계)
     Pong { t: u64, now_us: u64 },
     #[serde(other)]
@@ -108,6 +119,8 @@ pub struct Can {
     pub files: bool,
     /// 글자를 그대로 넣는다 ([`ToHost::Text`])
     pub text: bool,
+    /// 가상 모니터를 더하고 모니터를 옮긴다 ([`ToHost::AddMonitor`])
+    pub monitors: bool,
 }
 
 pub async fn write_message<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, message: &T) -> std::io::Result<()> {

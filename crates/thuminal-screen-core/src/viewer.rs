@@ -14,7 +14,7 @@ use tracing::{debug, warn};
 
 use crate::wire::{Can, HEADER, Header, MAX_STREAM, Move, ToHost, ToViewer, VERSION, read_message, write_message};
 use crate::files::{self, Place, Progress, Sending};
-use crate::{Codec, Codecs, Cursor, Decoded, Monitor, MouseButton, Result, ScreenError, VideoDecoder, host, net, sound};
+use crate::{Codec, Codecs, Cursor, Decoded, Monitor, MouseButton, Result, Spot, ScreenError, VideoDecoder, host, net, sound};
 
 /// 앞 프레임이 이만큼 오지 않으면 새 키 프레임을 청한다
 const MISSING: Duration = Duration::from_millis(400);
@@ -33,6 +33,8 @@ pub enum Event {
     Notice(String),
     /// 해상도를 맞추지 못했다
     FitFailed { monitor: u32, message: String },
+    MonitorsDone { added: Option<u32> },
+    MonitorsFailed(String),
     Sound(sound::Packet),
     /// [`Viewer::send_files`] 가 어디까지 됐나
     Files { id: u64, progress: Progress },
@@ -119,6 +121,8 @@ impl Viewer {
                         ToViewer::NoMonitors { message, waiting } => Event::NoMonitors { message, waiting },
                         ToViewer::Notice { message } => Event::Notice(message),
                         ToViewer::FitFailed { monitor, message } => Event::FitFailed { monitor, message },
+                        ToViewer::MonitorsDone { added } => Event::MonitorsDone { added },
+                        ToViewer::MonitorsFailed { message } => Event::MonitorsFailed(message),
                         ToViewer::Pong { t, now_us } => {
                             clock.pong(t, now_us);
                             continue;
@@ -217,6 +221,23 @@ impl Viewer {
 
     pub fn unfit(&self, monitor: u32) {
         self.send(ToHost::Unfit { monitor });
+    }
+
+    /// 가상 모니터를 더한다. 이것과 아래 셋은 상대가 할 수 있을 때만 ([`Can::monitors`]) 부르고, 끝나면 [`Event::MonitorsDone`] 이 온다
+    pub fn add_monitor(&self, width: u32, height: u32, scale: f32) {
+        self.send(ToHost::AddMonitor { width, height, scale });
+    }
+
+    pub fn resize_monitor(&self, monitor: u32, width: u32, height: u32, scale: f32) {
+        self.send(ToHost::ResizeMonitor { monitor, width, height, scale });
+    }
+
+    pub fn remove_monitor(&self, monitor: u32) {
+        self.send(ToHost::RemoveMonitor { monitor });
+    }
+
+    pub fn arrange_monitors(&self, spots: Vec<Spot>) {
+        self.send(ToHost::ArrangeMonitors { spots });
     }
 
     pub fn audio(&self, on: bool) {

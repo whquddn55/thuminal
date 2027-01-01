@@ -1,10 +1,11 @@
 //! 창 위 막대와 가운데 안내. 그리기만 하고, 누른 것은 [`Action`] 으로 돌려준다.
 
 use egui::{Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, vec2};
-use thuminal_screen_core::Monitor;
+use thuminal_screen_core::{Monitor, Spot};
 use thuminal_screen_core::wire::Can;
 use thuminal_tailnet::Path;
 
+use super::layout::{self, Rig, Size};
 use super::prefs::{Prefs, Quality};
 use crate::adapters;
 
@@ -37,6 +38,12 @@ pub enum Action {
     Fullscreen,
     /// 이 창이 보는 모니터의 해상도를 내 모니터에 맞추거나 되돌린다
     Fit(bool),
+    /// 가상 모니터를 더하고, 크기를 바꾸고, 지운다
+    AddMonitor(Size),
+    ResizeMonitor(u32, Size),
+    RemoveMonitor(u32),
+    /// 상대의 모니터를 이 자리로 옮긴다
+    Arrange(Vec<Spot>),
     SecureAttention,
     CopyDiagnostics,
     /// 시스템 단축키를 잡을 권한을 달라고 한다 (macOS)
@@ -68,6 +75,12 @@ pub struct Scene<'a> {
     pub fitted: Option<(u32, u32)>,
     /// 맞춘다면 이 크기로
     pub mine: (u32, u32),
+    /// 가상 모니터를 더하면 이 크기로
+    pub spare: Size,
+    /// 가상 모니터마다, 그것을 보는 내 모니터의 크기
+    pub sizes: &'a [(u32, Size)],
+    /// 모니터를 바꿔 달라고 하고 기다리는 중이다
+    pub rigging: bool,
     pub path: &'a Path,
     /// `2560×1440 · 60fps · 12.3Mbps · H.264`
     pub stats: &'a str,
@@ -172,15 +185,23 @@ fn left(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
     ui.painter().circle_filled(spot.center(), 4.0, dot);
     r.on_hover_text(hint);
     let several = s.monitors.len() > 1;
+    let rig = s.can.monitors && *s.status == Status::Live && !s.monitors.is_empty();
     // 이름이 길어도 모니터 단추는 남긴다
-    let keep = if several { 60.0 + 30.0 * s.monitors.len() as f32 + 80.0 } else { 0.0 };
+    let keep = if several { 60.0 + 30.0 * s.monitors.len() as f32 + 80.0 } else { 0.0 } + if rig { 100.0 } else { 0.0 };
     ui.scope(|ui| {
         ui.set_max_width((ui.available_width() - keep).max(40.0));
         ui.add(egui::Label::new(RichText::new(s.name).strong()).truncate());
     });
-    if !several {
-        return;
+    if several {
+        monitors(ui, s, actions);
     }
+    if rig {
+        layout::button(ui, &Rig { monitors: s.monitors, here: s.monitor, spare: s.spare, mine: s.sizes, busy: s.rigging }, actions);
+    }
+}
+
+/// 모니터 고르기
+fn monitors(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
     ui.add_space(8.0);
     ui.label(RichText::new("모니터").color(DIM));
     ui.scope(|ui| {
@@ -191,6 +212,9 @@ fn left(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
             let mut hint = format!("{} · {}×{}", m.name, m.width, m.height);
             if m.primary {
                 hint += " · 주 모니터";
+            }
+            if m.extra {
+                hint += " · 가상 모니터";
             }
             if away {
                 hint += "\n다른 창에 열려 있어요. 누르면 그 창으로 가요";
@@ -217,7 +241,10 @@ type Part<'a> = &'a mut dyn FnMut(&mut Ui, &mut Vec<Action>);
 fn right(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
     let mut parts: [Part<'_>; 6] = [
         &mut |ui, actions| {
-            if ui.button(RichText::new("연결 끊기").color(RED)).clicked() {
+            let r = ui.button(RichText::new("연결 끊기").color(RED));
+            let extras = s.monitors.iter().filter(|m| m.extra).count();
+            let r = if extras > 0 { r.on_hover_text(format!("더한 가상 모니터 {extras}개는 그 컴퓨터에 남아요")) } else { r };
+            if r.clicked() {
                 actions.push(Action::Quit);
             }
         },
@@ -279,7 +306,9 @@ fn settings(ui: &mut Ui, s: &Scene<'_>, actions: &mut Vec<Action>) {
     for q in [Quality::Auto, Quality::Medium, Quality::Low] {
         ui.radio_value(&mut prefs.quality, q, q.label());
     }
-    if s.can.fit && s.monitor.is_some() {
+    // 가상 모니터의 크기는 모니터 배치에서 고른다
+    let real = s.monitors.iter().any(|m| Some(m.id) == s.monitor && !m.extra);
+    if s.can.fit && real {
         ui.separator();
         ui.label(RichText::new("해상도").color(DIM));
         let mut on = s.fitted.is_some();

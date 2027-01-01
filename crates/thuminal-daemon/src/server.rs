@@ -62,7 +62,7 @@ impl Server {
         let allowed = self.remote.screen_allowed();
         // 막은 직후에는 도우미가 아직 끊는 중일 수 있다
         let watchers = if allowed { self.screens.watchers() } else { Vec::new() };
-        thuminal_protocol::ScreenStatus { available: self.screens.available(), allowed, watchers }
+        thuminal_protocol::ScreenStatus { available: self.screens.available(), allowed, watchers, monitors: self.screens.monitors() }
     }
 
     pub async fn serve(self: Arc<Self>, mut listener: thuminal_ipc::Listener) {
@@ -431,6 +431,7 @@ impl Server {
                 self.remote.allow_screen(allowed);
                 if !allowed {
                     self.screens.kick(None);
+                    self.screens.ask_remove_monitors();
                 }
                 Ok(Response::ScreenStatus { screen: self.screen_status() })
             }
@@ -459,6 +460,14 @@ impl Server {
             Request::ScreenWatchers { watchers } => {
                 self.screens.set_watchers(conn, watchers);
                 Ok(Response::Ok)
+            }
+            Request::ScreenMonitors { count } => {
+                self.screens.set_monitors(conn, count);
+                Ok(Response::Ok)
+            }
+            Request::RemoveScreenMonitors => {
+                self.screens.remove_monitors().await;
+                Ok(Response::ScreenStatus { screen: self.screen_status() })
             }
             req @ (Request::GetClipboard
             | Request::SetClipboard { .. }
@@ -898,6 +907,8 @@ fn request_kind(r: &Request) -> &'static str {
         Request::ScreenHost => "screen_host",
         Request::ScreenListening { .. } => "screen_listening",
         Request::ScreenWatchers { .. } => "screen_watchers",
+        Request::ScreenMonitors { .. } => "screen_monitors",
+        Request::RemoveScreenMonitors => "remove_screen_monitors",
         Request::GetClipboard => "get_clipboard",
         Request::SetClipboard { .. } => "set_clipboard",
         Request::SetClipboardDevice { .. } => "set_clipboard_device",
@@ -935,6 +946,8 @@ fn local_only(r: &Request) -> bool {
             | Request::ScreenHost
             | Request::ScreenListening { .. }
             | Request::ScreenWatchers { .. }
+            | Request::ScreenMonitors { .. }
+            | Request::RemoveScreenMonitors
             | Request::ClipboardHost { .. }
             | Request::ClipboardTouched
             | Request::ClipboardCaptured { .. }
@@ -973,6 +986,7 @@ fn is_slow(r: &Request) -> bool {
             | Request::TailnetHosts { .. }
             | Request::WakeHost { .. }
             | Request::OpenScreen
+            | Request::RemoveScreenMonitors
             | Request::ListClips { .. }
             | Request::CopyClip { .. }
             | Request::RemoveClips { .. }

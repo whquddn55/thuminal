@@ -65,7 +65,8 @@ enum Command {
     /// 원격 제어. `--host <컴퓨터>` 와 쓰면 그 컴퓨터의 화면을 보고 조작하는 창을 연다. 없으면 이 컴퓨터를 누가 보고 있는지 찍는다
     Screen {
         /// on · off: 다른 컴퓨터가 이 컴퓨터를 제어해도 되는지, kick: 지금 보고 있는 상대를 끊는다,
-        /// virtual-on · virtual-off: 모니터가 없을 때 가상 화면을 만들지 (Linux)
+        /// virtual-on · virtual-off: 모니터가 없을 때 가상 화면을 만들지 (Linux),
+        /// remove-monitors: 다른 컴퓨터가 이 컴퓨터에 더한 가상 모니터를 모두 지운다 (macOS)
         action: Option<ScreenAction>,
     },
     /// 컴퓨터끼리 함께 쓰는 클립보드 기록 (예: thuminal clip ls, thuminal clip copy 12)
@@ -173,6 +174,7 @@ enum ScreenAction {
     Kick,
     VirtualOn,
     VirtualOff,
+    RemoveMonitors,
 }
 
 #[derive(Subcommand)]
@@ -1262,6 +1264,15 @@ async fn screen_cmd(action: Option<ScreenAction>) -> Res<()> {
         print_virtual(&screen);
         return Ok(());
     }
+    if let Some(ScreenAction::RemoveMonitors) = action {
+        remote::need_minor(&c, thuminal_protocol::SCREEN_MONITORS_PROTOCOL_MINOR, "screen remove-monitors")?;
+        let Response::ScreenStatus { screen } = c.request(Request::RemoveScreenMonitors).await? else { return Err("데몬이 다른 답을 했다".into()) };
+        if screen.monitors > 0 {
+            return Err(format!("가상 모니터 {}개가 아직 남아 있다", screen.monitors).into());
+        }
+        println!("더한 가상 모니터가 없다");
+        return Ok(());
+    }
     let request = match action {
         Some(a) => Request::SetScreen { allowed: matches!(a, ScreenAction::On) },
         None => Request::GetScreen,
@@ -1291,6 +1302,9 @@ async fn screen_cmd(action: Option<ScreenAction>) -> Res<()> {
         && screen.state != thuminal_protocol::VirtualScreenState::Unsupported
     {
         print_virtual(&screen);
+    }
+    if screen.monitors > 0 {
+        println!("  더한 가상 모니터 {}개 (지우기: thuminal screen remove-monitors)", screen.monitors);
     }
     for w in &screen.watchers {
         println!("  보고 있음 {}", w.name);

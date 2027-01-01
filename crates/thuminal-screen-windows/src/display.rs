@@ -60,6 +60,7 @@ pub fn displays() -> Result<Vec<Display>> {
                 scale: dpi as f32 / 96.0,
                 refresh: target.map(|t| t.refresh).filter(|r| *r > 1.0).or_else(|| mode.map(|m| m.dmDisplayFrequency as f32).filter(|r| *r > 1.0)).unwrap_or(0.0),
                 primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                extra: false,
             },
             handle,
             device,

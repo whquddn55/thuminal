@@ -62,6 +62,17 @@ pub struct Monitor {
     pub refresh: f32,
     #[serde(default)]
     pub primary: bool,
+    /// 원격 제어로 더한 가상 모니터다 ([`ExtraMonitors`]). 크기를 마음대로 바꾸고 지울 수 있다
+    #[serde(default, rename = "virtual", skip_serializing_if = "std::ops::Not::not")]
+    pub extra: bool,
+}
+
+/// 모니터의 왼쪽 위가 갈 자리. [`Monitor`] 의 `x` · `y` 와 같은 단위다
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spot {
+    pub monitor: u32,
+    pub x: i32,
+    pub y: i32,
 }
 
 fn one() -> f32 {
@@ -145,6 +156,24 @@ pub trait ScreenSource: Send + Sync {
     fn takes_text(&self) -> bool {
         false
     }
+    /// 가상 모니터를 더하고 모니터 배치를 바꿀 수 있으면 그것. 안 되면 보는 쪽에 단추를 보이지 않는다
+    fn extra(&self) -> Option<&dyn ExtraMonitors> {
+        None
+    }
+}
+
+/// 꽂지 않은 모니터를 만들어 더하는 것. 더한 모니터는 연결이 끊겨도 남고, 지우거나 도우미가 끝나면 없어진다.
+/// 바꾸는 데 몇 초 걸리기도 한다. 그동안 [`ScreenSource::monitors`] 는 기다렸다가 다 바뀐 목록을 준다
+pub trait ExtraMonitors: Send + Sync {
+    /// 이 크기(화소)와 배율의 모니터를 맨 오른쪽에 더하고 그 번호를 준다
+    fn add(&self, width: u32, height: u32, scale: f32) -> Result<u32>;
+    fn resize(&self, monitor: u32, width: u32, height: u32, scale: f32) -> Result<()>;
+    /// 더한 모니터를 지운다. `None` 이면 모두
+    fn remove(&self, monitor: Option<u32>) -> Result<()>;
+    /// 모니터들을 옮긴다. 진짜 모니터도 된다. 주 모니터는 그대로 주 모니터다
+    fn arrange(&self, spots: &[Spot]) -> Result<()>;
+    /// 더해 둔 수. 기다리지 않는다
+    fn count(&self) -> usize;
 }
 
 /// 고를 수 있는 해상도 가운데 `want` 크기의 화면에 가장 잘 맞는 것 ([`ScreenSource::fit`]).
